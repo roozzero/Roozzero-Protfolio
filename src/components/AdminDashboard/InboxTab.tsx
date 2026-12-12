@@ -48,6 +48,7 @@ interface InboxTabProps {
   announcements: any[];
   onAddAnnouncement: (ann: any) => void;
   onDeleteAnnouncement: (id: string) => void;
+  onUnreadCountChange?: (count?: number) => void;
   showCustomToast: (msg: string, type?: "success" | "info" | "warning") => void;
 }
 
@@ -59,6 +60,7 @@ export default function InboxTab({
   announcements,
   onAddAnnouncement,
   onDeleteAnnouncement,
+  onUnreadCountChange,
   showCustomToast
 }: InboxTabProps) {
   const [activeTab, setActiveTab] = useState<"inbox" | "announcements">("inbox");
@@ -114,6 +116,9 @@ export default function InboxTab({
               }] : []))
             ];
 
+            const convStatus: "open" | "closed" =
+              String(r.conversation_status || "open").toLowerCase() === "closed" ? "closed" : "open";
+
             return {
               id: `conv-msg-${r.id}`,
               backendId: r.id,
@@ -125,11 +130,13 @@ export default function InboxTab({
               messages: threadMessages,
               isRead: Boolean(r.is_read),
               isArchived: false,
-              status: r.reply_text || (r.replies && r.replies.length > 0) ? ("closed" as const) : ("open" as const),
+              status: convStatus,
               lastUpdated: (r.replied_at || r.created_at || new Date().toISOString())
             };
           });
           setConversations(loaded);
+          const computedUnread = loaded.filter(c => !c.isRead && !c.isArchived).length;
+          onUnreadCountChange?.(computedUnread);
           if (selectedConv) {
             const refreshed = loaded.find(c => c.id === selectedConv.id);
             if (refreshed) setSelectedConv(refreshed);
@@ -189,10 +196,15 @@ export default function InboxTab({
         const conv = conversations.find(c => c.id === deleteModalState.id);
         const targetId = conv?.backendId ? String(conv.backendId) : deleteModalState.id.replace("conv-msg-", "");
         await adminApi.deleteMessage(targetId);
-        setConversations(prev => prev.filter(c => c.id !== deleteModalState.id));
+        setConversations(prev => {
+          const next = prev.filter(c => c.id !== deleteModalState.id);
+          onUnreadCountChange?.(next.filter(c => !c.isRead && !c.isArchived).length);
+          return next;
+        });
         if (selectedConv && selectedConv.id === deleteModalState.id) {
           setSelectedConv(null);
         }
+        onUnreadCountChange?.();
         showCustomToast("Conversation thread deleted permanently from database.", "success");
       } else if (deleteModalState.type === "announcement") {
         await adminApi.deleteAnnouncement(deleteModalState.id);
@@ -229,7 +241,10 @@ export default function InboxTab({
     try {
       const msgId = selectedConv?.backendId || selectedConv?.id?.replace("conv-msg-", "");
       if (msgId) {
-        await adminApi.replyMessage(msgId, replyText.trim());
+        const res = await adminApi.replyMessage(msgId, replyText.trim());
+        if (typeof res?.unreadCount === "number") {
+          onUnreadCountChange?.(res.unreadCount);
+        }
       }
 
       setReplyFeedback({ type: "success", text: "Reply sent and saved to conversation history." });
@@ -252,17 +267,26 @@ export default function InboxTab({
     setIsComposeModalOpen(true);
   };
 
-  const handleMarkReadStatus = (conv: Conversation, status: boolean) => {
-    if (conv.backendId && status) {
-      adminApi.markMessageRead(conv.backendId).catch(console.error);
+  const handleMarkReadStatus = async (conv: Conversation, status: boolean) => {
+    try {
+      if (conv.backendId) {
+        const res = await adminApi.markMessageRead(conv.backendId, status);
+        if (typeof res?.unreadCount === "number") {
+          onUnreadCountChange?.(res.unreadCount);
+        }
+      }
+      setConversations(prev => {
+        const next = prev.map(c => c.id === conv.id ? { ...c, isRead: status } : c);
+        onUnreadCountChange?.(next.filter(c => !c.isRead && !c.isArchived).length);
+        return next;
+      });
+      if (selectedConv && selectedConv.id === conv.id) {
+        setSelectedConv(prev => prev ? { ...prev, isRead: status } : null);
+      }
+      showCustomToast(`Conversation marked as ${status ? "read" : "unread"}.`, "success");
+    } catch (err: any) {
+      showCustomToast(err?.message || "Failed to update read status.", "warning");
     }
-    setConversations(prev =>
-      prev.map(c => c.id === conv.id ? { ...c, isRead: status } : c)
-    );
-    if (selectedConv && selectedConv.id === conv.id) {
-      setSelectedConv(prev => prev ? { ...prev, isRead: status } : null);
-    }
-    showCustomToast(`Conversation marked as ${status ? "read" : "unread"}.`, "success");
   };
 
   const handleArchiveConv = (conv: Conversation) => {
@@ -285,15 +309,31 @@ export default function InboxTab({
     });
   };
 
-  const handleCloseConv = (conv: Conversation) => {
-    const newStatus = conv.status === "open" ? "closed" : "open";
-    setConversations(prev =>
-      prev.map(c => c.id === conv.id ? { ...c, status: newStatus } : c)
-    );
-    if (selectedConv && selectedConv.id === conv.id) {
-      setSelectedConv(prev => prev ? { ...prev, status: newStatus } : null);
+  const [isUpdatingConvStatus, setIsUpdatingConvStatus] = useState(false);
+
+  const handleCloseConv = async (conv: Conversation) => {
+    const newStatus: "open" | "closed" = conv.status === "open" ? "closed" : "open";
+    const targetId = conv.backendId || conv.id.replace("conv-msg-", "");
+    setIsUpdatingConvStatus(true);
+    try {
+      await adminApi.updateMessageStatus(targetId, newStatus);
+      setConversations(prev =>
+        prev.map(c => c.id === conv.id ? { ...c, status: newStatus } : c)
+      );
+      if (selectedConv && selectedConv.id === conv.id) {
+        setSelectedConv(prev => prev ? { ...prev, status: newStatus } : null);
+      }
+      showCustomToast(
+        newStatus === "closed"
+          ? "Conversation closed. Students and teachers can no longer reply until reopened."
+          : "Conversation reopened. Replies are enabled again.",
+        "success"
+      );
+    } catch (err: any) {
+      showCustomToast(err?.message || "Failed to update conversation status.", "warning");
+    } finally {
+      setIsUpdatingConvStatus(false);
     }
-    showCustomToast(`Conversation is now marked as ${newStatus}.`, "success");
   };
 
   // --- COMPOSE MODAL STATE ---
@@ -689,6 +729,8 @@ export default function InboxTab({
                   {[
                     { label: "All", role: "All", status: "All" },
                     { label: `Unread (${unreadCount})`, role: "All", status: "Unread" },
+                    { label: "Open", role: "All", status: "Open" },
+                    { label: "Closed", role: "All", status: "Closed" },
                     { label: "Teachers", role: "Teacher", status: "All" },
                     { label: "Students", role: "Student", status: "All" },
                     { label: "Sent by Admin", role: "Admin", status: "All" }
@@ -742,13 +784,31 @@ export default function InboxTab({
                       <div
                         key={conv.id}
                         onClick={() => {
-                          if (!conv.isRead && conv.backendId) {
-                            adminApi.markMessageRead(conv.backendId).catch(console.error);
-                          }
+                          const wasUnread = !conv.isRead;
                           const updated = { ...conv, isRead: true };
-                          setConversations(prev => prev.map(c => c.id === conv.id ? updated : c));
+                          setConversations(prev => {
+                            const next = prev.map(c => c.id === conv.id ? updated : c);
+                            if (wasUnread) {
+                              onUnreadCountChange?.(next.filter(c => !c.isRead && !c.isArchived).length);
+                            }
+                            return next;
+                          });
                           setSelectedConv(updated);
                           setReplyFeedback(null);
+                          if (wasUnread && conv.backendId) {
+                            adminApi.markMessageRead(conv.backendId, true)
+                              .then((res) => {
+                                if (typeof res?.unreadCount === "number") {
+                                  onUnreadCountChange?.(res.unreadCount);
+                                } else {
+                                  onUnreadCountChange?.();
+                                }
+                              })
+                              .catch((err) => {
+                                console.error("Failed to mark conversation read:", err);
+                                onUnreadCountChange?.();
+                              });
+                          }
                         }}
                         className={`p-4 rounded-2xl border transition-all duration-200 cursor-pointer text-left relative overflow-hidden group ${
                           isSelected 
@@ -785,11 +845,18 @@ export default function InboxTab({
                               <h4 className={`text-xs tracking-tight truncate ${!conv.isRead ? "font-black text-white" : "font-semibold text-white/85"}`}>
                                 {conv.subject}
                               </h4>
-                              {conv.messages.length > 1 && (
-                                <span className="px-1.5 py-0.5 rounded bg-white/5 text-[9px] font-mono text-indigo-300 shrink-0">
-                                  {conv.messages.length} msgs
-                                </span>
-                              )}
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                {conv.status === "closed" && (
+                                  <span className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-[9px] font-bold uppercase text-amber-300">
+                                    Closed
+                                  </span>
+                                )}
+                                {conv.messages.length > 1 && (
+                                  <span className="px-1.5 py-0.5 rounded bg-white/5 text-[9px] font-mono text-indigo-300">
+                                    {conv.messages.length} msgs
+                                  </span>
+                                )}
+                              </div>
                             </div>
 
                             <p className="text-[11px] text-white/45 line-clamp-1">
@@ -892,14 +959,21 @@ export default function InboxTab({
                     {/* Thread Actions */}
                     <div className="flex items-center gap-1.5">
                       <button
+                        type="button"
+                        disabled={isUpdatingConvStatus}
                         onClick={() => handleCloseConv(selectedConv)}
-                        className={`px-3 py-1.5 rounded-xl text-[10px] font-bold uppercase tracking-wider border transition-all cursor-pointer ${
+                        className={`px-3 py-1.5 rounded-xl text-[10px] font-bold uppercase tracking-wider border transition-all cursor-pointer disabled:opacity-50 ${
                           selectedConv.status === "closed"
-                            ? "border-amber-500/30 bg-amber-500/10 text-amber-400"
-                            : "border-emerald-500/30 bg-emerald-500/10 text-emerald-400"
+                            ? "border-amber-500/30 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20"
+                            : "border-emerald-500/30 bg-emerald-500/10 text-emerald-300 hover:bg-rose-500/15 hover:border-rose-500/30 hover:text-rose-300"
                         }`}
+                        title={selectedConv.status === "closed" ? "Reopen Conversation" : "Close Conversation"}
                       >
-                        {selectedConv.status === "closed" ? "Resolved / Closed" : "Active Thread"}
+                        {isUpdatingConvStatus
+                          ? "Updating..."
+                          : selectedConv.status === "closed"
+                            ? "Closed • Reopen"
+                            : "Open • Close Thread"}
                       </button>
                       <button
                         onClick={() => handleDeleteConv(selectedConv.id)}
@@ -977,6 +1051,22 @@ export default function InboxTab({
 
                   {/* Reply Composer box */}
                   <div className="p-4 md:p-5 border-t border-white/[0.06] bg-white/[0.01]">
+                    {selectedConv.status === "closed" && (
+                      <div className="mb-3 p-3 rounded-xl border border-amber-500/30 bg-amber-500/10 text-amber-200 text-xs flex items-center justify-between gap-3">
+                        <div className="flex items-center gap-2">
+                          <AlertCircle size={14} className="text-amber-400 shrink-0" />
+                          <span>This conversation is closed. Students and teachers cannot post replies while it remains closed.</span>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={isUpdatingConvStatus}
+                          onClick={() => handleCloseConv(selectedConv)}
+                          className="px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 text-[11px] font-bold shrink-0 cursor-pointer"
+                        >
+                          Reopen
+                        </button>
+                      </div>
+                    )}
                     {replyFeedback && (
                       <div className={`mb-3 p-3 rounded-xl border text-xs flex items-center justify-between ${
                         replyFeedback.type === "error"
@@ -997,7 +1087,7 @@ export default function InboxTab({
                       <div className="relative">
                         <textarea
                           rows={3}
-                          placeholder="Write your reply to this conversation..."
+                          placeholder={selectedConv.status === "closed" ? "Conversation is closed (reopen to resume discussion or send an admin note)..." : "Write your reply to this conversation..."}
                           value={replyText}
                           onChange={(e) => setReplyText(e.target.value)}
                           className="w-full bg-[#040407] border border-white/10 rounded-2xl p-3.5 text-xs text-white placeholder-white/25 focus:outline-none focus:border-indigo-500/50 transition-all pr-24"

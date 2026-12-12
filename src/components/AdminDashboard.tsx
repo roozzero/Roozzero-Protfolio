@@ -355,9 +355,15 @@ export default function AdminDashboard({ onLogout, onGoHome }: AdminDashboardPro
     }
   };
 
-  const handleRejectRequest = async (id: string, notes?: string) => {
+  const handleRejectRequest = async (id: string, reason?: string) => {
+    const cleanReason = String(reason || "").trim();
+    if (!cleanReason) {
+      const err = new Error("A rejection reason is required.");
+      dispatchAlert(err.message);
+      throw err;
+    }
     try {
-      await adminApi.rejectCourseProposal(id, notes);
+      await adminApi.rejectCourseProposal(id, cleanReason);
       dispatchAlert(`Rejected course proposal: ${id}`);
       await loadAdminData();
     } catch (err: any) {
@@ -1078,6 +1084,13 @@ export default function AdminDashboard({ onLogout, onGoHome }: AdminDashboardPro
                   announcements={announcements}
                   onAddAnnouncement={(ann) => setAnnouncements(prev => [ann, ...prev])}
                   onDeleteAnnouncement={(id) => setAnnouncements(prev => prev.filter(a => a.id !== id))}
+                  onUnreadCountChange={(count) => {
+                    if (typeof count === "number") {
+                      setUnreadMessagesCount(count);
+                    } else {
+                      refreshUnreadMessages();
+                    }
+                  }}
                   showCustomToast={(msg) => dispatchAlert(msg)}
                 />
               )}

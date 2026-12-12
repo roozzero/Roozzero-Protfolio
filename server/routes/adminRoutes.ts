@@ -620,8 +620,85 @@ router.delete("/users/:id", async (req: Request, res: Response) => {
   }
 });
 
+// Helper: identify whether a message sender is an Administrator
+function isAdminMessageSender(senderId: string | null | undefined, senderRole: string | null | undefined, adminId: string): boolean {
+  const role = String(senderRole || "").toLowerCase();
+  if (role === "admin" || role === "super-admin" || role === "administrator") return true;
+  if (senderId && (senderId === adminId || senderId === "admin-1")) return true;
+  return false;
+}
+
+// Helper: compute authoritative unread conversation counts for Admin (matches GET /messages)
+async function computeAdminUnreadCounts(adminId: string) {
+  const [contactRows]: [any[], any] = await query("SELECT COUNT(*) as cnt FROM contact_messages WHERE is_read = 0");
+  const contactCount = Number(contactRows[0]?.cnt || 0);
+
+  const [rootRows]: [any[], any] = await query(`
+    SELECT DISTINCT
+      m.id,
+      m.sender_id,
+      m.sender_role,
+      m.recipient_type,
+      m.recipient_id
+    FROM internal_messages m
+    LEFT JOIN internal_message_recipients r
+      ON m.id = r.message_id AND (r.recipient_id = ? OR r.recipient_id = 'admin-1' OR r.recipient_id = 'all-admins')
+    WHERE (
+      (m.recipient_type = 'AllAdmins' OR m.recipient_id = ? OR m.recipient_id = 'admin-1' OR r.recipient_id IS NOT NULL)
+      OR (m.sender_id = ? OR m.sender_id = 'admin-1')
+    )
+      AND m.reply_to_id IS NULL
+  `, [adminId, adminId, adminId]);
+
+  let internalCount = 0;
+  for (const root of rootRows || []) {
+    const rootIsIncoming = !isAdminMessageSender(root.sender_id, root.sender_role, adminId);
+    let hasUnread = false;
+
+    if (rootIsIncoming) {
+      const [readRows]: [any[], any] = await query(`
+        SELECT MAX(is_read) as max_read
+        FROM internal_message_recipients
+        WHERE message_id = ? AND (recipient_id = ? OR recipient_id = 'admin-1' OR recipient_id = 'all-admins')
+      `, [root.id, adminId]);
+      const isRootRead = Number(readRows[0]?.max_read || 0) === 1;
+      if (!isRootRead) hasUnread = true;
+    }
+
+    if (!hasUnread) {
+      const [replyRows]: [any[], any] = await query(`
+        SELECT m.id, m.sender_id, m.sender_role
+        FROM internal_messages m
+        WHERE m.reply_to_id = ?
+      `, [root.id]);
+
+      for (const rep of replyRows || []) {
+        if (!isAdminMessageSender(rep.sender_id, rep.sender_role, adminId)) {
+          const [repReadRows]: [any[], any] = await query(`
+            SELECT MAX(is_read) as max_read
+            FROM internal_message_recipients
+            WHERE message_id = ? AND (recipient_id = ? OR recipient_id = 'admin-1' OR recipient_id = 'all-admins')
+          `, [rep.id, adminId]);
+          if (Number(repReadRows[0]?.max_read || 0) !== 1) {
+            hasUnread = true;
+            break;
+          }
+        }
+      }
+    }
+
+    if (hasUnread) internalCount += 1;
+  }
+
+  return {
+    contactCount,
+    internalCount,
+    total: contactCount + internalCount
+  };
+}
+
 // -------------------------------------------------------------
-// GET /api/admin/messages (Inbox: contact inquiries & incoming internal messages)
+// GET /api/admin/messages (Inbox: contact inquiries & internal conversation threads)
 // -------------------------------------------------------------
 router.get("/messages", async (req: Request, res: Response) => {
   try {
@@ -630,7 +707,7 @@ router.get("/messages", async (req: Request, res: Response) => {
     // 1. Fetch website contact messages
     const [contactRows]: [any[], any] = await query("SELECT * FROM contact_messages ORDER BY created_at DESC LIMIT 100");
 
-    // 2. Fetch internal messages sent to Admin or AllAdmins by students/teachers, or threads where users replied
+    // 2. Fetch internal root messages visible to admin
     const [internalRows]: [any[], any] = await query(`
       SELECT DISTINCT
         m.id,
@@ -644,12 +721,15 @@ router.get("/messages", async (req: Request, res: Response) => {
         m.subject,
         m.content,
         m.attachments_json,
+        m.conversation_status,
+        m.closed_at,
+        m.closed_by,
         m.created_at,
-        COALESCE(r.is_read, 0) as is_read,
         u.email as sender_email,
         u.avatar_url as sender_avatar
       FROM internal_messages m
-      LEFT JOIN internal_message_recipients r ON m.id = r.message_id AND (r.recipient_id = ? OR r.recipient_id = 'admin-1')
+      LEFT JOIN internal_message_recipients r
+        ON m.id = r.message_id AND (r.recipient_id = ? OR r.recipient_id = 'admin-1' OR r.recipient_id = 'all-admins')
       LEFT JOIN users u ON m.sender_id = u.id
       WHERE (
         (m.recipient_type = 'AllAdmins' OR m.recipient_id = ? OR m.recipient_id = 'admin-1' OR r.recipient_id IS NOT NULL)
@@ -670,13 +750,16 @@ router.get("/messages", async (req: Request, res: Response) => {
       subject: r.subject || "Website Inquiry",
       message: r.message,
       is_read: Boolean(r.is_read),
+      conversation_status: (r.conversation_status || "open").toLowerCase() === "closed" ? "closed" : "open",
+      closed_at: r.closed_at || null,
+      closed_by: r.closed_by || null,
       reply_text: r.reply_text,
       replied_at: r.replied_at,
       replied_by: r.replied_by,
       created_at: r.created_at
     }));
 
-    // Format internal incoming messages, including any reply threads
+    // Format internal conversations with full reply threads and authoritative read state
     const formattedInternals = [];
     for (const msg of internalRows) {
       const [replies]: [any[], any] = await query(`
@@ -694,18 +777,58 @@ router.get("/messages", async (req: Request, res: Response) => {
         ORDER BY m.created_at ASC
       `, [msg.id]);
 
+      const isAdminRoot = isAdminMessageSender(msg.sender_id, msg.sender_role, adminId);
+
+      // Compute authoritative incoming read status across root + incoming replies
+      let rootReadForAdmin = true;
+      if (!isAdminRoot) {
+        const [rootReadRows]: [any[], any] = await query(`
+          SELECT MAX(is_read) as max_read
+          FROM internal_message_recipients
+          WHERE message_id = ? AND (recipient_id = ? OR recipient_id = 'admin-1' OR recipient_id = 'all-admins')
+        `, [msg.id, adminId]);
+        rootReadForAdmin = Number(rootReadRows[0]?.max_read || 0) === 1;
+      }
+
+      let hasUnreadIncomingReply = false;
+      for (const rep of replies || []) {
+        if (!isAdminMessageSender(rep.sender_id, rep.sender_role, adminId)) {
+          const [repReadRows]: [any[], any] = await query(`
+            SELECT MAX(is_read) as max_read
+            FROM internal_message_recipients
+            WHERE message_id = ? AND (recipient_id = ? OR recipient_id = 'admin-1' OR recipient_id = 'all-admins')
+          `, [rep.id, adminId]);
+          if (Number(repReadRows[0]?.max_read || 0) !== 1) {
+            hasUnreadIncomingReply = true;
+            break;
+          }
+        }
+      }
+
+      const conversationIsRead = rootReadForAdmin && !hasUnreadIncomingReply;
       const lastReply = replies.length > 0 ? replies[replies.length - 1] : null;
-      const isAdminRoot = msg.sender_id === adminId || msg.sender_id === "admin-1";
+      const latestNonAdminReply = [...(replies || [])].reverse().find(
+        (rep: any) => !isAdminMessageSender(rep.sender_id, rep.sender_role, adminId)
+      );
 
       const effectiveSenderName = isAdminRoot
-        ? (lastReply ? lastReply.sender_name : `To: ${msg.recipient_name || msg.recipient_type || "Recipients"}`)
+        ? (latestNonAdminReply ? latestNonAdminReply.sender_name : `To: ${msg.recipient_name || msg.recipient_type || "Recipients"}`)
         : msg.sender_name;
       const effectiveSenderRole = isAdminRoot
-        ? (lastReply ? lastReply.sender_role : "admin")
+        ? (latestNonAdminReply ? latestNonAdminReply.sender_role : "admin")
         : msg.sender_role;
       const effectiveSenderAvatar = isAdminRoot
-        ? (lastReply ? (lastReply.sender_avatar || null) : msg.sender_avatar)
+        ? (latestNonAdminReply ? (latestNonAdminReply.sender_avatar || null) : msg.sender_avatar)
         : msg.sender_avatar;
+
+      let parsedAttachments: any[] = [];
+      if (msg.attachments_json) {
+        try {
+          parsedAttachments = typeof msg.attachments_json === "string" ? JSON.parse(msg.attachments_json) : msg.attachments_json;
+        } catch {
+          parsedAttachments = [];
+        }
+      }
 
       formattedInternals.push({
         id: msg.id,
@@ -715,12 +838,17 @@ router.get("/messages", async (req: Request, res: Response) => {
         sender_role: effectiveSenderRole,
         sender_email: msg.sender_email || `${msg.sender_id}@academy.local`,
         sender_avatar: effectiveSenderAvatar,
+        root_sender_name: msg.sender_name,
+        root_sender_role: msg.sender_role,
         recipient_type: msg.recipient_type,
         recipient_name: msg.recipient_name,
         subject: msg.subject,
         message: msg.content,
-        attachments: msg.attachments_json ? JSON.parse(msg.attachments_json) : [],
-        is_read: Boolean(msg.is_read),
+        attachments: parsedAttachments,
+        is_read: conversationIsRead,
+        conversation_status: (msg.conversation_status || "open").toLowerCase() === "closed" ? "closed" : "open",
+        closed_at: msg.closed_at || null,
+        closed_by: msg.closed_by || null,
         reply_text: lastReply ? lastReply.content : null,
         replied_at: lastReply ? lastReply.created_at : null,
         replied_by: lastReply ? lastReply.sender_id : null,
@@ -737,10 +865,10 @@ router.get("/messages", async (req: Request, res: Response) => {
       });
     }
 
-    // Merge and sort newest first
+    // Merge and sort newest activity first
     const allMessages = [...formattedContacts, ...formattedInternals].sort((a, b) => {
-      const timeA = new Date(a.created_at).getTime();
-      const timeB = new Date(b.created_at).getTime();
+      const timeA = new Date(a.replied_at || a.created_at).getTime();
+      const timeB = new Date(b.replied_at || b.created_at).getTime();
       return timeB - timeA;
     });
 
@@ -915,44 +1043,177 @@ router.get("/messages/sent", async (req: Request, res: Response) => {
 });
 
 // -------------------------------------------------------------
-// PATCH /api/admin/messages/:id/read
+// PATCH /api/admin/messages/:id/read (Mark conversation read or unread for Admin only)
 // -------------------------------------------------------------
 router.patch("/messages/:id/read", async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const adminId = req.user!.id;
+    const markRead = req.body?.isRead === undefined ? true : Boolean(req.body.isRead);
 
     // If numeric ID, update contact_messages
     if (!isNaN(Number(id))) {
-      await query("UPDATE contact_messages SET is_read = 1 WHERE id = ?", [id]);
+      await query("UPDATE contact_messages SET is_read = ? WHERE id = ?", [markRead ? 1 : 0, id]);
     } else {
-      // Update internal_message_recipients
-      await query("UPDATE internal_message_recipients SET is_read = 1, read_at = NOW() WHERE message_id = ? AND (recipient_id = ? OR recipient_id = 'admin-1')", [id, adminId]);
+      const [msgRows]: [any[], any] = await query(
+        "SELECT id, reply_to_id, sender_id, sender_role FROM internal_messages WHERE id = ?",
+        [id]
+      );
+      if (msgRows.length === 0) {
+        return res.status(404).json({ success: false, error: { code: "NOT_FOUND", message: "Message not found." } });
+      }
+
+      const rootId = msgRows[0].reply_to_id || msgRows[0].id;
+      const [threadMsgs]: [any[], any] = await query(
+        "SELECT id, sender_id, sender_role FROM internal_messages WHERE id = ? OR reply_to_id = ? ORDER BY created_at ASC",
+        [rootId, rootId]
+      );
+
+      if (markRead) {
+        for (const m of threadMsgs || []) {
+          const [existingRecs]: [any[], any] = await query(
+            "SELECT id FROM internal_message_recipients WHERE message_id = ? AND (recipient_id = ? OR recipient_id = 'admin-1' OR recipient_id = 'all-admins')",
+            [m.id, adminId]
+          );
+          if (existingRecs.length > 0) {
+            await query(
+              "UPDATE internal_message_recipients SET is_read = 1, read_at = NOW() WHERE message_id = ? AND (recipient_id = ? OR recipient_id = 'admin-1' OR recipient_id = 'all-admins')",
+              [m.id, adminId]
+            );
+          } else if (!isAdminMessageSender(m.sender_id, m.sender_role, adminId)) {
+            await query(
+              "INSERT INTO internal_message_recipients (message_id, recipient_id, is_read, read_at) VALUES (?, ?, 1, NOW())",
+              [m.id, adminId]
+            );
+          }
+        }
+      } else {
+        // Mark the latest incoming message in this thread as unread for admin
+        const incomingMsgs = (threadMsgs || []).filter((m: any) => !isAdminMessageSender(m.sender_id, m.sender_role, adminId));
+        const targetIncoming = incomingMsgs.length > 0 ? incomingMsgs[incomingMsgs.length - 1] : null;
+        if (targetIncoming) {
+          const [existingRecs]: [any[], any] = await query(
+            "SELECT id FROM internal_message_recipients WHERE message_id = ? AND (recipient_id = ? OR recipient_id = 'admin-1' OR recipient_id = 'all-admins')",
+            [targetIncoming.id, adminId]
+          );
+          if (existingRecs.length > 0) {
+            await query(
+              "UPDATE internal_message_recipients SET is_read = 0, read_at = NULL WHERE message_id = ? AND (recipient_id = ? OR recipient_id = 'admin-1' OR recipient_id = 'all-admins')",
+              [targetIncoming.id, adminId]
+            );
+          } else {
+            await query(
+              "INSERT INTO internal_message_recipients (message_id, recipient_id, is_read) VALUES (?, ?, 0)",
+              [targetIncoming.id, adminId]
+            );
+          }
+        }
+      }
     }
-    return res.json({ success: true, message: "Message marked as read." });
+
+    const counts = await computeAdminUnreadCounts(adminId);
+    return res.json({
+      success: true,
+      message: markRead ? "Conversation marked as read." : "Conversation marked as unread.",
+      unreadCount: counts.total,
+      contactCount: counts.contactCount,
+      internalCount: counts.internalCount
+    });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: { code: "SERVER_ERROR", message: err.message } });
   }
 });
 
 // -------------------------------------------------------------
-// GET /api/admin/messages/unread-count (Unread Inbox Messages Count for Sidebar Alarm & Badge)
+// PATCH /api/admin/messages/:id/status (Admin Close / Reopen Conversation)
+// -------------------------------------------------------------
+router.patch("/messages/:id/status", async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const adminId = req.user!.id;
+    const requestedStatus = String(req.body?.status || "").toLowerCase();
+
+    if (requestedStatus !== "open" && requestedStatus !== "closed") {
+      return res.status(400).json({
+        success: false,
+        error: { code: "INVALID_STATUS", message: "Conversation status must be either 'open' or 'closed'." }
+      });
+    }
+
+    const isClosed = requestedStatus === "closed";
+
+    if (!isNaN(Number(id))) {
+      const [existing]: [any[], any] = await query("SELECT id FROM contact_messages WHERE id = ?", [id]);
+      if (existing.length === 0) {
+        return res.status(404).json({ success: false, error: { code: "NOT_FOUND", message: "Contact inquiry not found." } });
+      }
+      if (isClosed) {
+        await query(
+          "UPDATE contact_messages SET conversation_status = 'closed', closed_at = NOW(), closed_by = ? WHERE id = ?",
+          [adminId, id]
+        );
+      } else {
+        await query(
+          "UPDATE contact_messages SET conversation_status = 'open', closed_at = NULL, closed_by = NULL WHERE id = ?",
+          [id]
+        );
+      }
+    } else {
+      const [msgRows]: [any[], any] = await query("SELECT id, reply_to_id, subject FROM internal_messages WHERE id = ?", [id]);
+      if (msgRows.length === 0) {
+        return res.status(404).json({ success: false, error: { code: "NOT_FOUND", message: "Conversation not found." } });
+      }
+      const rootId = msgRows[0].reply_to_id || msgRows[0].id;
+      if (isClosed) {
+        await query(
+          "UPDATE internal_messages SET conversation_status = 'closed', closed_at = NOW(), closed_by = ? WHERE id = ?",
+          [adminId, rootId]
+        );
+      } else {
+        await query(
+          "UPDATE internal_messages SET conversation_status = 'open', closed_at = NULL, closed_by = NULL WHERE id = ?",
+          [rootId]
+        );
+      }
+
+      await query("INSERT INTO activity_logs (user_id, action, details) VALUES (?, ?, ?)", [
+        adminId,
+        isClosed ? "CloseConversation" : "ReopenConversation",
+        `${isClosed ? "Closed" : "Reopened"} conversation ${rootId} ("${msgRows[0].subject || ""}")`
+      ]).catch(() => {});
+    }
+
+    return res.json({
+      success: true,
+      data: {
+        id,
+        status: requestedStatus,
+        closedAt: isClosed ? new Date().toISOString() : null,
+        closedBy: isClosed ? adminId : null
+      },
+      message: isClosed
+        ? "Conversation closed. Students and teachers can no longer reply to this thread."
+        : "Conversation reopened. Replies are now enabled."
+    });
+  } catch (err: any) {
+    console.error("[Update Conversation Status Error]:", err);
+    return res.status(500).json({ success: false, error: { code: "SERVER_ERROR", message: err.message } });
+  }
+});
+
+// -------------------------------------------------------------
+// GET /api/admin/messages/unread-count (Authoritative Unread Conversations Count)
 // -------------------------------------------------------------
 router.get("/messages/unread-count", async (req: Request, res: Response) => {
   try {
     const adminId = req.user!.id;
-    const [contactRows]: [any[], any] = await query("SELECT COUNT(*) as cnt FROM contact_messages WHERE is_read = 0");
-    const [internalRows]: [any[], any] = await query(`
-      SELECT COUNT(*) as cnt FROM internal_message_recipients
-      WHERE (recipient_id = ? OR recipient_id = 'admin-1' OR recipient_id = 'all-admins')
-        AND is_read = 0
-    `, [adminId]);
-
-    const contactCount = Number(contactRows[0]?.cnt || 0);
-    const internalCount = Number(internalRows[0]?.cnt || 0);
-    const total = contactCount + internalCount;
-
-    return res.json({ success: true, count: total, contactCount, internalCount });
+    const counts = await computeAdminUnreadCounts(adminId);
+    return res.json({
+      success: true,
+      count: counts.total,
+      contactCount: counts.contactCount,
+      internalCount: counts.internalCount
+    });
   } catch (err: any) {
     return res.status(500).json({ success: false, count: 0 });
   }
@@ -968,29 +1229,66 @@ router.post("/messages/:id/reply", async (req: Request, res: Response) => {
     const adminId = req.user!.id;
     const adminName = req.user!.name || "Administrator";
 
-    if (!replyText || !replyText.trim()) {
+    if (!replyText || !String(replyText).trim()) {
       return res.status(400).json({ success: false, error: { code: "REPLY_EMPTY", message: "Reply text is required." } });
     }
 
+    const cleanReply = String(replyText).trim();
+
     if (!isNaN(Number(id))) {
-      // Reply to website contact inquiry
       await query(`
         UPDATE contact_messages
         SET reply_text = ?, replied_at = NOW(), replied_by = ?, is_read = 1
         WHERE id = ?
-      `, [replyText.trim(), adminId, id]);
+      `, [cleanReply, adminId, id]);
     } else {
-      // Reply to internal message thread
-      const [parent]: [any[], any] = await query("SELECT * FROM internal_messages WHERE id = ?", [id]);
-      if (parent.length > 0) {
-        const replyId = `rep_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`;
-        const targetUserId = parent[0].sender_id;
+      const [parentRows]: [any[], any] = await query("SELECT * FROM internal_messages WHERE id = ?", [id]);
+      if (parentRows.length === 0) {
+        return res.status(404).json({ success: false, error: { code: "NOT_FOUND", message: "Conversation not found." } });
+      }
 
-        await query(`
-          INSERT INTO internal_messages (id, reply_to_id, sender_id, sender_name, sender_role, recipient_type, recipient_id, recipient_name, subject, content)
-          VALUES (?, ?, ?, ?, 'admin', 'Individual', ?, ?, ?, ?)
-        `, [replyId, id, adminId, adminName, targetUserId, parent[0].sender_name, `Re: ${parent[0].subject}`, replyText.trim()]);
+      let root = parentRows[0];
+      if (root.reply_to_id) {
+        const [rRows]: [any[], any] = await query("SELECT * FROM internal_messages WHERE id = ?", [root.reply_to_id]);
+        if (rRows.length > 0) root = rRows[0];
+      }
 
+      // Resolve non-admin recipient for thread replies (handles both incoming threads and admin-initiated threads)
+      let targetUserId = root.sender_id;
+      let targetName = root.sender_name || "User";
+      if (isAdminMessageSender(root.sender_id, root.sender_role, adminId)) {
+        if (root.recipient_id && !isAdminMessageSender(root.recipient_id, null, adminId)) {
+          targetUserId = root.recipient_id;
+          targetName = root.recipient_name || "Recipient";
+        } else {
+          const [otherReply]: [any[], any] = await query(
+            "SELECT sender_id, sender_name FROM internal_messages WHERE reply_to_id = ? AND sender_role != 'admin' ORDER BY created_at DESC LIMIT 1",
+            [root.id]
+          );
+          if (otherReply.length > 0) {
+            targetUserId = otherReply[0].sender_id;
+            targetName = otherReply[0].sender_name;
+          } else {
+            const [recRows]: [any[], any] = await query(
+              "SELECT recipient_id FROM internal_message_recipients WHERE message_id = ? AND recipient_id != ? AND recipient_id != 'admin-1' LIMIT 1",
+              [root.id, adminId]
+            );
+            if (recRows.length > 0) {
+              targetUserId = recRows[0].recipient_id;
+              targetName = root.recipient_name || "Recipient";
+            }
+          }
+        }
+      }
+
+      const replyId = `rep_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`;
+
+      await query(`
+        INSERT INTO internal_messages (id, reply_to_id, sender_id, sender_name, sender_role, recipient_type, recipient_id, recipient_name, subject, content)
+        VALUES (?, ?, ?, ?, 'admin', 'Individual', ?, ?, ?, ?)
+      `, [replyId, root.id, adminId, adminName, targetUserId, targetName, `Re: ${root.subject}`, cleanReply]);
+
+      if (targetUserId && !isAdminMessageSender(targetUserId, null, adminId)) {
         await query(`
           INSERT INTO internal_message_recipients (message_id, recipient_id, is_read)
           VALUES (?, ?, 0)
@@ -999,11 +1297,37 @@ router.post("/messages/:id/reply", async (req: Request, res: Response) => {
         await query(`
           INSERT INTO notifications (user_id, type, title, message)
           VALUES (?, 'system', ?, ?)
-        `, [targetUserId, `Reply: ${parent[0].subject}`, replyText.trim().substring(0, 100)]);
+        `, [targetUserId, `Reply: ${root.subject}`, cleanReply.substring(0, 100)]).catch(() => {});
+      }
+
+      // Mark thread incoming messages read for admin on reply
+      const [threadMsgs]: [any[], any] = await query(
+        "SELECT id, sender_id, sender_role FROM internal_messages WHERE id = ? OR reply_to_id = ?",
+        [root.id, root.id]
+      );
+      for (const m of threadMsgs || []) {
+        if (!isAdminMessageSender(m.sender_id, m.sender_role, adminId)) {
+          const [rec]: [any[], any] = await query(
+            "SELECT id FROM internal_message_recipients WHERE message_id = ? AND (recipient_id = ? OR recipient_id = 'admin-1' OR recipient_id = 'all-admins')",
+            [m.id, adminId]
+          );
+          if (rec.length > 0) {
+            await query(
+              "UPDATE internal_message_recipients SET is_read = 1, read_at = NOW() WHERE message_id = ? AND (recipient_id = ? OR recipient_id = 'admin-1' OR recipient_id = 'all-admins')",
+              [m.id, adminId]
+            );
+          } else {
+            await query(
+              "INSERT INTO internal_message_recipients (message_id, recipient_id, is_read, read_at) VALUES (?, ?, 1, NOW())",
+              [m.id, adminId]
+            );
+          }
+        }
       }
     }
 
-    return res.json({ success: true, message: "Reply saved and dispatched." });
+    const counts = await computeAdminUnreadCounts(adminId);
+    return res.json({ success: true, message: "Reply saved and dispatched.", unreadCount: counts.total });
   } catch (err: any) {
     console.error("[Reply Message Error]:", err);
     return res.status(500).json({ success: false, error: { code: "SERVER_ERROR", message: err.message } });
@@ -1794,7 +2118,15 @@ router.get("/courses", async (req: Request, res: Response) => {
       ORDER BY c.created_at DESC
     `);
 
-    const formatted = rows.map((r: any) => {
+      const [pendingRevRows]: [any[], any] = await query(
+        "SELECT course_id, COUNT(*) as cnt FROM course_syllabus_revisions WHERE status = 'Pending' GROUP BY course_id"
+      ).catch(() => [[], null]);
+      const pendingRevMap = new Map<string, number>();
+      for (const pr of pendingRevRows || []) {
+        pendingRevMap.set(String(pr.course_id), Number(pr.cnt || 0));
+      }
+
+      const formatted = rows.map((r: any) => {
       let syllabusList: any[] = [];
       if (r.syllabus_json) {
         try {
@@ -1804,8 +2136,18 @@ router.get("/courses", async (req: Request, res: Response) => {
         }
       }
 
+      let rejectionHistory: any[] = [];
+      if (r.rejection_history_json) {
+        try {
+          rejectionHistory = typeof r.rejection_history_json === "string" ? JSON.parse(r.rejection_history_json) : r.rejection_history_json;
+        } catch {
+          rejectionHistory = [];
+        }
+      }
+
       const actualStudentsCount = Number(r.real_students_count ?? 0);
       const configuredSessionsCount = Number(r.sessions_count || 12);
+      const pendingRevisionCount = pendingRevMap.get(String(r.id)) || 0;
 
       return {
         id: r.id,
@@ -1839,6 +2181,12 @@ router.get("/courses", async (req: Request, res: Response) => {
         approvalStatus: r.approval_status || "Approved",
         requestedBy: r.requested_by,
         requestedByName: r.requested_by_name,
+        rejectionReason: r.rejection_reason || null,
+        rejectedAt: r.rejected_at ? (r.rejected_at instanceof Date ? r.rejected_at.toISOString() : String(r.rejected_at)) : null,
+        rejectedBy: r.rejected_by || null,
+        rejectionHistory,
+        pendingSyllabusRevisionCount: pendingRevisionCount,
+        hasPendingSyllabusRevision: pendingRevisionCount > 0,
         createdAt: r.created_at
       };
     });
@@ -2313,11 +2661,12 @@ router.get("/courses/:id", async (req: Request, res: Response) => {
       ORDER BY s.date ASC
     `, [id]);
 
-    const [resources, assignments, discussions, feedback] = await Promise.all([
+    const [resources, assignments, discussions, feedback, syllabusRevisions] = await Promise.all([
       fetchCourseResources(id),
       fetchCourseAssignments(id),
       fetchCourseDiscussions(id),
-      fetchCourseFeedback(id)
+      fetchCourseFeedback(id),
+      fetchCourseSyllabusRevisions(id)
     ]);
 
     let parsedSyllabus = [];
@@ -2328,6 +2677,17 @@ router.get("/courses/:id", async (req: Request, res: Response) => {
         parsedSyllabus = [];
       }
     }
+
+    let rejectionHistory: any[] = [];
+    if (course.rejection_history_json) {
+      try {
+        rejectionHistory = typeof course.rejection_history_json === "string" ? JSON.parse(course.rejection_history_json) : course.rejection_history_json;
+      } catch {
+        rejectionHistory = [];
+      }
+    }
+
+    const pendingSyllabusRevision = syllabusRevisions.find((r: any) => r.status === "Pending") || null;
 
     return res.json({
       success: true,
@@ -2361,6 +2721,12 @@ router.get("/courses/:id", async (req: Request, res: Response) => {
         feedback,
         syllabus: parsedSyllabus,
         syllabusJson: parsedSyllabus,
+        syllabusRevisions,
+        pendingSyllabusRevision,
+        rejectionReason: course.rejection_reason || null,
+        rejectedAt: course.rejected_at ? (course.rejected_at instanceof Date ? course.rejected_at.toISOString() : String(course.rejected_at)) : null,
+        rejectedBy: course.rejected_by || null,
+        rejectionHistory,
         isPublished: Boolean(course.is_published || course.status === "Published"),
         approvalStatus: course.approval_status || "Approved"
       }
@@ -2751,31 +3117,319 @@ router.patch("/courses/:id/approve", async (req: Request, res: Response) => {
   }
 });
 
-// PATCH /api/admin/courses/:id/reject (Admin Rejects Teacher Course Proposal)
+// Helper to fetch syllabus revisions for a course
+async function fetchCourseSyllabusRevisions(courseId: string) {
+  try {
+    const [rows]: [any[], any] = await query(`
+      SELECT r.*,
+             t.name as teacher_name,
+             rev.name as reviewer_name
+      FROM course_syllabus_revisions r
+      LEFT JOIN users t ON r.teacher_id = t.id
+      LEFT JOIN users rev ON r.reviewed_by = rev.id
+      WHERE r.course_id = ?
+      ORDER BY r.created_at DESC
+    `, [courseId]);
+
+    return (rows || []).map((r: any) => {
+      let proposedSyllabus: any[] = [];
+      let previousSyllabus: any[] = [];
+      try {
+        proposedSyllabus = typeof r.proposed_syllabus_json === "string" ? JSON.parse(r.proposed_syllabus_json) : (r.proposed_syllabus_json || []);
+      } catch {
+        proposedSyllabus = [];
+      }
+      try {
+        previousSyllabus = r.previous_syllabus_json
+          ? (typeof r.previous_syllabus_json === "string" ? JSON.parse(r.previous_syllabus_json) : r.previous_syllabus_json)
+          : [];
+      } catch {
+        previousSyllabus = [];
+      }
+      return {
+        id: r.id,
+        courseId: r.course_id,
+        teacherId: r.teacher_id,
+        teacherName: r.teacher_name || "Instructor",
+        proposedSyllabus,
+        previousSyllabus,
+        status: r.status || "Pending",
+        rejectionReason: r.rejection_reason || null,
+        reviewedBy: r.reviewed_by || null,
+        reviewerName: r.reviewer_name || null,
+        reviewedAt: r.reviewed_at ? (r.reviewed_at instanceof Date ? r.reviewed_at.toISOString() : String(r.reviewed_at)) : null,
+        createdAt: r.created_at ? (r.created_at instanceof Date ? r.created_at.toISOString() : String(r.created_at)) : "",
+        updatedAt: r.updated_at ? (r.updated_at instanceof Date ? r.updated_at.toISOString() : String(r.updated_at)) : ""
+      };
+    });
+  } catch {
+    return [];
+  }
+}
+
+// GET /api/admin/courses/:id/syllabus-revisions (List pending & historical teacher syllabus revisions)
+router.get("/courses/:id/syllabus-revisions", async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const [existing]: [any[], any] = await query("SELECT id FROM courses WHERE id = ? AND deleted_at IS NULL", [id]);
+    if (existing.length === 0) {
+      return res.status(404).json({ success: false, error: { code: "NOT_FOUND", message: "Course not found." } });
+    }
+    const revisions = await fetchCourseSyllabusRevisions(id);
+    return res.json({ success: true, data: revisions });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: { code: "SERVER_ERROR", message: err.message } });
+  }
+});
+
+// PATCH /api/admin/courses/:id/syllabus-revisions/:revisionId/approve (Approve pending syllabus update)
+router.patch("/courses/:id/syllabus-revisions/:revisionId/approve", async (req: Request, res: Response) => {
+  try {
+    const { id, revisionId } = req.params;
+    const adminId = req.user!.id;
+
+    const [courseRows]: [any[], any] = await query("SELECT id, title, syllabus_json FROM courses WHERE id = ? AND deleted_at IS NULL", [id]);
+    if (courseRows.length === 0) {
+      return res.status(404).json({ success: false, error: { code: "NOT_FOUND", message: "Course not found." } });
+    }
+
+    const [revRows]: [any[], any] = await query(
+      "SELECT * FROM course_syllabus_revisions WHERE id = ? AND course_id = ?",
+      [revisionId, id]
+    );
+    if (revRows.length === 0) {
+      return res.status(404).json({ success: false, error: { code: "REVISION_NOT_FOUND", message: "Syllabus revision not found." } });
+    }
+    const rev = revRows[0];
+    if (rev.status !== "Pending") {
+      return res.status(400).json({
+        success: false,
+        error: { code: "ALREADY_REVIEWED", message: `This syllabus revision has already been ${rev.status.toLowerCase()}.` }
+      });
+    }
+
+    const proposedStr = typeof rev.proposed_syllabus_json === "string"
+      ? rev.proposed_syllabus_json
+      : JSON.stringify(rev.proposed_syllabus_json || []);
+
+    let parsedProposed: any[] = [];
+    try {
+      parsedProposed = JSON.parse(proposedStr);
+    } catch {
+      parsedProposed = [];
+    }
+
+    if (!Array.isArray(parsedProposed) || parsedProposed.length === 0) {
+      return res.status(400).json({
+        success: false,
+        error: { code: "INVALID_SYLLABUS", message: "Proposed syllabus revision is empty or invalid." }
+      });
+    }
+
+    // Apply approved syllabus to official course record and CMS landing mirror
+    await query("UPDATE courses SET syllabus_json = ? WHERE id = ?", [proposedStr, id]);
+    await query("UPDATE cms_classes SET syllabus_json = ? WHERE id = ?", [proposedStr, id]).catch(() => {});
+
+    // Mark revision as Approved
+    await query(`
+      UPDATE course_syllabus_revisions
+      SET status = 'Approved', reviewed_by = ?, reviewed_at = NOW(), rejection_reason = NULL
+      WHERE id = ?
+    `, [adminId, revisionId]);
+
+    // Notify teacher
+    if (rev.teacher_id) {
+      await query(`
+        INSERT INTO notifications (user_id, type, title, message)
+        VALUES (?, 'system', ?, ?)
+      `, [
+        rev.teacher_id,
+        `Syllabus Approved: ${courseRows[0].title}`,
+        `Your proposed syllabus update for "${courseRows[0].title}" has been approved by an administrator and is now live.`
+      ]).catch(() => {});
+    }
+
+    await query("INSERT INTO activity_logs (user_id, action, details) VALUES (?, 'ApproveSyllabusRevision', ?)", [
+      adminId,
+      `Approved syllabus revision ${revisionId} (${parsedProposed.length} modules) for course "${courseRows[0].title}" (${id})`
+    ]).catch(() => {});
+
+    return res.json({
+      success: true,
+      data: {
+        revisionId,
+        courseId: id,
+        status: "Approved",
+        syllabus: parsedProposed
+      },
+      message: "Syllabus revision approved and applied to the official course curriculum."
+    });
+  } catch (err: any) {
+    console.error("[Approve Syllabus Revision Error]:", err);
+    return res.status(500).json({ success: false, error: { code: "SERVER_ERROR", message: err.message } });
+  }
+});
+
+// PATCH /api/admin/courses/:id/syllabus-revisions/:revisionId/reject (Reject pending syllabus update with required reason)
+router.patch("/courses/:id/syllabus-revisions/:revisionId/reject", async (req: Request, res: Response) => {
+  try {
+    const { id, revisionId } = req.params;
+    const adminId = req.user!.id;
+    const reason = String(req.body?.reason || req.body?.rejectionReason || "").trim();
+
+    if (!reason) {
+      return res.status(400).json({
+        success: false,
+        error: { code: "MISSING_REJECTION_REASON", message: "A rejection reason is required when rejecting a syllabus revision." }
+      });
+    }
+
+    const [courseRows]: [any[], any] = await query("SELECT id, title FROM courses WHERE id = ? AND deleted_at IS NULL", [id]);
+    if (courseRows.length === 0) {
+      return res.status(404).json({ success: false, error: { code: "NOT_FOUND", message: "Course not found." } });
+    }
+
+    const [revRows]: [any[], any] = await query(
+      "SELECT * FROM course_syllabus_revisions WHERE id = ? AND course_id = ?",
+      [revisionId, id]
+    );
+    if (revRows.length === 0) {
+      return res.status(404).json({ success: false, error: { code: "REVISION_NOT_FOUND", message: "Syllabus revision not found." } });
+    }
+    const rev = revRows[0];
+    if (rev.status !== "Pending") {
+      return res.status(400).json({
+        success: false,
+        error: { code: "ALREADY_REVIEWED", message: `This syllabus revision has already been ${rev.status.toLowerCase()}.` }
+      });
+    }
+
+    // Keep official courses.syllabus_json completely unchanged
+    await query(`
+      UPDATE course_syllabus_revisions
+      SET status = 'Rejected', rejection_reason = ?, reviewed_by = ?, reviewed_at = NOW()
+      WHERE id = ?
+    `, [reason, adminId, revisionId]);
+
+    if (rev.teacher_id) {
+      await query(`
+        INSERT INTO notifications (user_id, type, title, message)
+        VALUES (?, 'system', ?, ?)
+      `, [
+        rev.teacher_id,
+        `Syllabus Update Rejected: ${courseRows[0].title}`,
+        `Your proposed syllabus update for "${courseRows[0].title}" was rejected. Reason: ${reason}`
+      ]).catch(() => {});
+    }
+
+    await query("INSERT INTO activity_logs (user_id, action, details) VALUES (?, 'RejectSyllabusRevision', ?)", [
+      adminId,
+      `Rejected syllabus revision ${revisionId} for course "${courseRows[0].title}" (${id}). Reason: ${reason}`
+    ]).catch(() => {});
+
+    return res.json({
+      success: true,
+      data: {
+        revisionId,
+        courseId: id,
+        status: "Rejected",
+        rejectionReason: reason
+      },
+      message: "Syllabus revision rejected. The approved syllabus remains unchanged."
+    });
+  } catch (err: any) {
+    console.error("[Reject Syllabus Revision Error]:", err);
+    return res.status(500).json({ success: false, error: { code: "SERVER_ERROR", message: err.message } });
+  }
+});
+
+// PATCH /api/admin/courses/:id/reject (Admin Rejects Teacher Course Proposal with required reason)
 router.patch("/courses/:id/reject", async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    const [existing]: [any[], any] = await query("SELECT id, title FROM courses WHERE id = ? AND deleted_at IS NULL", [id]);
+    const adminId = req.user!.id;
+    const adminName = req.user!.name || "Administrator";
+    const reason = String(req.body?.reason || req.body?.rejectionReason || req.body?.notes || "").trim();
+
+    if (!reason) {
+      return res.status(400).json({
+        success: false,
+        error: {
+          code: "MISSING_REJECTION_REASON",
+          message: "Please provide a clear rejection reason before rejecting this course proposal."
+        }
+      });
+    }
+
+    const [existing]: [any[], any] = await query(
+      "SELECT id, title, teacher_id, requested_by, rejection_history_json FROM courses WHERE id = ? AND deleted_at IS NULL",
+      [id]
+    );
     if (existing.length === 0) {
       return res.status(404).json({ success: false, error: { code: "NOT_FOUND", message: "Course proposal not found." } });
     }
+
+    const course = existing[0];
+    let history: any[] = [];
+    if (course.rejection_history_json) {
+      try {
+        history = typeof course.rejection_history_json === "string"
+          ? JSON.parse(course.rejection_history_json)
+          : course.rejection_history_json;
+      } catch {
+        history = [];
+      }
+    }
+    const rejectedAtIso = new Date().toISOString();
+    history.push({
+      reason,
+      rejectedAt: rejectedAtIso,
+      rejectedBy: adminId,
+      rejectedByName: adminName
+    });
 
     await query(`
       UPDATE courses
       SET approval_status = 'Rejected',
           status = 'Inactive',
-          is_published = 0
+          is_published = 0,
+          rejection_reason = ?,
+          rejected_at = NOW(),
+          rejected_by = ?,
+          rejection_history_json = ?
       WHERE id = ?
-    `, [id]);
+    `, [reason, adminId, JSON.stringify(history), id]);
+
+    await query("UPDATE cms_classes SET status = 'Draft' WHERE id = ?", [id]).catch(() => {});
+
+    const teacherUserId = course.requested_by || course.teacher_id;
+    if (teacherUserId) {
+      await query(`
+        INSERT INTO notifications (user_id, type, title, message)
+        VALUES (?, 'system', ?, ?)
+      `, [
+        teacherUserId,
+        `Course Proposal Rejected: ${course.title}`,
+        `Your course proposal "${course.title}" was rejected by an administrator. Reason: ${reason}`
+      ]).catch(() => {});
+    }
 
     await query("INSERT INTO activity_logs (user_id, action, details) VALUES (?, 'RejectCourse', ?)", [
-      req.user!.id,
-      `Rejected course proposal ${id}`
-    ]);
+      adminId,
+      `Rejected course proposal "${course.title}" (${id}). Reason: ${reason}`
+    ]).catch(() => {});
 
     return res.json({
       success: true,
-      message: "Course proposal rejected."
+      data: {
+        id,
+        approvalStatus: "Rejected",
+        rejectionReason: reason,
+        rejectedAt: rejectedAtIso,
+        rejectedBy: adminId,
+        rejectionHistory: history
+      },
+      message: "Course proposal rejected and instructor notified."
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: { code: "SERVER_ERROR", message: err.message } });

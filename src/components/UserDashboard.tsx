@@ -1310,7 +1310,7 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
         if (res.success && Array.isArray(res.data)) {
           setEmailList(res.data);
           if (res.data.length > 0) {
-            setSelectedEmailId(res.data[0].id);
+            setSelectedEmailId((prev) => res.data.some((m: any) => String(m.id) === String(prev)) ? prev : res.data[0].id);
           }
         } else {
           setEmailList([]);
@@ -2476,16 +2476,68 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
   const [inboxSearch, setInboxSearch] = useState("");
   const [studentReplyText, setStudentReplyText] = useState("");
   const [isSubmittingStudentReply, setIsSubmittingStudentReply] = useState(false);
+  const [isRefreshingStudentInbox, setIsRefreshingStudentInbox] = useState(false);
+  const [studentReplyFeedback, setStudentReplyFeedback] = useState<{ type: "error" | "success"; text: string } | null>(null);
+
+  const refreshStudentMessages = async (keepSelectedId?: string) => {
+    setIsRefreshingStudentInbox(true);
+    try {
+      const res = await studentApi.getMessages();
+      if (res.success && Array.isArray(res.data)) {
+        setEmailList(res.data);
+        if (res.data.length > 0) {
+          const targetId = keepSelectedId || selectedEmailId;
+          const exists = res.data.some((m: any) => String(m.id) === String(targetId));
+          if (!exists) {
+            setSelectedEmailId(res.data[0].id);
+          }
+        }
+      }
+    } catch (err) {
+      console.warn("Student inbox refresh warning:", err);
+    } finally {
+      setIsRefreshingStudentInbox(false);
+    }
+  };
+
+  useEffect(() => {
+    if (activeTab === "inbox") {
+      refreshStudentMessages();
+    }
+  }, [activeTab]);
 
   const handleSendStudentReply = async (emailId: string) => {
-    if (!studentReplyText.trim()) return;
+    if (isSubmittingStudentReply) return;
+    setStudentReplyFeedback(null);
+    const trimmed = studentReplyText.trim();
+    if (!trimmed) {
+      setStudentReplyFeedback({ type: "error", text: "Please type a reply message before sending." });
+      return;
+    }
+
+    const activeThread = emails.find((e) => String(e.id) === String(emailId));
+    if (activeThread && activeThread.conversationStatus === "closed") {
+      setStudentReplyFeedback({ type: "error", text: "This conversation has been closed by an administrator and can no longer receive replies." });
+      return;
+    }
+
     setIsSubmittingStudentReply(true);
     try {
-      await studentApi.replyMessage(emailId, studentReplyText.trim());
-      showCustomToast("Reply sent safely and stored in database!", "success");
+      const res = await studentApi.replyMessage(emailId, trimmed);
+      if (!res?.success) {
+        throw new Error((res as any)?.error?.message || "Failed to send reply.");
+      }
       setStudentReplyText("");
+      setStudentReplyFeedback({ type: "success", text: "Reply sent and saved to conversation history." });
+      showCustomToast("Reply sent safely and stored in database!", "success");
+      await refreshStudentMessages(emailId);
     } catch (err: any) {
-      showCustomToast(err.message || "Failed to send reply.", "warning");
+      const errMsg = err?.message || "Failed to send reply.";
+      setStudentReplyFeedback({ type: "error", text: errMsg });
+      showCustomToast(errMsg, "warning");
+      if (err?.code === "CONVERSATION_CLOSED") {
+        await refreshStudentMessages(emailId);
+      }
     } finally {
       setIsSubmittingStudentReply(false);
     }
@@ -3632,11 +3684,22 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
               {/* Mail list */}
               <div className="lg:col-span-1 bg-[#08080c] border border-white/[0.06] rounded-3xl p-5 space-y-4">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2">
                   <h3 className="font-sans text-base font-extrabold text-white">Your Messages</h3>
-                  <span className="bg-indigo-500/20 border border-indigo-500/30 text-indigo-400 text-[10px] px-2 py-0.5 rounded-full font-bold">
-                    {emails.filter(e => !e.read).length} Unread
-                  </span>
+                  <div className="flex items-center gap-2">
+                    <span className="bg-indigo-500/20 border border-indigo-500/30 text-indigo-400 text-[10px] px-2 py-0.5 rounded-full font-bold">
+                      {emails.filter(e => !e.read).length} Unread
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => refreshStudentMessages()}
+                      disabled={isRefreshingStudentInbox}
+                      className="p-1.5 rounded-lg bg-white/[0.03] hover:bg-white/[0.08] border border-white/10 text-white/60 hover:text-white transition-all cursor-pointer"
+                      title="Refresh Inbox"
+                    >
+                      <RefreshCw size={12} className={isRefreshingStudentInbox ? "animate-spin text-indigo-400" : ""} />
+                    </button>
+                  </div>
                 </div>
                 <div className="relative">
                   <Search size={14} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-white/30" />
@@ -3648,12 +3711,14 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                     className="w-full bg-white/[0.02] border border-white/10 rounded-xl pl-9 pr-4 py-2 text-xs text-white placeholder-white/30 focus:outline-none focus:border-white/20 transition-all"
                   />
                 </div>
-                <div className="space-y-2">
+                <div className="space-y-2 max-h-[540px] overflow-y-auto pr-1">
                   {(() => {
-                    const filteredEmails = emails.filter(email => 
-                      email.subject.toLowerCase().includes(inboxSearch.toLowerCase()) ||
-                      email.from.toLowerCase().includes(inboxSearch.toLowerCase()) ||
-                      email.body.toLowerCase().includes(inboxSearch.toLowerCase())
+                    const q = inboxSearch.toLowerCase();
+                    const filteredEmails = emails.filter(email =>
+                      String(email.subject || "").toLowerCase().includes(q) ||
+                      String(email.from || "").toLowerCase().includes(q) ||
+                      String(email.body || "").toLowerCase().includes(q) ||
+                      (Array.isArray(email.replies) && email.replies.some((r: any) => String(r.content || "").toLowerCase().includes(q)))
                     );
                     if (filteredEmails.length === 0) {
                       return (
@@ -3662,104 +3727,240 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                         </div>
                       );
                     }
-                    return filteredEmails.map((email) => (
-                      <button
-                        key={email.id}
-                        onClick={() => {
-                          setSelectedEmailId(email.id);
-                          setEmailList(emails.map(e => e.id === email.id ? { ...e, read: true } : e));
-                          studentApi.markMessageRead(email.id).catch(() => {});
-                        }}
-                        className={`w-full p-3.5 rounded-2xl text-left border transition-all ${
-                          selectedEmailId === email.id
-                            ? "bg-white/[0.04] border-white/10"
-                            : "bg-transparent border-transparent hover:bg-white/[0.02]"
-                        }`}
-                      >
-                        <div className="flex items-center justify-between mb-1.5">
-                          <span className="font-sans text-xs font-bold text-white block truncate max-w-[130px]">{email.from}</span>
-                          <span className="font-mono text-[9px] text-white/40">{email.date}</span>
-                        </div>
-                        <span className={`font-sans text-xs block truncate ${email.read ? "text-white/60 font-normal" : "text-white font-bold"}`}>
-                          {email.subject}
-                        </span>
-                      </button>
-                    ));
+                    return filteredEmails.map((email) => {
+                      const replyCount = Array.isArray(email.replies) ? email.replies.length : 0;
+                      const isClosed = email.conversationStatus === "closed";
+                      return (
+                        <button
+                          key={email.id}
+                          onClick={() => {
+                            setSelectedEmailId(email.id);
+                            setStudentReplyFeedback(null);
+                            if (!email.read) {
+                              setEmailList(prev => prev.map(e => e.id === email.id ? { ...e, read: true } : e));
+                              studentApi.markMessageRead(email.id).catch(() => {});
+                            }
+                          }}
+                          className={`w-full p-3.5 rounded-2xl text-left border transition-all cursor-pointer ${
+                            String(selectedEmailId) === String(email.id)
+                              ? "bg-indigo-500/[0.08] border-indigo-500/35"
+                              : !email.read
+                                ? "bg-white/[0.03] border-indigo-500/20 hover:bg-white/[0.05]"
+                                : "bg-transparent border-transparent hover:bg-white/[0.02]"
+                          }`}
+                        >
+                          <div className="flex items-center justify-between mb-1.5 gap-2">
+                            <span className="font-sans text-xs font-bold text-white block truncate max-w-[140px]">{email.from}</span>
+                            <span className="font-mono text-[9px] text-white/40 shrink-0">{email.date}</span>
+                          </div>
+                          <div className="flex items-center justify-between gap-2">
+                            <span className={`font-sans text-xs block truncate ${email.read ? "text-white/60 font-normal" : "text-white font-bold"}`}>
+                              {email.subject}
+                            </span>
+                            <div className="flex items-center gap-1 shrink-0">
+                              {isClosed && (
+                                <span className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-[9px] font-bold uppercase text-amber-300">
+                                  Closed
+                                </span>
+                              )}
+                              {replyCount > 0 && (
+                                <span className="px-1.5 py-0.5 rounded bg-white/5 text-[9px] font-mono text-indigo-300">
+                                  {replyCount + 1} msgs
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        </button>
+                      );
+                    });
                   })()}
                 </div>
               </div>
 
-              {/* Message Details */}
-              <div className="lg:col-span-2 bg-[#08080c] border border-white/[0.06] rounded-3xl p-6 space-y-6">
+              {/* Message Details & Full Conversation Thread */}
+              <div className="lg:col-span-2 bg-[#08080c] border border-white/[0.06] rounded-3xl p-6 space-y-5 flex flex-col">
                 {(() => {
-                  const currentEmail = emails.find(e => e.id === selectedEmailId) || emails[0];
-                  if (!currentEmail) return <div className="text-white/40 text-sm text-left">No email selected.</div>;
+                  const currentEmail = emails.find(e => String(e.id) === String(selectedEmailId)) || emails[0];
+                  if (!currentEmail) return <div className="text-white/40 text-sm text-left py-12 text-center">No conversation selected.</div>;
+                  const isClosed = currentEmail.conversationStatus === "closed";
+                  const threadReplies = Array.isArray(currentEmail.replies) ? currentEmail.replies : [];
+
+                  const getRoleBadgeClass = (role?: string) => {
+                    const r = String(role || "").toLowerCase();
+                    if (r.includes("admin")) return "bg-amber-500/15 text-amber-300 border-amber-500/30";
+                    if (r.includes("teacher")) return "bg-indigo-500/15 text-indigo-300 border-indigo-500/30";
+                    return "bg-emerald-500/15 text-emerald-300 border-emerald-500/30";
+                  };
+
                   return (
                     <>
                       <div className="border-b border-white/[0.05] pb-4 space-y-2 text-left animate-fade-in">
-                        <div className="flex items-center justify-between">
-                          <span className="font-sans text-xs text-white/40">From: <strong className="text-white">{currentEmail.from}</strong></span>
-                          <span className="font-mono text-[10px] text-white/40">{currentEmail.date}</span>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <span className="font-sans text-xs text-white/50">
+                              From: <strong className="text-white">{currentEmail.from}</strong>
+                            </span>
+                            {currentEmail.fromRole && (
+                              <span className={`px-2 py-0.5 rounded-md text-[9px] font-bold uppercase border ${getRoleBadgeClass(currentEmail.fromRole)}`}>
+                                {currentEmail.fromRole}
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase border ${
+                              isClosed
+                                ? "bg-amber-500/15 border-amber-500/30 text-amber-300"
+                                : "bg-emerald-500/15 border-emerald-500/30 text-emerald-300"
+                            }`}>
+                              {isClosed ? "Closed" : "Open"}
+                            </span>
+                            <span className="font-mono text-[10px] text-white/40">
+                              {currentEmail.createdAt ? new Date(currentEmail.createdAt).toLocaleString() : currentEmail.date}
+                            </span>
+                          </div>
                         </div>
                         <h2 className="font-sans text-lg font-black text-white leading-tight">{currentEmail.subject}</h2>
                       </div>
-                      <div className="bg-white/[0.01] border border-white/[0.03] p-5 rounded-2xl min-h-[160px] text-left animate-fade-in">
-                        <p className="font-sans text-xs text-white/80 leading-relaxed whitespace-pre-line">{currentEmail.body}</p>
+
+                      {/* Complete Chronological Thread */}
+                      <div className="space-y-3.5 max-h-[400px] overflow-y-auto pr-1 flex-1">
+                        {/* Root message */}
+                        {(() => {
+                          const isRootSelf = Boolean(currentEmail.isFromCurrentUser);
+                          return (
+                            <div className={`flex flex-col ${isRootSelf ? "items-end" : "items-start"}`}>
+                              <div className={`max-w-[90%] rounded-2xl p-4 border text-left space-y-2 ${
+                                isRootSelf
+                                  ? "bg-indigo-600/20 border-indigo-500/35 text-white rounded-tr-none"
+                                  : "bg-white/[0.025] border-white/[0.08] text-white/90 rounded-tl-none"
+                              }`}>
+                                <div className="flex items-center justify-between gap-3 text-[10px]">
+                                  <div className="flex items-center gap-1.5">
+                                    <span className="font-bold text-white">{isRootSelf ? "You" : currentEmail.from}</span>
+                                    <span className={`px-1.5 py-0.5 rounded text-[8px] font-bold uppercase border ${getRoleBadgeClass(currentEmail.fromRole)}`}>
+                                      {currentEmail.fromRole || "Academy"}
+                                    </span>
+                                  </div>
+                                  <span className="font-mono text-white/40">
+                                    {currentEmail.createdAt ? new Date(currentEmail.createdAt).toLocaleString() : currentEmail.date}
+                                  </span>
+                                </div>
+                                <p className="font-sans text-xs text-white/85 leading-relaxed whitespace-pre-line">{currentEmail.body}</p>
+
+                                {Array.isArray(currentEmail.attachments) && currentEmail.attachments.length > 0 && (
+                                  <div className="pt-2.5 border-t border-white/10 flex flex-wrap gap-2">
+                                    {currentEmail.attachments.map((att: any, i: number) => (
+                                      <button
+                                        type="button"
+                                        key={i}
+                                        onClick={() => showCustomToast(`Attachment: "${att.name || "File"}"`, "info")}
+                                        className="flex items-center gap-1.5 text-[11px] text-indigo-300 hover:text-indigo-200 bg-black/25 border border-white/10 rounded-lg px-2.5 py-1.5 cursor-pointer"
+                                      >
+                                        {att.type === "PDF" ? <FileText size={12} className="text-rose-400" /> : <FileImage size={12} className="text-emerald-400" />}
+                                        <span className="underline font-medium">{att.name}</span>
+                                        {att.size && <span className="text-[9px] text-white/40 font-mono">({att.size})</span>}
+                                      </button>
+                                    ))}
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })()}
+
+                        {/* Chronological Replies */}
+                        {threadReplies.map((rep: any) => {
+                          const isSelf = Boolean(rep.isFromCurrentUser);
+                          return (
+                            <div key={rep.id} className={`flex flex-col ${isSelf ? "items-end" : "items-start"}`}>
+                              <div className={`max-w-[90%] rounded-2xl p-4 border text-left space-y-2 ${
+                                isSelf
+                                  ? "bg-indigo-600/20 border-indigo-500/35 text-white rounded-tr-none"
+                                  : "bg-white/[0.03] border-white/[0.08] text-white/90 rounded-tl-none"
+                              }`}>
+                                <div className="flex items-center justify-between gap-3 text-[10px]">
+                                  <div className="flex items-center gap-1.5">
+                                    <span className="font-bold text-white">{isSelf ? "You" : (rep.senderName || "Academy")}</span>
+                                    <span className={`px-1.5 py-0.5 rounded text-[8px] font-bold uppercase border ${getRoleBadgeClass(rep.senderRole)}`}>
+                                      {rep.senderRole || "Member"}
+                                    </span>
+                                  </div>
+                                  <span className="font-mono text-white/40">
+                                    {rep.createdAt ? new Date(rep.createdAt).toLocaleString() : ""}
+                                  </span>
+                                </div>
+                                <p className="font-sans text-xs text-white/90 leading-relaxed whitespace-pre-line">{rep.content}</p>
+                                {Array.isArray(rep.attachments) && rep.attachments.length > 0 && (
+                                  <div className="pt-2 border-t border-white/10 flex flex-wrap gap-2">
+                                    {rep.attachments.map((att: any, idx: number) => (
+                                      <span key={idx} className="inline-flex items-center gap-1.5 text-[11px] text-indigo-300 bg-black/25 border border-white/10 rounded-lg px-2.5 py-1">
+                                        <FileText size={11} />
+                                        <span>{att.name || "Attachment"}</span>
+                                      </span>
+                                    ))}
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
                       </div>
 
-                      {/* Attachments rendering if available */}
-                      {currentEmail.attachments && currentEmail.attachments.length > 0 && (
-                        <div className="pt-4 border-t border-white/[0.05] space-y-2.5 mt-4 text-left animate-fade-in">
-                          <span className="text-[10px] text-white/40 font-mono uppercase tracking-wider block font-bold">Attachments ({currentEmail.attachments.length})</span>
-                          <div className="flex flex-wrap gap-2.5">
-                            {currentEmail.attachments.map((att, i) => (
+                      {/* Reply Feedback & Composer or Closed Notice */}
+                      <div className="pt-4 border-t border-white/[0.05] space-y-2.5 text-left animate-fade-in">
+                        {studentReplyFeedback && (
+                          <div className={`p-3 rounded-xl border text-xs flex items-center justify-between ${
+                            studentReplyFeedback.type === "error"
+                              ? "bg-rose-500/10 border-rose-500/30 text-rose-300"
+                              : "bg-emerald-500/10 border-emerald-500/30 text-emerald-300"
+                          }`}>
+                            <span>{studentReplyFeedback.text}</span>
+                            <button type="button" onClick={() => setStudentReplyFeedback(null)} className="text-white/50 hover:text-white ml-2">
+                              <X size={13} />
+                            </button>
+                          </div>
+                        )}
+
+                        {isClosed ? (
+                          <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-amber-200 text-xs flex items-center gap-2.5">
+                            <AlertCircle size={16} className="text-amber-400 shrink-0" />
+                            <span>This conversation has been closed by an administrator and can no longer receive replies.</span>
+                          </div>
+                        ) : (
+                          <>
+                            <span className="text-[10px] text-white/40 font-mono uppercase tracking-wider block font-bold">
+                              Reply to Conversation
+                            </span>
+                            <div className="flex gap-2">
+                              <input
+                                type="text"
+                                value={studentReplyText}
+                                disabled={isSubmittingStudentReply}
+                                onChange={(e) => {
+                                  setStudentReplyText(e.target.value);
+                                  if (studentReplyFeedback?.type === "error") setStudentReplyFeedback(null);
+                                }}
+                                placeholder="Type your reply..."
+                                className="flex-1 bg-white/[0.02] border border-white/10 rounded-xl px-4 py-2.5 text-xs text-white placeholder-white/30 focus:outline-none focus:border-indigo-500/50 transition-all font-sans disabled:opacity-50"
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter" && !e.shiftKey) {
+                                    e.preventDefault();
+                                    handleSendStudentReply(currentEmail.id);
+                                  }
+                                }}
+                              />
                               <button
                                 type="button"
-                                key={i}
-                                onClick={() => showCustomToast(`Downloading "${att.name}"...`, "success")}
-                                className="flex items-center gap-2 text-xs text-indigo-400 hover:text-indigo-300 font-sans transition-colors bg-white/[0.02] hover:bg-white/[0.04] border border-white/10 rounded-xl px-3.5 py-2 cursor-pointer group"
+                                disabled={isSubmittingStudentReply || !studentReplyText.trim()}
+                                onClick={() => handleSendStudentReply(currentEmail.id)}
+                                className="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white text-xs font-bold transition-all shadow-md shadow-indigo-600/20 cursor-pointer flex items-center gap-1.5"
                               >
-                                {att.type === "PDF" ? (
-                                  <FileText size={13} className="text-rose-400 group-hover:scale-110 transition-transform" />
-                                ) : (
-                                  <FileImage size={13} className="text-emerald-400 group-hover:scale-110 transition-transform" />
-                                )}
-                                <span className="underline font-medium">{att.name}</span>
-                                {att.size && <span className="text-[10px] text-white/30 font-mono font-normal">({att.size})</span>}
+                                <Send size={13} />
+                                <span>{isSubmittingStudentReply ? "Sending..." : "Reply"}</span>
                               </button>
-                            ))}
-                          </div>
-                        </div>
-                      )}
-
-                      {/* Reply to Message form */}
-                      <div className="pt-4 border-t border-white/[0.05] space-y-2.5 mt-4 text-left animate-fade-in">
-                        <span className="text-[10px] text-white/40 font-mono uppercase tracking-wider block font-bold">
-                          Direct Reply to Academy
-                        </span>
-                        <div className="flex gap-2">
-                          <input
-                            type="text"
-                            value={studentReplyText}
-                            onChange={(e) => setStudentReplyText(e.target.value)}
-                            placeholder="Type your reply to administrator..."
-                            className="flex-1 bg-white/[0.02] border border-white/10 rounded-xl px-4 py-2.5 text-xs text-white placeholder-white/30 focus:outline-none focus:border-indigo-500/50 transition-all font-sans"
-                            onKeyDown={(e) => {
-                              if (e.key === "Enter" && studentReplyText.trim()) {
-                                handleSendStudentReply(currentEmail.id);
-                              }
-                            }}
-                          />
-                          <button
-                            type="button"
-                            disabled={isSubmittingStudentReply || !studentReplyText.trim()}
-                            onClick={() => handleSendStudentReply(currentEmail.id)}
-                            className="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white text-xs font-bold transition-all shadow-md shadow-indigo-600/20 cursor-pointer flex items-center gap-1.5"
-                          >
-                            <Send size={13} />
-                            <span>{isSubmittingStudentReply ? "Sending..." : "Reply"}</span>
-                          </button>
-                        </div>
+                            </div>
+                          </>
+                        )}
                       </div>
                     </>
                   );

@@ -44,6 +44,22 @@ export default function OverviewTab({
   onRejectCertificate,
   onUpdateSessionStatus,
 }: OverviewTabProps) {
+  const [rejectModalRequest, setRejectModalRequest] = React.useState<CourseRequest | null>(null);
+  const [rejectReason, setRejectReason] = React.useState("");
+  const [rejectError, setRejectError] = React.useState<string | null>(null);
+
+  const handleConfirmReject = () => {
+    if (!rejectModalRequest) return;
+    if (!rejectReason.trim()) {
+      setRejectError("Please provide a clear rejection reason for the instructor.");
+      return;
+    }
+    onRejectRequest(rejectModalRequest.id, rejectReason.trim());
+    setRejectModalRequest(null);
+    setRejectReason("");
+    setRejectError(null);
+  };
+
   const handleNav = (target: string, subTab?: string) => {
     if (onQuickAction) {
       onQuickAction(target, subTab);
@@ -149,9 +165,13 @@ export default function OverviewTab({
                       <CheckCircle2 size={14} />
                     </button>
                     <button
-                      onClick={() => onRejectRequest(req.id)}
+                      onClick={() => {
+                        setRejectModalRequest(req);
+                        setRejectReason("");
+                        setRejectError(null);
+                      }}
                       className="p-1.5 rounded-lg bg-red-500/10 hover:bg-red-500 text-red-400 hover:text-white border border-red-500/20 transition-all cursor-pointer"
-                      title="Reject"
+                      title="Reject with reason"
                     >
                       <XCircle size={14} />
                     </button>
@@ -261,6 +281,56 @@ export default function OverviewTab({
           </div>
         )}
       </div>
+
+      {/* Reject Request Modal */}
+      {rejectModalRequest && (
+        <div
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setRejectModalRequest(null)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl bg-[#0d1015] border border-red-500/30 p-6 space-y-4 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center gap-2 text-red-400">
+              <XCircle size={18} />
+              <h4 className="text-sm font-bold text-white">Reject Course Proposal</h4>
+            </div>
+            <p className="text-xs text-white/60">
+              Provide a clear rejection reason for <strong className="text-white">{rejectModalRequest.title}</strong>. This message will be sent to {rejectModalRequest.teacherName}.
+            </p>
+            <textarea
+              rows={3}
+              value={rejectReason}
+              onChange={(e) => {
+                setRejectReason(e.target.value);
+                if (rejectError) setRejectError(null);
+              }}
+              placeholder="Explain what needs to be updated before resubmission..."
+              className="w-full rounded-xl bg-black/50 border border-white/10 focus:border-red-500/40 px-3.5 py-2.5 text-xs text-white placeholder-white/30 outline-none resize-none"
+            />
+            {rejectError && (
+              <p className="text-[11px] text-red-400">{rejectError}</p>
+            )}
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setRejectModalRequest(null)}
+                className="px-4 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-xs text-white/70 transition-colors cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmReject}
+                className="px-4 py-2 rounded-xl bg-red-500 hover:bg-red-600 text-xs font-bold text-white transition-colors cursor-pointer"
+              >
+                Confirm Rejection
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

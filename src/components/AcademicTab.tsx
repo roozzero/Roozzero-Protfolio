@@ -199,6 +199,110 @@ export default function AcademicTab({
   });
   const [isDeletingItem, setIsDeletingItem] = useState(false);
 
+  // Course Proposal Rejection Modal State (requires non-empty rejection reason)
+  const [rejectProposalModal, setRejectProposalModal] = useState<{
+    isOpen: boolean;
+    id: string;
+    title: string;
+    reason: string;
+    error: string | null;
+    isSubmitting: boolean;
+  }>({
+    isOpen: false,
+    id: "",
+    title: "",
+    reason: "",
+    error: null,
+    isSubmitting: false
+  });
+
+  // Syllabus Revision Review State (Phase 5)
+  const [syllabusReviewActionId, setSyllabusReviewActionId] = useState<string | null>(null);
+  const [rejectRevisionState, setRejectRevisionState] = useState<{
+    revisionId: string | null;
+    reason: string;
+    error: string | null;
+  }>({
+    revisionId: null,
+    reason: "",
+    error: null
+  });
+
+  const handleApprovePendingSyllabusRevision = async (courseId: string, revisionId: string) => {
+    setSyllabusReviewActionId(revisionId);
+    try {
+      const res = await adminApi.approveSyllabusRevision(courseId, revisionId);
+      if (!res?.success) {
+        throw new Error((res as any)?.error?.message || "Failed to approve syllabus revision.");
+      }
+      showCustomToast?.(res.message || "Syllabus revision approved and published.", "success");
+      setRejectRevisionState({ revisionId: null, reason: "", error: null });
+      await loadSelectedCourseDetail(courseId);
+      await onReloadData?.();
+      window.dispatchEvent(new CustomEvent("courses_updated"));
+    } catch (err: any) {
+      showCustomToast?.(err?.message || "Failed to approve syllabus revision.", "warning");
+    } finally {
+      setSyllabusReviewActionId(null);
+    }
+  };
+
+  const handleRejectPendingSyllabusRevision = async (courseId: string, revisionId: string) => {
+    const cleanReason = rejectRevisionState.reason.trim();
+    if (!cleanReason) {
+      setRejectRevisionState(prev => ({ ...prev, error: "Please provide a clear rejection reason for the instructor." }));
+      return;
+    }
+    setSyllabusReviewActionId(revisionId);
+    try {
+      const res = await adminApi.rejectSyllabusRevision(courseId, revisionId, cleanReason);
+      if (!res?.success) {
+        throw new Error((res as any)?.error?.message || "Failed to reject syllabus revision.");
+      }
+      showCustomToast?.(res.message || "Syllabus revision rejected. Approved syllabus remains unchanged.", "info");
+      setRejectRevisionState({ revisionId: null, reason: "", error: null });
+      await loadSelectedCourseDetail(courseId);
+      await onReloadData?.();
+    } catch (err: any) {
+      setRejectRevisionState(prev => ({ ...prev, error: err?.message || "Failed to reject syllabus revision." }));
+      showCustomToast?.(err?.message || "Failed to reject syllabus revision.", "warning");
+    } finally {
+      setSyllabusReviewActionId(null);
+    }
+  };
+
+  const handleConfirmRejectProposal = async () => {
+    const cleanReason = rejectProposalModal.reason.trim();
+    if (!cleanReason) {
+      setRejectProposalModal(prev => ({ ...prev, error: "A rejection reason is required before rejecting this course proposal." }));
+      return;
+    }
+    setRejectProposalModal(prev => ({ ...prev, isSubmitting: true, error: null }));
+    try {
+      if (onRejectRequest) {
+        await onRejectRequest(rejectProposalModal.id, cleanReason);
+      } else {
+        await adminApi.rejectCourseProposal(rejectProposalModal.id, cleanReason);
+        await onReloadData?.();
+      }
+      showCustomToast?.(`Course proposal "${rejectProposalModal.title}" rejected with reason saved.`, "info");
+      setRejectProposalModal({
+        isOpen: false,
+        id: "",
+        title: "",
+        reason: "",
+        error: null,
+        isSubmitting: false
+      });
+    } catch (err: any) {
+      setRejectProposalModal(prev => ({
+        ...prev,
+        isSubmitting: false,
+        error: err?.message || "Failed to reject course proposal."
+      }));
+    }
+  };
+
   // Course Resource Modal State
   const [showResourceModal, setShowResourceModal] = useState(false);
   const [editingResourceId, setEditingResourceId] = useState<string | null>(null);
@@ -1166,14 +1270,19 @@ export default function AcademicTab({
           {/* Course Workspace Sub-Tabs */}
           <div className="flex border-b border-white/[0.05] gap-4 sm:gap-6 text-xs overflow-x-auto scrollbar-none">
             {[
-              { id: "overview" as const, label: "Course & Instructor", icon: BookOpen },
-              { id: "students" as const, label: `Enrolled Students (${courseDetailData?.students?.length ?? currentCourse.studentsCount ?? 0})`, icon: Users },
-              { id: "syllabus" as const, label: `Syllabus Curriculum (${(courseDetailData?.syllabus || currentCourse.syllabusJson || currentCourse.syllabus || []).length})`, icon: Layers },
-              { id: "sessions" as const, label: `Class Sessions (${currentCourseSessions.length})`, icon: Calendar },
-              { id: "resources" as const, label: `Resources (${currentCourseResources.length})`, icon: FileText },
-              { id: "assignments" as const, label: `Assignments (${currentCourseAssignments.length})`, icon: ClipboardList },
-              { id: "discussions" as const, label: `Discussions (${currentCourseDiscussions.length})`, icon: MessageSquare },
-              { id: "feedback" as const, label: `Feedback (${currentCourseAdminFeedback.length + currentCourseStudentFeedback.length})`, icon: MessageCircle }
+              { id: "overview" as const, label: "Course & Instructor", icon: BookOpen, alertBadge: false },
+              { id: "students" as const, label: `Enrolled Students (${courseDetailData?.students?.length ?? currentCourse.studentsCount ?? 0})`, icon: Users, alertBadge: false },
+              {
+                id: "syllabus" as const,
+                label: `Syllabus Curriculum (${(courseDetailData?.syllabus || currentCourse.syllabusJson || currentCourse.syllabus || []).length})`,
+                icon: Layers,
+                alertBadge: Boolean(courseDetailData?.pendingSyllabusRevision || currentCourse.hasPendingSyllabusRevision)
+              },
+              { id: "sessions" as const, label: `Class Sessions (${currentCourseSessions.length})`, icon: Calendar, alertBadge: false },
+              { id: "resources" as const, label: `Resources (${currentCourseResources.length})`, icon: FileText, alertBadge: false },
+              { id: "assignments" as const, label: `Assignments (${currentCourseAssignments.length})`, icon: ClipboardList, alertBadge: false },
+              { id: "discussions" as const, label: `Discussions (${currentCourseDiscussions.length})`, icon: MessageSquare, alertBadge: false },
+              { id: "feedback" as const, label: `Feedback (${currentCourseAdminFeedback.length + currentCourseStudentFeedback.length})`, icon: MessageCircle, alertBadge: false }
             ].map((tab) => {
               const Icon = tab.icon;
               const isActive = courseWorkspaceTab === tab.id;
@@ -1187,6 +1296,11 @@ export default function AcademicTab({
                 >
                   <Icon size={14} />
                   <span>{tab.label}</span>
+                  {tab.alertBadge && (
+                    <span className="px-1.5 py-0.5 rounded-full bg-amber-500/20 border border-amber-500/40 text-amber-300 text-[9px] font-extrabold normal-case">
+                      Pending Review
+                    </span>
+                  )}
                   {isActive && (
                     <motion.div
                       layoutId="courseWorkspaceTabIndicator"
@@ -1395,11 +1509,11 @@ export default function AcademicTab({
 
           {/* TAB 3: SYLLABUS & MODULES */}
           {courseWorkspaceTab === "syllabus" && (
-            <div className="space-y-4 animate-fade-in">
-              <div className="flex items-center justify-between">
+            <div className="space-y-5 animate-fade-in">
+              <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <h3 className="text-sm font-bold text-white">Curriculum Modules & Lessons</h3>
-                  <p className="text-[10px] text-white/40">Manage lectures, lessons, and topics for {currentCourse.title}.</p>
+                  <p className="text-[10px] text-white/40">Manage official approved modules and review instructor syllabus update proposals for {currentCourse.title}.</p>
                 </div>
                 <button
                   type="button"
@@ -1411,6 +1525,148 @@ export default function AcademicTab({
                 </button>
               </div>
 
+              {/* Pending Teacher Syllabus Revision Review Panel (Phase 5) */}
+              {courseDetailData?.pendingSyllabusRevision && (() => {
+                const pendingRev = courseDetailData.pendingSyllabusRevision;
+                const currentApprovedList = courseDetailData?.syllabus || currentCourse.syllabusJson || currentCourse.syllabus || [];
+                const proposedList = Array.isArray(pendingRev.proposedSyllabus) ? pendingRev.proposedSyllabus : [];
+                const isRejectFormOpen = rejectRevisionState.revisionId === pendingRev.id;
+                const isProcessing = syllabusReviewActionId === pendingRev.id;
+
+                return (
+                  <div className="p-5 rounded-3xl bg-amber-500/[0.06] border border-amber-500/35 space-y-4">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-amber-500/20 pb-3">
+                      <div className="space-y-1">
+                        <div className="flex items-center gap-2">
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-amber-500/20 text-amber-300 border border-amber-500/35">
+                            Pending Syllabus Revision
+                          </span>
+                          <span className="text-[11px] text-white/50 font-mono">
+                            Submitted by {pendingRev.submittedByName || "Instructor"} • {pendingRev.createdAt ? new Date(pendingRev.createdAt).toLocaleString() : ""}
+                          </span>
+                        </div>
+                        <h4 className="text-sm font-bold text-white">
+                          Instructor proposed an updated syllabus ({proposedList.length} modules). The approved syllabus remains live until you approve or reject.
+                        </h4>
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          disabled={isProcessing}
+                          onClick={() => handleApprovePendingSyllabusRevision(currentCourse.id, pendingRev.id)}
+                          className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-black text-xs font-bold transition-all cursor-pointer disabled:opacity-50"
+                        >
+                          {isProcessing ? "Processing..." : "Approve & Publish Revision"}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isProcessing}
+                          onClick={() =>
+                            setRejectRevisionState({
+                              revisionId: isRejectFormOpen ? null : pendingRev.id,
+                              reason: "",
+                              error: null
+                            })
+                          }
+                          className="px-3.5 py-2 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/35 text-rose-300 text-xs font-bold transition-all cursor-pointer disabled:opacity-50"
+                        >
+                          Reject Revision
+                        </button>
+                      </div>
+                    </div>
+
+                    {isRejectFormOpen && (
+                      <div className="p-4 rounded-2xl bg-black/40 border border-rose-500/30 space-y-3">
+                        <label className="text-[10px] font-mono uppercase text-rose-300 font-bold block">
+                          Rejection Reason (Required — sent to instructor)
+                        </label>
+                        <textarea
+                          rows={2}
+                          value={rejectRevisionState.reason}
+                          onChange={(e) => setRejectRevisionState(prev => ({ ...prev, reason: e.target.value, error: null }))}
+                          placeholder="Explain why this syllabus revision is rejected and what changes are needed..."
+                          className="w-full bg-zinc-950 border border-white/10 rounded-xl p-3 text-xs text-white focus:outline-none focus:border-rose-500/60"
+                        />
+                        {rejectRevisionState.error && (
+                          <p className="text-xs text-rose-400">{rejectRevisionState.error}</p>
+                        )}
+                        <div className="flex items-center justify-end gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setRejectRevisionState({ revisionId: null, reason: "", error: null })}
+                            className="px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 text-xs text-white/70 cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isProcessing}
+                            onClick={() => handleRejectPendingSyllabusRevision(currentCourse.id, pendingRev.id)}
+                            className="px-4 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                          >
+                            {isProcessing ? "Rejecting..." : "Confirm Rejection"}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Side-by-side comparison: Current Approved vs Proposed */}
+                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                      <div className="p-4 rounded-2xl bg-[#08080c] border border-white/10 space-y-2.5">
+                        <div className="flex items-center justify-between border-b border-white/[0.06] pb-2">
+                          <span className="text-[11px] font-bold text-emerald-300 uppercase font-mono">Current Approved Syllabus (Live)</span>
+                          <span className="text-[10px] font-mono text-white/40">{currentApprovedList.length} Modules</span>
+                        </div>
+                        {currentApprovedList.length === 0 ? (
+                          <p className="text-xs text-white/40 py-4 text-center">No modules currently published.</p>
+                        ) : (
+                          <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
+                            {currentApprovedList.map((mod: any, idx: number) => (
+                              <div key={idx} className="p-2.5 rounded-xl bg-white/[0.02] border border-white/[0.05] text-xs space-y-1">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="font-bold text-white">{idx + 1}. {mod.title}</span>
+                                  <span className="text-[10px] font-mono text-zinc-400">{mod.duration || ""}</span>
+                                </div>
+                                {mod.description && <p className="text-[11px] text-zinc-400">{mod.description}</p>}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="p-4 rounded-2xl bg-[#08080c] border border-amber-500/30 space-y-2.5">
+                        <div className="flex items-center justify-between border-b border-amber-500/20 pb-2">
+                          <span className="text-[11px] font-bold text-amber-300 uppercase font-mono">Proposed Instructor Revision</span>
+                          <span className="text-[10px] font-mono text-amber-200/70">{proposedList.length} Modules</span>
+                        </div>
+                        {proposedList.length === 0 ? (
+                          <p className="text-xs text-white/40 py-4 text-center">Empty revision.</p>
+                        ) : (
+                          <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
+                            {proposedList.map((mod: any, idx: number) => (
+                              <div key={idx} className="p-2.5 rounded-xl bg-amber-500/[0.04] border border-amber-500/20 text-xs space-y-1">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="font-bold text-white">{idx + 1}. {mod.title}</span>
+                                  <span className="text-[10px] font-mono text-amber-300/80">{mod.duration || ""}</span>
+                                </div>
+                                {mod.description && <p className="text-[11px] text-zinc-300">{mod.description}</p>}
+                                {Array.isArray(mod.topics) && mod.topics.length > 0 && (
+                                  <ul className="list-disc pl-4 text-[10px] text-zinc-400">
+                                    {mod.topics.map((t: string, ti: number) => <li key={ti}>{t}</li>)}
+                                  </ul>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
+
+              {/* Official Approved Syllabus List */}
               {((courseDetailData?.syllabus || currentCourse.syllabusJson || currentCourse.syllabus || []).length === 0) ? (
                 <div className="p-12 text-center rounded-3xl border border-dashed border-white/10 bg-white/[0.01] text-zinc-400 space-y-2">
                   <Layers size={24} className="mx-auto text-zinc-600" />
@@ -1430,8 +1686,46 @@ export default function AcademicTab({
                         <span className="text-[10px] font-mono text-zinc-400">{mod.duration || "4 hrs"}</span>
                       </div>
                       {mod.description && <p className="text-[11px] text-zinc-400">{mod.description}</p>}
+                      {Array.isArray(mod.topics) && mod.topics.length > 0 && (
+                        <ul className="list-disc pl-6 text-[11px] text-zinc-400 space-y-0.5">
+                          {mod.topics.map((t: string, ti: number) => <li key={ti}>{t}</li>)}
+                        </ul>
+                      )}
                     </div>
                   ))}
+                </div>
+              )}
+
+              {/* Past Syllabus Revision History */}
+              {Array.isArray(courseDetailData?.syllabusRevisions) && courseDetailData.syllabusRevisions.filter((r: any) => r.status !== "Pending").length > 0 && (
+                <div className="pt-4 border-t border-white/[0.06] space-y-2.5">
+                  <h4 className="text-xs font-bold uppercase font-mono text-white/50">Syllabus Revision History</h4>
+                  <div className="space-y-2">
+                    {courseDetailData.syllabusRevisions.filter((r: any) => r.status !== "Pending").slice(0, 5).map((rev: any) => (
+                      <div key={rev.id} className="p-3 rounded-xl bg-white/[0.02] border border-white/[0.06] flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <div className="space-y-0.5">
+                          <div className="flex items-center gap-2">
+                            <span className={`px-2 py-0.5 rounded-full text-[9px] font-bold uppercase border ${
+                              rev.status === "Approved"
+                                ? "bg-emerald-500/15 border-emerald-500/30 text-emerald-300"
+                                : "bg-rose-500/15 border-rose-500/30 text-rose-300"
+                            }`}>
+                              {rev.status}
+                            </span>
+                            <span className="text-white/80 font-medium">
+                              Submitted by {rev.submittedByName || "Instructor"} ({Array.isArray(rev.proposedSyllabus) ? rev.proposedSyllabus.length : 0} modules)
+                            </span>
+                          </div>
+                          {rev.rejectionReason && (
+                            <p className="text-[11px] text-rose-300/90">Reason: {rev.rejectionReason}</p>
+                          )}
+                        </div>
+                        <span className="text-[10px] font-mono text-white/40">
+                          {rev.reviewedAt ? new Date(rev.reviewedAt).toLocaleString() : ""}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
                 </div>
               )}
             </div>
@@ -2231,12 +2525,12 @@ export default function AcademicTab({
                         className="bg-[#08080c] border border-white/[0.06] rounded-3xl p-5 hover:border-white/15 transition-all flex flex-col justify-between group relative h-full"
                       >
                         <div className="space-y-3.5">
-                          {/* Course Cover Image Banner */}
-                          <div className="relative aspect-[16/10] w-full rounded-2xl bg-zinc-900 border border-white/5 overflow-hidden">
+                          {/* Course Cover Image Banner (object-contain to show full artwork without cropping) */}
+                          <div className="relative aspect-[16/10] w-full rounded-2xl bg-zinc-950/90 border border-white/5 overflow-hidden flex items-center justify-center">
                             <img 
                               src={course.image || course.courseImage || "https://images.unsplash.com/photo-1555066931-4365d14bab8c?q=80&w=600&auto=format&fit=crop"} 
                               alt={course.title || course.courseName}
-                              className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+                              className="w-full h-full object-contain transition-transform duration-300 group-hover:scale-[1.02]"
                             />
 
                             {/* Code Badge */}
@@ -2260,12 +2554,23 @@ export default function AcademicTab({
                               <span>{isPub ? "Published" : "Draft"}</span>
                             </button>
 
-                            {/* Teacher Proposal indicator badge if applicable */}
-                            {isTeacherProposal && (
-                              <span className="absolute bottom-3 left-3 bg-amber-500/90 text-black px-2 py-0.5 rounded-md text-[9px] font-bold font-mono">
-                                Teacher Proposal
-                              </span>
-                            )}
+                            {/* Teacher Proposal / Rejected / Pending Syllabus Revision indicator badges */}
+                            <div className="absolute bottom-3 left-3 right-3 flex flex-wrap items-center gap-1.5 pointer-events-none">
+                              {course.approvalStatus === "Rejected" ? (
+                                <span className="bg-rose-600/90 text-white px-2 py-0.5 rounded-md text-[9px] font-bold font-mono">
+                                  Rejected Proposal
+                                </span>
+                              ) : isTeacherProposal ? (
+                                <span className="bg-amber-500/90 text-black px-2 py-0.5 rounded-md text-[9px] font-bold font-mono">
+                                  Teacher Proposal
+                                </span>
+                              ) : null}
+                              {(course.hasPendingSyllabusRevision || Number(course.pendingSyllabusRevisionCount || 0) > 0) && (
+                                <span className="bg-amber-500/95 text-black px-2 py-0.5 rounded-md text-[9px] font-bold font-mono">
+                                  Syllabus Update Pending
+                                </span>
+                              )}
+                            </div>
                           </div>
 
                           {/* Course Information & Pricing Container (Subtle Balanced Dark Surface) */}
@@ -2566,11 +2871,13 @@ export default function AcademicTab({
                             <button
                               type="button"
                               onClick={() => {
-                                setDeleteModalState({
+                                setRejectProposalModal({
                                   isOpen: true,
-                                  type: "request",
                                   id: req.id,
-                                  name: req.title || "Proposal"
+                                  title: req.title || req.proposedTitle || req.courseName || "Course Proposal",
+                                  reason: "",
+                                  error: null,
+                                  isSubmitting: false
                                 });
                               }}
                               className="px-2.5 py-1 bg-red-500/10 hover:bg-red-500 text-red-400 hover:text-black font-bold rounded-lg text-[10px] border border-red-500/20 cursor-pointer"
@@ -2957,11 +3264,11 @@ export default function AcademicTab({
 
                   <div className="flex flex-col sm:flex-row items-center gap-3">
                     {courseForm.image ? (
-                      <div className="relative aspect-[16/10] w-36 rounded-xl overflow-hidden border border-white/10 bg-zinc-900 shrink-0">
+                      <div className="relative aspect-[16/10] w-36 rounded-xl overflow-hidden border border-white/10 bg-zinc-950/90 shrink-0 flex items-center justify-center">
                         <img
                           src={courseForm.image}
                           alt="Cover Preview"
-                          className="w-full h-full object-cover"
+                          className="w-full h-full object-contain"
                         />
                       </div>
                     ) : (
@@ -3235,6 +3542,82 @@ export default function AcademicTab({
         onConfirm={handleConfirmDelete}
         onClose={() => setDeleteModalState({ isOpen: false, type: "course", id: "", name: "" })}
       />
+
+      {/* REJECT COURSE PROPOSAL MODAL (REQUIRED REASON — PHASE 6) */}
+      <AnimatePresence>
+        {rejectProposalModal.isOpen && (
+          <div className="fixed inset-0 bg-black/85 backdrop-blur-md flex items-center justify-center z-50 p-4">
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.95 }}
+              className="w-full max-w-md bg-[#0d0d12] border border-rose-500/30 rounded-3xl p-6 text-left space-y-4 shadow-2xl"
+            >
+              <div className="flex items-start justify-between gap-3 border-b border-white/[0.06] pb-3">
+                <div>
+                  <span className="text-[10px] font-mono uppercase tracking-wider text-rose-400 font-bold block">
+                    Course Proposal Rejection
+                  </span>
+                  <h3 className="text-base font-extrabold text-white mt-0.5">
+                    Reject &ldquo;{rejectProposalModal.title}&rdquo;
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  disabled={rejectProposalModal.isSubmitting}
+                  onClick={() => setRejectProposalModal(prev => ({ ...prev, isOpen: false }))}
+                  className="text-white/40 hover:text-white cursor-pointer"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+
+              <p className="text-xs text-white/60 leading-relaxed">
+                Please provide a clear rejection reason. This reason will be stored in the database and displayed to the instructor so they can revise and resubmit the proposal.
+              </p>
+
+              <div className="space-y-1.5">
+                <label className="text-[10px] font-mono uppercase text-white/50 font-bold block">
+                  Rejection Reason *
+                </label>
+                <textarea
+                  rows={4}
+                  value={rejectProposalModal.reason}
+                  disabled={rejectProposalModal.isSubmitting}
+                  onChange={(e) => setRejectProposalModal(prev => ({ ...prev, reason: e.target.value, error: null }))}
+                  placeholder="e.g. Please expand Module 3 topics, clarify session prerequisites, and update the cover image."
+                  className="w-full bg-zinc-950 border border-white/10 rounded-xl p-3 text-xs text-white placeholder-white/30 focus:outline-none focus:border-rose-500/60"
+                />
+                {rejectProposalModal.error && (
+                  <p className="text-xs text-rose-400 flex items-center gap-1.5">
+                    <AlertCircle size={13} />
+                    <span>{rejectProposalModal.error}</span>
+                  </p>
+                )}
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-white/[0.06]">
+                <button
+                  type="button"
+                  disabled={rejectProposalModal.isSubmitting}
+                  onClick={() => setRejectProposalModal(prev => ({ ...prev, isOpen: false }))}
+                  className="px-4 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-xs font-bold text-white/70 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={rejectProposalModal.isSubmitting || !rejectProposalModal.reason.trim()}
+                  onClick={handleConfirmRejectProposal}
+                  className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold cursor-pointer disabled:opacity-40 shadow-lg shadow-rose-600/20"
+                >
+                  {rejectProposalModal.isSubmitting ? "Rejecting..." : "Confirm Rejection"}
+                </button>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
 
       {/* COURSE RESOURCE MODAL (ADD / EDIT) */}
       <AnimatePresence>

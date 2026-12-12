@@ -10,10 +10,13 @@ const router = Router();
 // Only Teachers & Administrators can access teacher management APIs
 router.use(requireAuth, requireRole("Teacher", "Administrator"));
 
-// Helper: Ensure teacher owns course or is Admin
+// Helper: Ensure teacher owns course (assigned or requested) or is Admin
 async function verifyCourseOwnership(teacherId: string, courseId: string, roleName: string): Promise<boolean> {
   if (roleName === "Administrator" || roleName === "admin") return true;
-  const [rows]: [any[], any] = await query("SELECT id FROM courses WHERE id = ? AND teacher_id = ? AND deleted_at IS NULL", [courseId, teacherId]);
+  const [rows]: [any[], any] = await query(
+    "SELECT id FROM courses WHERE id = ? AND (teacher_id = ? OR requested_by = ?) AND deleted_at IS NULL",
+    [courseId, teacherId, teacherId]
+  );
   return rows.length > 0;
 }
 
@@ -137,6 +140,41 @@ router.get("/courses", async (req: Request, res: Response) => {
       ORDER BY c.created_at DESC
     `, isSuperAdmin ? [] : [teacherId, teacherId]);
 
+    // Load latest syllabus revision metadata for each teacher course
+    const courseIds = rows.map((r: any) => r.id);
+    const revByCourse = new Map<string, any[]>();
+    if (courseIds.length > 0) {
+      const placeholders = courseIds.map(() => "?").join(",");
+      const [revRows]: [any[], any] = await query(`
+        SELECT r.*, rev.name as reviewer_name
+        FROM course_syllabus_revisions r
+        LEFT JOIN users rev ON r.reviewed_by = rev.id
+        WHERE r.course_id IN (${placeholders})
+        ORDER BY r.created_at DESC
+      `, courseIds).catch(() => [[], null]);
+
+      for (const rev of revRows || []) {
+        let proposedSyllabus: any[] = [];
+        try {
+          proposedSyllabus = typeof rev.proposed_syllabus_json === "string" ? JSON.parse(rev.proposed_syllabus_json) : (rev.proposed_syllabus_json || []);
+        } catch {
+          proposedSyllabus = [];
+        }
+        const arr = revByCourse.get(String(rev.course_id)) || [];
+        arr.push({
+          id: rev.id,
+          courseId: rev.course_id,
+          status: rev.status || "Pending",
+          proposedSyllabus,
+          rejectionReason: rev.rejection_reason || null,
+          reviewerName: rev.reviewer_name || null,
+          reviewedAt: rev.reviewed_at ? (rev.reviewed_at instanceof Date ? rev.reviewed_at.toISOString() : String(rev.reviewed_at)) : null,
+          createdAt: rev.created_at ? (rev.created_at instanceof Date ? rev.created_at.toISOString() : String(rev.created_at)) : ""
+        });
+        revByCourse.set(String(rev.course_id), arr);
+      }
+    }
+
     const formatted = rows.map((r: any) => {
       let syllabusList: any[] = [];
       if (r.syllabus_json) {
@@ -147,6 +185,18 @@ router.get("/courses", async (req: Request, res: Response) => {
         }
       }
 
+      let rejectionHistory: any[] = [];
+      if (r.rejection_history_json) {
+        try {
+          rejectionHistory = typeof r.rejection_history_json === "string" ? JSON.parse(r.rejection_history_json) : r.rejection_history_json;
+        } catch {
+          rejectionHistory = [];
+        }
+      }
+
+      const courseRevisions = revByCourse.get(String(r.id)) || [];
+      const pendingSyllabusRevision = courseRevisions.find((rv: any) => rv.status === "Pending") || null;
+      const latestSyllabusRevision = courseRevisions.length > 0 ? courseRevisions[0] : null;
       const configuredSessions = Number(r.sessions_count || 12);
 
       return {
@@ -174,7 +224,14 @@ router.get("/courses", async (req: Request, res: Response) => {
         isPublished: Boolean(r.is_published || r.status === "Published"),
         approvalStatus: r.approval_status || "Approved",
         requestedBy: r.requested_by,
-        isMyRequest: r.requested_by === teacherId
+        isMyRequest: r.requested_by === teacherId,
+        rejectionReason: r.rejection_reason || null,
+        rejectedAt: r.rejected_at ? (r.rejected_at instanceof Date ? r.rejected_at.toISOString() : String(r.rejected_at)) : null,
+        rejectedBy: r.rejected_by || null,
+        rejectionHistory,
+        pendingSyllabusRevision,
+        latestSyllabusRevision,
+        syllabusRevisions: courseRevisions
       };
     });
 
@@ -338,36 +395,640 @@ router.post("/courses/request", async (req: Request, res: Response) => {
   }
 });
 
-// PUT /api/teacher/courses/:id/syllabus (Teacher updates syllabus for their course)
-router.put("/courses/:id/syllabus", async (req: Request, res: Response) => {
+// PUT /api/teacher/courses/:id/proposal (Teacher edits their own Pending or Rejected course proposal)
+router.put("/courses/:id/proposal", async (req: Request, res: Response) => {
   try {
     const courseId = req.params.id;
     const teacherId = req.user!.id;
     const isSuperAdmin = req.user!.roleName === "Administrator" || req.user!.roleName === "admin";
+
+    const [rows]: [any[], any] = await query(
+      "SELECT * FROM courses WHERE id = ? AND deleted_at IS NULL",
+      [courseId]
+    );
+    if (!rows || rows.length === 0) {
+      return res.status(404).json({ success: false, error: { code: "NOT_FOUND", message: "Course proposal not found." } });
+    }
+
+    const existing = rows[0];
+    if (!isSuperAdmin && existing.teacher_id !== teacherId && existing.requested_by !== teacherId) {
+      return res.status(403).json({
+        success: false,
+        error: { code: "FORBIDDEN", message: "You are not authorized to edit this course proposal." }
+      });
+    }
+
+    const currentApproval = String(existing.approval_status || "Approved");
+    if (!isSuperAdmin && currentApproval === "Approved") {
+      return res.status(403).json({
+        success: false,
+        error: {
+          code: "PROPOSAL_ALREADY_APPROVED",
+          message: "Approved courses cannot be edited via the proposal workflow. Contact an administrator for course metadata changes."
+        }
+      });
+    }
+
+    const {
+      title,
+      code,
+      price,
+      description,
+      shortDescription,
+      categoryId,
+      sessionsCount,
+      image,
+      startDate,
+      endDate,
+      syllabusJson,
+      syllabus
+    } = req.body;
+
+    const nextTitle = title !== undefined ? String(title).trim() : existing.title;
+    if (!nextTitle) {
+      return res.status(400).json({ success: false, error: { code: "MISSING_TITLE", message: "Course title is required." } });
+    }
+
+    let nextCode = code !== undefined && String(code).trim() ? String(code).trim() : existing.code;
+    if (nextCode !== existing.code) {
+      const [dupCode]: [any[], any] = await query("SELECT id FROM courses WHERE code = ? AND id != ?", [nextCode, courseId]);
+      if (dupCode.length > 0) {
+        return res.status(409).json({ success: false, error: { code: "DUPLICATE_CODE", message: "Course code is already in use." } });
+      }
+    }
+
+    const rawSyllabus = syllabusJson !== undefined ? syllabusJson : syllabus;
+    let nextSyllabusStr = existing.syllabus_json;
+    let parsedSyllabus: any[] = [];
+    if (rawSyllabus !== undefined) {
+      if (Array.isArray(rawSyllabus)) {
+        parsedSyllabus = rawSyllabus.filter((m: any) => m && typeof m.title === "string" && m.title.trim().length > 0);
+      } else if (typeof rawSyllabus === "string" && rawSyllabus.trim()) {
+        try {
+          const parsed = JSON.parse(rawSyllabus);
+          parsedSyllabus = Array.isArray(parsed) ? parsed.filter((m: any) => m && typeof m.title === "string" && m.title.trim().length > 0) : [];
+        } catch {
+          parsedSyllabus = [];
+        }
+      }
+      if (parsedSyllabus.length === 0) {
+        return res.status(400).json({
+          success: false,
+          error: { code: "MISSING_SYLLABUS", message: "Please include at least one valid syllabus module." }
+        });
+      }
+      nextSyllabusStr = JSON.stringify(parsedSyllabus);
+    } else if (existing.syllabus_json) {
+      try {
+        parsedSyllabus = typeof existing.syllabus_json === "string" ? JSON.parse(existing.syllabus_json) : existing.syllabus_json;
+      } catch {
+        parsedSyllabus = [];
+      }
+    }
+
+    const cleanStart = startDate !== undefined ? (startDate ? String(startDate).substring(0, 10) : null) : existing.start_date;
+    const cleanEnd = endDate !== undefined ? (endDate ? String(endDate).substring(0, 10) : null) : existing.end_date;
+    if (cleanStart && cleanEnd && String(cleanEnd) < String(cleanStart)) {
+      return res.status(400).json({
+        success: false,
+        error: { code: "INVALID_DATE_RANGE", message: "Course end date cannot be earlier than start date." }
+      });
+    }
+
+    const nextPrice = price !== undefined
+      ? (typeof price === "number" ? `$${price}` : String(price).trim() || "$0")
+      : existing.price;
+    const nextSessions = sessionsCount !== undefined && sessionsCount !== "" ? Math.max(1, Number(sessionsCount) || 12) : existing.sessions_count;
+    const nextCategoryId = categoryId !== undefined ? (Number(categoryId) || existing.category_id || 1) : existing.category_id;
+    const nextDesc = description !== undefined ? String(description) : existing.description;
+    const nextShortDesc = shortDescription !== undefined ? String(shortDescription) : (description !== undefined ? String(description) : existing.short_description);
+    const nextImage = image !== undefined ? (String(image).trim() || null) : existing.image;
+
+    // Never allow teacher to approve or publish via proposal edit
+    await query(`
+      UPDATE courses
+      SET title = ?,
+          code = ?,
+          price = ?,
+          description = ?,
+          short_description = ?,
+          category_id = ?,
+          sessions_count = ?,
+          image = ?,
+          start_date = ?,
+          end_date = ?,
+          syllabus_json = ?,
+          is_published = 0
+      WHERE id = ?
+    `, [
+      nextTitle,
+      nextCode,
+      nextPrice,
+      nextDesc,
+      nextShortDesc,
+      nextCategoryId,
+      nextSessions,
+      nextImage,
+      cleanStart,
+      cleanEnd,
+      nextSyllabusStr,
+      courseId
+    ]);
+
+    await query("INSERT INTO activity_logs (user_id, action, details) VALUES (?, 'EditCourseProposal', ?)", [
+      teacherId,
+      `Instructor updated ${currentApproval} course proposal "${nextTitle}" (${courseId})`
+    ]).catch(() => {});
+
+    return res.json({
+      success: true,
+      message: "Course proposal updated successfully.",
+      data: {
+        id: courseId,
+        title: nextTitle,
+        courseName: nextTitle,
+        code: nextCode,
+        price: nextPrice,
+        description: nextDesc,
+        shortDescription: nextShortDesc,
+        categoryId: nextCategoryId,
+        sessionsCount: nextSessions,
+        image: nextImage || "",
+        startDate: cleanStart ? String(cleanStart).split("T")[0] : "",
+        endDate: cleanEnd ? String(cleanEnd).split("T")[0] : "",
+        syllabus: parsedSyllabus,
+        syllabusJson: parsedSyllabus,
+        approvalStatus: currentApproval,
+        status: existing.status,
+        isPublished: false
+      }
+    });
+  } catch (err: any) {
+    console.error("[Teacher Edit Proposal Error]:", err);
+    return res.status(500).json({ success: false, error: { code: "SERVER_ERROR", message: err.message } });
+  }
+});
+
+// DELETE /api/teacher/courses/:id/proposal (Teacher deletes their own Pending or Rejected course proposal)
+router.delete("/courses/:id/proposal", async (req: Request, res: Response) => {
+  try {
+    const courseId = req.params.id;
+    const teacherId = req.user!.id;
+    const isSuperAdmin = req.user!.roleName === "Administrator" || req.user!.roleName === "admin";
+
+    const [rows]: [any[], any] = await query(
+      "SELECT id, title, teacher_id, requested_by, approval_status FROM courses WHERE id = ? AND deleted_at IS NULL",
+      [courseId]
+    );
+    if (!rows || rows.length === 0) {
+      return res.status(404).json({ success: false, error: { code: "NOT_FOUND", message: "Course proposal not found." } });
+    }
+
+    const course = rows[0];
+    if (!isSuperAdmin && course.teacher_id !== teacherId && course.requested_by !== teacherId) {
+      return res.status(403).json({
+        success: false,
+        error: { code: "FORBIDDEN", message: "You are not authorized to delete this course proposal." }
+      });
+    }
+
+    const currentApproval = String(course.approval_status || "Approved");
+    if (!isSuperAdmin && currentApproval === "Approved") {
+      return res.status(403).json({
+        success: false,
+        error: {
+          code: "CANNOT_DELETE_APPROVED_COURSE",
+          message: "Approved or published courses cannot be deleted by instructors."
+        }
+      });
+    }
+
+    await query(
+      "UPDATE courses SET deleted_at = NOW(), status = 'Inactive', is_published = 0 WHERE id = ?",
+      [courseId]
+    );
+
+    await query("INSERT INTO activity_logs (user_id, action, details) VALUES (?, 'DeleteCourseProposal', ?)", [
+      teacherId,
+      `Instructor deleted ${currentApproval} course proposal "${course.title}" (${courseId})`
+    ]).catch(() => {});
+
+    return res.json({
+      success: true,
+      message: `Course proposal "${course.title}" deleted successfully.`
+    });
+  } catch (err: any) {
+    console.error("[Teacher Delete Proposal Error]:", err);
+    return res.status(500).json({ success: false, error: { code: "SERVER_ERROR", message: err.message } });
+  }
+});
+
+// POST /api/teacher/courses/:id/resubmit (Teacher resubmits a Rejected course proposal for Admin review)
+router.post("/courses/:id/resubmit", async (req: Request, res: Response) => {
+  try {
+    const courseId = req.params.id;
+    const teacherId = req.user!.id;
+    const teacherName = req.user!.name || "Instructor";
+    const isSuperAdmin = req.user!.roleName === "Administrator" || req.user!.roleName === "admin";
+
+    const [rows]: [any[], any] = await query(
+      "SELECT * FROM courses WHERE id = ? AND deleted_at IS NULL",
+      [courseId]
+    );
+    if (!rows || rows.length === 0) {
+      return res.status(404).json({ success: false, error: { code: "NOT_FOUND", message: "Course proposal not found." } });
+    }
+
+    const course = rows[0];
+    if (!isSuperAdmin && course.teacher_id !== teacherId && course.requested_by !== teacherId) {
+      return res.status(403).json({
+        success: false,
+        error: { code: "FORBIDDEN", message: "You are not authorized to resubmit this course proposal." }
+      });
+    }
+
+    if (String(course.approval_status || "") !== "Rejected") {
+      return res.status(400).json({
+        success: false,
+        error: { code: "NOT_REJECTED", message: "Only rejected course proposals can be resubmitted for review." }
+      });
+    }
+
+    // Preserve rejection_history_json while resetting approval_status back to Pending (never auto-publish)
+    await query(`
+      UPDATE courses
+      SET approval_status = 'Pending',
+          status = 'PendingApproval',
+          is_published = 0
+      WHERE id = ?
+    `, [courseId]);
+
+    const [admins]: [any[], any] = await query("SELECT id FROM users WHERE role_id = 1 AND deleted_at IS NULL");
+    const adminIds = admins.length > 0 ? admins.map((a: any) => a.id) : ["admin-1"];
+    for (const aId of adminIds) {
+      await query(`
+        INSERT INTO notifications (user_id, type, title, message)
+        VALUES (?, 'course_request', ?, ?)
+      `, [
+        aId,
+        `Resubmitted Course Proposal: ${course.title}`,
+        `Instructor ${teacherName} revised and resubmitted "${course.title}" for administrator review.`
+      ]).catch(() => {});
+    }
+
+    await query("INSERT INTO activity_logs (user_id, action, details) VALUES (?, 'ResubmitCourseProposal', ?)", [
+      teacherId,
+      `Instructor resubmitted rejected course proposal "${course.title}" (${courseId})`
+    ]).catch(() => {});
+
+    return res.json({
+      success: true,
+      data: {
+        id: courseId,
+        approvalStatus: "Pending",
+        status: "PendingApproval",
+        isPublished: false
+      },
+      message: "Course proposal resubmitted to administrators for review."
+    });
+  } catch (err: any) {
+    console.error("[Teacher Resubmit Proposal Error]:", err);
+    return res.status(500).json({ success: false, error: { code: "SERVER_ERROR", message: err.message } });
+  }
+});
+
+// PUT /api/teacher/courses/:id/syllabus (Safe Syllabus Approval Workflow)
+router.put("/courses/:id/syllabus", async (req: Request, res: Response) => {
+  try {
+    const courseId = req.params.id;
+    const teacherId = req.user!.id;
+    const teacherName = req.user!.name || "Instructor";
+    const isSuperAdmin = req.user!.roleName === "Administrator" || req.user!.roleName === "admin";
     const { syllabus } = req.body;
 
     const [rows]: [any[], any] = await query(
-      "SELECT id, teacher_id, requested_by FROM courses WHERE id = ? AND deleted_at IS NULL",
+      "SELECT id, title, teacher_id, requested_by, approval_status, syllabus_json FROM courses WHERE id = ? AND deleted_at IS NULL",
       [courseId]
     );
     if (!rows || rows.length === 0) {
       return res.status(404).json({ success: false, error: { code: "NOT_FOUND", message: "Course not found." } });
     }
-    if (!isSuperAdmin && rows[0].teacher_id !== teacherId && rows[0].requested_by !== teacherId) {
+    const course = rows[0];
+
+    if (!isSuperAdmin && course.teacher_id !== teacherId && course.requested_by !== teacherId) {
       return res.status(403).json({ success: false, error: { code: "FORBIDDEN", message: "You do not have permission to update this course syllabus." } });
     }
 
-    const syllabusList = Array.isArray(syllabus) ? syllabus : [];
+    const syllabusList = Array.isArray(syllabus)
+      ? syllabus.filter((m: any) => m && typeof m.title === "string" && m.title.trim().length > 0)
+      : [];
+    if (syllabusList.length === 0) {
+      return res.status(400).json({
+        success: false,
+        error: { code: "INVALID_SYLLABUS", message: "Please include at least one syllabus module with a title." }
+      });
+    }
+
     const syllabusStr = JSON.stringify(syllabusList);
+    const isApprovedCourse = String(course.approval_status || "Approved") === "Approved";
+
+    // For Approved courses edited by a Teacher: store as pending revision without overwriting official syllabus
+    if (isApprovedCourse && !isSuperAdmin) {
+      let currentApprovedSyllabus: any[] = [];
+      if (course.syllabus_json) {
+        try {
+          currentApprovedSyllabus = typeof course.syllabus_json === "string" ? JSON.parse(course.syllabus_json) : course.syllabus_json;
+        } catch {
+          currentApprovedSyllabus = [];
+        }
+      }
+
+      const [existingPending]: [any[], any] = await query(
+        "SELECT id FROM course_syllabus_revisions WHERE course_id = ? AND status = 'Pending' ORDER BY created_at DESC LIMIT 1",
+        [courseId]
+      );
+
+      let revisionId: string;
+      if (existingPending.length > 0) {
+        revisionId = existingPending[0].id;
+        await query(`
+          UPDATE course_syllabus_revisions
+          SET proposed_syllabus_json = ?, teacher_id = ?, rejection_reason = NULL, updated_at = NOW()
+          WHERE id = ?
+        `, [syllabusStr, teacherId, revisionId]);
+      } else {
+        revisionId = `sylrev-${Date.now()}-${crypto.randomBytes(3).toString("hex")}`;
+        await query(`
+          INSERT INTO course_syllabus_revisions (id, course_id, teacher_id, proposed_syllabus_json, previous_syllabus_json, status)
+          VALUES (?, ?, ?, ?, ?, 'Pending')
+        `, [revisionId, courseId, teacherId, syllabusStr, course.syllabus_json || JSON.stringify(currentApprovedSyllabus)]);
+      }
+
+      // Notify administrators
+      const [admins]: [any[], any] = await query("SELECT id FROM users WHERE role_id = 1 AND deleted_at IS NULL");
+      const adminIds = admins.length > 0 ? admins.map((a: any) => a.id) : ["admin-1"];
+      for (const aId of adminIds) {
+        await query(`
+          INSERT INTO notifications (user_id, type, title, message)
+          VALUES (?, 'course_request', ?, ?)
+        `, [
+          aId,
+          `Syllabus Revision Pending: ${course.title}`,
+          `Instructor ${teacherName} proposed an updated syllabus (${syllabusList.length} modules) for "${course.title}". Review in Course Workspace → Syllabus.`
+        ]).catch(() => {});
+      }
+
+      await query("INSERT INTO activity_logs (user_id, action, details) VALUES (?, 'SubmitSyllabusRevision', ?)", [
+        teacherId,
+        `Instructor submitted pending syllabus revision ${revisionId} (${syllabusList.length} modules) for approved course "${course.title}" (${courseId})`
+      ]).catch(() => {});
+
+      return res.json({
+        success: true,
+        pendingApproval: true,
+        message: "Syllabus changes submitted for administrator approval. Students continue seeing the approved syllabus until reviewed.",
+        data: currentApprovedSyllabus,
+        pendingRevision: {
+          id: revisionId,
+          courseId,
+          status: "Pending",
+          proposedSyllabus: syllabusList,
+          createdAt: new Date().toISOString()
+        }
+      });
+    }
+
+    // For Pending/Rejected proposals not yet approved (or Admin direct edits), update course syllabus directly
     await query("UPDATE courses SET syllabus_json = ? WHERE id = ?", [syllabusStr, courseId]);
-    await query("UPDATE cms_classes SET syllabus_json = ? WHERE id = ?", [syllabusStr, courseId]).catch(() => {});
+    if (isApprovedCourse) {
+      await query("UPDATE cms_classes SET syllabus_json = ? WHERE id = ?", [syllabusStr, courseId]).catch(() => {});
+    }
 
     return res.json({
       success: true,
+      pendingApproval: false,
       message: "Course syllabus saved to database.",
       data: syllabusList
     });
   } catch (err: any) {
+    console.error("[Teacher Update Syllabus Error]:", err);
+    return res.status(500).json({ success: false, error: { code: "SERVER_ERROR", message: err.message } });
+  }
+});
+
+// GET /api/teacher/courses/:id/workspace (Aligned Teacher Course Workspace Data - Strictly Ownership Scoped)
+router.get("/courses/:id/workspace", async (req: Request, res: Response) => {
+  try {
+    const courseId = req.params.id;
+    const teacherId = req.user!.id;
+
+    if (!(await verifyCourseOwnership(teacherId, courseId, req.user!.roleName))) {
+      return res.status(403).json({
+        success: false,
+        error: { code: "FORBIDDEN", message: "You are not authorized to access this course workspace." }
+      });
+    }
+
+    const [courseRows]: [any[], any] = await query(`
+      SELECT c.*, cat.name as category_name
+      FROM courses c
+      LEFT JOIN course_categories cat ON c.category_id = cat.id
+      WHERE c.id = ? AND c.deleted_at IS NULL
+    `, [courseId]);
+    if (courseRows.length === 0) {
+      return res.status(404).json({ success: false, error: { code: "NOT_FOUND", message: "Course not found." } });
+    }
+    const course = courseRows[0];
+
+    const [studentRows]: [any[], any] = await query(`
+      SELECT u.id, u.name, u.email, u.phone, e.status as enrollmentStatus,
+             e.progress, e.attendance_percentage as attendance, e.avg_grade as avgGrade, e.joined_date as joinedDate
+      FROM enrollments e
+      INNER JOIN users u ON e.student_id = u.id
+      WHERE e.course_id = ? AND u.deleted_at IS NULL
+      ORDER BY e.joined_date DESC
+    `, [courseId]);
+
+    const [sessionRows]: [any[], any] = await query(`
+      SELECT id, course_id as courseId, title, date, time, duration, link, status
+      FROM sessions
+      WHERE course_id = ? AND deleted_at IS NULL
+      ORDER BY date ASC
+    `, [courseId]);
+
+    const [resourceRows]: [any[], any] = await query(`
+      SELECT r.id, r.title, r.description, r.course_id as courseId, r.file_name as fileName,
+             r.file_path as filePath, r.file_url as fileUrl, r.external_url as externalUrl,
+             r.file_type as fileType, r.file_size as fileSize, r.visibility, r.uploaded_at as uploadedAt,
+             COALESCE(u.name, 'Instructor') as uploadedByName
+      FROM resources r
+      LEFT JOIN users u ON r.teacher_id = u.id
+      WHERE r.course_id = ? AND r.deleted_at IS NULL
+      ORDER BY r.created_at DESC, r.uploaded_at DESC
+    `, [courseId]);
+
+    const [assignmentRows]: [any[], any] = await query(`
+      SELECT a.id, a.course_id as courseId, a.title, a.description, a.instructions,
+             a.publish_date as publishDate, a.due_date as dueDate, a.max_points as maxPoints, a.status,
+             a.attachment_url as attachmentUrl, a.attachment_name as attachmentName,
+             (SELECT COUNT(*) FROM assignment_submissions s WHERE s.assignment_id = a.id) as submissionsCount,
+             (SELECT COUNT(*) FROM assignment_submissions s WHERE s.assignment_id = a.id AND s.status = 'Graded') as gradedCount
+      FROM assignments a
+      WHERE a.course_id = ? AND a.deleted_at IS NULL
+      ORDER BY a.due_date ASC, a.created_at DESC
+    `, [courseId]);
+
+    const [discThreads]: [any[], any] = await query(`
+      SELECT d.id, d.course_id as courseId, d.student_id as authorId,
+             d.student_name as authorName, COALESCE(d.author_role, 'Student') as authorRole,
+             d.title, d.text, d.time, d.status, d.created_at as createdAt
+      FROM discussion_threads d
+      WHERE d.course_id = ? AND d.deleted_at IS NULL
+      ORDER BY d.created_at DESC
+    `, [courseId]);
+
+    const discussions = [];
+    for (const t of discThreads || []) {
+      const [reps]: [any[], any] = await query(`
+        SELECT id, thread_id as threadId, sender_id as senderId, sender_name as senderName, role, time, text, created_at as createdAt
+        FROM discussion_replies
+        WHERE thread_id = ?
+        ORDER BY created_at ASC
+      `, [t.id]);
+      discussions.push({
+        id: t.id,
+        courseId: t.courseId,
+        authorId: t.authorId,
+        authorName: t.authorName || "Student",
+        studentName: t.authorName || "Student",
+        authorRole: t.authorRole || "Student",
+        title: t.title,
+        text: t.text,
+        time: t.time || "Recent",
+        status: t.status || "New",
+        replies: (reps || []).map((rp: any) => ({
+          id: rp.id,
+          senderId: rp.senderId,
+          sender: rp.senderName || "Instructor",
+          senderName: rp.senderName || "Instructor",
+          role: rp.role || "Instructor",
+          time: rp.time || "Recent",
+          text: rp.text
+        }))
+      });
+    }
+
+    const [feedbackRows]: [any[], any] = await query(`
+      SELECT id, course_id as courseId, author_id as authorId, author_name as authorName,
+             author_role as authorRole, feedback_type as feedbackType,
+             title, content, rating, visibility, created_at as createdAt
+      FROM course_feedback
+      WHERE course_id = ? AND deleted_at IS NULL
+      ORDER BY created_at DESC
+    `, [courseId]).catch(() => [[], null]);
+
+    const [revRows]: [any[], any] = await query(`
+      SELECT r.*, rev.name as reviewer_name
+      FROM course_syllabus_revisions r
+      LEFT JOIN users rev ON r.reviewed_by = rev.id
+      WHERE r.course_id = ?
+      ORDER BY r.created_at DESC
+    `, [courseId]).catch(() => [[], null]);
+
+    const syllabusRevisions = (revRows || []).map((rv: any) => {
+      let proposedSyllabus: any[] = [];
+      try {
+        proposedSyllabus = typeof rv.proposed_syllabus_json === "string" ? JSON.parse(rv.proposed_syllabus_json) : (rv.proposed_syllabus_json || []);
+      } catch {
+        proposedSyllabus = [];
+      }
+      return {
+        id: rv.id,
+        courseId: rv.course_id,
+        status: rv.status || "Pending",
+        proposedSyllabus,
+        rejectionReason: rv.rejection_reason || null,
+        reviewerName: rv.reviewer_name || null,
+        reviewedAt: rv.reviewed_at ? (rv.reviewed_at instanceof Date ? rv.reviewed_at.toISOString() : String(rv.reviewed_at)) : null,
+        createdAt: rv.created_at ? (rv.created_at instanceof Date ? rv.created_at.toISOString() : String(rv.created_at)) : ""
+      };
+    });
+
+    const formattedFeedback = (feedbackRows || []).map((f: any) => ({
+      id: f.id,
+      courseId: f.courseId,
+      authorId: f.authorId,
+      authorName: f.authorName || "User",
+      authorRole: f.authorRole || (f.feedbackType === "student" ? "Student" : "Administrator"),
+      feedbackType: f.feedbackType || "admin",
+      title: f.title || "",
+      content: f.content || "",
+      rating: f.rating !== null && f.rating !== undefined ? Number(f.rating) : null,
+      visibility: f.visibility || "Visible",
+      createdAt: f.createdAt ? (f.createdAt instanceof Date ? f.createdAt.toISOString() : String(f.createdAt)) : ""
+    }));
+
+    return res.json({
+      success: true,
+      data: {
+        courseId,
+        approvalStatus: course.approval_status || "Approved",
+        students: (studentRows || []).map((s: any) => ({
+          ...s,
+          phone: s.phone || "",
+          progress: Number(s.progress || 0),
+          attendance: Number(s.attendance || 0),
+          avgGrade: Number(s.avgGrade || 0),
+          joinedDate: s.joinedDate ? (s.joinedDate instanceof Date ? s.joinedDate.toISOString().split("T")[0] : String(s.joinedDate).split("T")[0]) : ""
+        })),
+        sessions: (sessionRows || []).map((s: any) => ({
+          ...s,
+          date: s.date ? (s.date instanceof Date ? s.date.toISOString().split("T")[0] : String(s.date).split("T")[0]) : ""
+        })),
+        resources: (resourceRows || []).map((r: any) => {
+          const extUrl = r.externalUrl || (r.fileUrl && /^https?:\/\//i.test(r.fileUrl) ? r.fileUrl : null) || (r.filePath && /^https?:\/\//i.test(r.filePath) ? r.filePath : null);
+          const hasUploadedFile = Boolean(r.filePath && !/^https?:\/\//i.test(r.filePath));
+          return {
+            id: r.id,
+            courseId: r.courseId,
+            title: r.title,
+            description: r.description || "",
+            fileType: r.fileType || (extUrl ? "link" : "file"),
+            fileSize: r.fileSize || (extUrl ? "External Link" : ""),
+            fileName: r.fileName || "",
+            externalUrl: extUrl || "",
+            downloadUrl: extUrl ? extUrl : (hasUploadedFile ? `/api/files/resources/${r.id}` : ""),
+            visibility: r.visibility || "Visible",
+            uploadedByName: r.uploadedByName || "Instructor",
+            uploadedAt: r.uploadedAt ? (r.uploadedAt instanceof Date ? r.uploadedAt.toISOString().split("T")[0] : String(r.uploadedAt).split("T")[0]) : ""
+          };
+        }),
+        assignments: (assignmentRows || []).map((a: any) => ({
+          id: a.id,
+          courseId: a.courseId,
+          title: a.title,
+          description: a.description || "",
+          instructions: a.instructions || "",
+          publishDate: a.publishDate ? (a.publishDate instanceof Date ? a.publishDate.toISOString().split("T")[0] : String(a.publishDate).split("T")[0]) : "",
+          dueDate: a.dueDate ? (a.dueDate instanceof Date ? a.dueDate.toISOString().split("T")[0] : String(a.dueDate).split("T")[0]) : "",
+          maxPoints: Number(a.maxPoints || 100),
+          status: a.status || "Published",
+          attachmentUrl: a.attachmentUrl || "",
+          attachmentName: a.attachmentName || "",
+          submissionsCount: Number(a.submissionsCount || 0),
+          gradedCount: Number(a.gradedCount || 0)
+        })),
+        discussions,
+        feedback: {
+          studentFeedback: formattedFeedback.filter((f: any) => f.feedbackType === "student"),
+          adminFeedback: formattedFeedback.filter((f: any) => f.feedbackType !== "student")
+        },
+        syllabusRevisions,
+        pendingSyllabusRevision: syllabusRevisions.find((rv: any) => rv.status === "Pending") || null
+      }
+    });
+  } catch (err: any) {
+    console.error("[Teacher Course Workspace Error]:", err);
     return res.status(500).json({ success: false, error: { code: "SERVER_ERROR", message: err.message } });
   }
 });
@@ -510,7 +1171,7 @@ router.post("/courses/:id/sessions", async (req: Request, res: Response) => {
     }
 
     const [courseRows]: [any[], any] = await query(
-      "SELECT id, teacher_id FROM courses WHERE id = ? AND deleted_at IS NULL",
+      "SELECT id, teacher_id, requested_by, approval_status FROM courses WHERE id = ? AND deleted_at IS NULL",
       [courseId]
     );
     if (courseRows.length === 0) {
@@ -520,10 +1181,22 @@ router.post("/courses/:id/sessions", async (req: Request, res: Response) => {
       });
     }
 
-    if (!isSuperAdmin && courseRows[0].teacher_id !== teacherId) {
+    if (!isSuperAdmin && courseRows[0].teacher_id !== teacherId && courseRows[0].requested_by !== teacherId) {
       return res.status(403).json({
         success: false,
         error: { code: "FORBIDDEN", message: "You do not own this course." }
+      });
+    }
+
+    // Block class scheduling on unapproved (Pending or Rejected) courses
+    const approvalStatus = String(courseRows[0].approval_status || "Approved");
+    if (!isSuperAdmin && approvalStatus !== "Approved") {
+      return res.status(403).json({
+        success: false,
+        error: {
+          code: "COURSE_NOT_APPROVED",
+          message: "Class scheduling becomes available after administrator approval."
+        }
       });
     }
 
@@ -917,7 +1590,7 @@ router.post(
 );
 
 // -------------------------------------------------------------
-// POST /api/teacher/courses/:id/resources (Item 16: Ownership verified before upload)
+// POST /api/teacher/courses/:id/resources (Supports file upload or external URL; ownership verified)
 // -------------------------------------------------------------
 router.post(
   "/courses/:id/resources",
@@ -927,34 +1600,219 @@ router.post(
     try {
       const courseId = req.params.id;
       const teacherId = req.user!.id;
-      const { title, description } = req.body;
+      const { title, description, externalUrl, resourceUrl, fileType: bodyFileType, visibility } = req.body;
       const file = req.file;
 
-      const resId = `res-${crypto.randomBytes(6).toString("hex")}`;
-      const fileType = file ? file.mimetype.split("/")[1] || "file" : "doc";
-      const fileSize = file ? `${Math.round(file.size / 1024)} KB` : "1.0 MB";
-      const filePath = file ? `/uploads/resources/${file.filename}` : null;
+      if (!title || !String(title).trim()) {
+        return res.status(400).json({ success: false, error: { code: "MISSING_TITLE", message: "Resource title is required." } });
+      }
+
+      const resolvedExternalUrl = String(externalUrl || resourceUrl || "").trim();
+      if (!file && !resolvedExternalUrl) {
+        return res.status(400).json({
+          success: false,
+          error: { code: "MISSING_ASSET", message: "Please upload a file or provide an external resource URL." }
+        });
+      }
+
+      const resId = `res-${Date.now()}-${crypto.randomBytes(3).toString("hex")}`;
+      const fileType = bodyFileType
+        ? String(bodyFileType).trim().toLowerCase()
+        : file
+          ? (file.originalname.split(".").pop()?.toLowerCase() || file.mimetype.split("/")[1] || "file")
+          : "link";
+      const fileSize = file ? `${Math.max(1, Math.round(file.size / 1024))} KB` : "External Link";
+      const filePath = file ? `/uploads/resources/${file.filename}` : (resolvedExternalUrl || null);
+      const fileName = file ? file.originalname : "External Resource";
+      const resolvedVisibility = visibility === "Hidden" ? "Hidden" : "Visible";
 
       await query(`
-        INSERT INTO resources (id, title, description, course_id, teacher_id, file_name, stored_name, file_path, file_type, file_size, visibility, uploaded_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Visible', CURDATE())
-      `, [resId, title || "Course Material", description || null, courseId, teacherId, file ? file.originalname : "document", file ? file.filename : null, filePath, fileType, fileSize]);
+        INSERT INTO resources (
+          id, title, description, course_id, teacher_id,
+          file_name, stored_name, file_path, file_url, external_url,
+          file_type, file_size, visibility, uploaded_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURDATE())
+      `, [
+        resId,
+        String(title).trim(),
+        description ? String(description).trim() : null,
+        courseId,
+        teacherId,
+        fileName,
+        file ? file.filename : null,
+        filePath,
+        filePath,
+        resolvedExternalUrl || null,
+        fileType,
+        fileSize,
+        resolvedVisibility
+      ]);
 
       return res.status(201).json({
         success: true,
         data: {
           id: resId,
-          title: title || "Course Material",
+          courseId,
+          title: String(title).trim(),
+          description: description ? String(description).trim() : "",
           fileType,
           fileSize,
+          fileName,
+          externalUrl: resolvedExternalUrl,
+          downloadUrl: resolvedExternalUrl || `/api/files/resources/${resId}`,
+          visibility: resolvedVisibility,
           uploadedAt: new Date().toISOString().split("T")[0]
-        }
+        },
+        message: "Resource added to course successfully."
       });
     } catch (err: any) {
       return res.status(500).json({ success: false, error: { code: "SERVER_ERROR", message: err.message } });
     }
   }
 );
+
+// DELETE /api/teacher/courses/:id/resources/:resourceId (Ownership verified)
+router.delete("/courses/:id/resources/:resourceId", async (req: Request, res: Response) => {
+  try {
+    const { id: courseId, resourceId } = req.params;
+    const teacherId = req.user!.id;
+
+    if (!(await verifyCourseOwnership(teacherId, courseId, req.user!.roleName))) {
+      return res.status(403).json({ success: false, error: { code: "FORBIDDEN", message: "You do not own this course." } });
+    }
+
+    const [existing]: [any[], any] = await query(
+      "SELECT id FROM resources WHERE id = ? AND course_id = ? AND deleted_at IS NULL",
+      [resourceId, courseId]
+    );
+    if (existing.length === 0) {
+      return res.status(404).json({ success: false, error: { code: "NOT_FOUND", message: "Resource not found." } });
+    }
+
+    await query("UPDATE resources SET deleted_at = NOW() WHERE id = ? AND course_id = ?", [resourceId, courseId]);
+    return res.json({ success: true, message: "Resource deleted successfully." });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: { code: "SERVER_ERROR", message: err.message } });
+  }
+});
+
+// DELETE /api/teacher/courses/:id/assignments/:assignmentId (Soft-delete preserving submissions)
+router.delete("/courses/:id/assignments/:assignmentId", async (req: Request, res: Response) => {
+  try {
+    const { id: courseId, assignmentId } = req.params;
+    const teacherId = req.user!.id;
+
+    if (!(await verifyCourseOwnership(teacherId, courseId, req.user!.roleName))) {
+      return res.status(403).json({ success: false, error: { code: "FORBIDDEN", message: "You do not own this course." } });
+    }
+
+    const [existing]: [any[], any] = await query(
+      "SELECT id FROM assignments WHERE id = ? AND course_id = ? AND deleted_at IS NULL",
+      [assignmentId, courseId]
+    );
+    if (existing.length === 0) {
+      return res.status(404).json({ success: false, error: { code: "NOT_FOUND", message: "Assignment not found." } });
+    }
+
+    await query("UPDATE assignments SET deleted_at = NOW() WHERE id = ? AND course_id = ?", [assignmentId, courseId]);
+    return res.json({ success: true, message: "Assignment removed successfully (student submissions preserved)." });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: { code: "SERVER_ERROR", message: err.message } });
+  }
+});
+
+// POST /api/teacher/courses/:id/discussions (Instructor starts discussion topic in own course)
+router.post("/courses/:id/discussions", async (req: Request, res: Response) => {
+  try {
+    const courseId = req.params.id;
+    const teacherId = req.user!.id;
+    const teacherName = req.user!.name || "Instructor";
+
+    if (!(await verifyCourseOwnership(teacherId, courseId, req.user!.roleName))) {
+      return res.status(403).json({ success: false, error: { code: "FORBIDDEN", message: "You do not own this course." } });
+    }
+
+    const { title, text, message } = req.body;
+    const bodyText = text !== undefined ? text : message;
+    if (!title || !String(title).trim() || !bodyText || !String(bodyText).trim()) {
+      return res.status(400).json({ success: false, error: { code: "MISSING_FIELDS", message: "Discussion title and message are required." } });
+    }
+
+    const threadId = `disc-${Date.now()}-${crypto.randomBytes(3).toString("hex")}`;
+    const friendlyTime = new Date().toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
+
+    await query(`
+      INSERT INTO discussion_threads (id, course_id, student_id, student_name, author_role, title, text, time, status)
+      VALUES (?, ?, ?, ?, 'Instructor', ?, ?, ?, 'New')
+    `, [threadId, courseId, teacherId, teacherName, String(title).trim(), String(bodyText).trim(), friendlyTime]);
+
+    return res.status(201).json({
+      success: true,
+      data: {
+        id: threadId,
+        courseId,
+        authorId: teacherId,
+        authorName: teacherName,
+        studentName: teacherName,
+        authorRole: "Instructor",
+        title: String(title).trim(),
+        text: String(bodyText).trim(),
+        time: friendlyTime,
+        status: "New",
+        replies: []
+      },
+      message: "Discussion topic created successfully."
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: { code: "SERVER_ERROR", message: err.message } });
+  }
+});
+
+// GET /api/teacher/courses/:id/feedback (View course feedback; read-only for student feedback)
+router.get("/courses/:id/feedback", async (req: Request, res: Response) => {
+  try {
+    const courseId = req.params.id;
+    const teacherId = req.user!.id;
+
+    if (!(await verifyCourseOwnership(teacherId, courseId, req.user!.roleName))) {
+      return res.status(403).json({ success: false, error: { code: "FORBIDDEN", message: "You do not own this course." } });
+    }
+
+    const [rows]: [any[], any] = await query(`
+      SELECT id, course_id as courseId, author_id as authorId, author_name as authorName,
+             author_role as authorRole, feedback_type as feedbackType,
+             title, content, rating, visibility, created_at as createdAt
+      FROM course_feedback
+      WHERE course_id = ? AND deleted_at IS NULL
+      ORDER BY created_at DESC
+    `, [courseId]).catch(() => [[], null]);
+
+    const formatted = (rows || []).map((f: any) => ({
+      id: f.id,
+      courseId: f.courseId,
+      authorId: f.authorId,
+      authorName: f.authorName || "User",
+      authorRole: f.authorRole || (f.feedbackType === "student" ? "Student" : "Administrator"),
+      feedbackType: f.feedbackType || "admin",
+      title: f.title || "",
+      content: f.content || "",
+      rating: f.rating !== null && f.rating !== undefined ? Number(f.rating) : null,
+      visibility: f.visibility || "Visible",
+      createdAt: f.createdAt ? (f.createdAt instanceof Date ? f.createdAt.toISOString() : String(f.createdAt)) : ""
+    }));
+
+    return res.json({
+      success: true,
+      data: {
+        studentFeedback: formatted.filter((f: any) => f.feedbackType === "student"),
+        adminFeedback: formatted.filter((f: any) => f.feedbackType !== "student")
+      }
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: { code: "SERVER_ERROR", message: err.message } });
+  }
+});
 
 // -------------------------------------------------------------
 // GET /api/teacher/resources (All resources for teacher's courses)
@@ -965,8 +1823,9 @@ router.get("/resources", async (req: Request, res: Response) => {
     const isSuperAdmin = req.user!.roleName === "Administrator" || req.user!.roleName === "admin";
 
     const [rows]: [any[], any] = await query(`
-      SELECT r.id, r.title, r.course_id as courseId, c.title as courseTitle,
-             r.file_type as fileType, r.file_size as fileSize, r.uploaded_at as uploadedAt
+      SELECT r.id, r.title, r.description, r.course_id as courseId, c.title as courseTitle,
+             r.file_type as fileType, r.file_size as fileSize, r.external_url as externalUrl,
+             r.file_path as filePath, r.visibility, r.uploaded_at as uploadedAt
       FROM resources r
       INNER JOIN courses c ON r.course_id = c.id
       WHERE (${isSuperAdmin ? "1=1" : "c.teacher_id = ?"}) AND r.deleted_at IS NULL AND c.deleted_at IS NULL
@@ -976,10 +1835,14 @@ router.get("/resources", async (req: Request, res: Response) => {
     const formatted = rows.map(r => ({
       id: r.id,
       title: r.title,
+      description: r.description || "",
       courseId: r.courseId,
       courseTitle: r.courseTitle,
       fileType: r.fileType || "doc",
       fileSize: r.fileSize || "1.0 MB",
+      externalUrl: r.externalUrl || "",
+      downloadUrl: r.externalUrl || (r.filePath ? `/api/files/resources/${r.id}` : ""),
+      visibility: r.visibility || "Visible",
       uploadedAt: r.uploadedAt ? (r.uploadedAt instanceof Date ? r.uploadedAt.toISOString().split("T")[0] : String(r.uploadedAt).split("T")[0]) : ""
     }));
 
@@ -990,7 +1853,7 @@ router.get("/resources", async (req: Request, res: Response) => {
 });
 
 // -------------------------------------------------------------
-// GET /api/teacher/discussions (All discussion threads with replies)
+// GET /api/teacher/discussions (All discussion threads with replies — schema-aligned)
 // -------------------------------------------------------------
 router.get("/discussions", async (req: Request, res: Response) => {
   try {
@@ -999,8 +1862,9 @@ router.get("/discussions", async (req: Request, res: Response) => {
 
     const [threads]: [any[], any] = await query(`
       SELECT dt.id, dt.course_id as courseId, c.title as courseTitle,
-             COALESCE(u.name, 'Student') as studentName,
-             dt.title, dt.content as text, dt.created_at as time, dt.status
+             COALESCE(dt.student_name, u.name, 'Student') as studentName,
+             COALESCE(dt.author_role, 'Student') as authorRole,
+             dt.title, dt.text, dt.time, dt.created_at as createdAt, dt.status
       FROM discussion_threads dt
       INNER JOIN courses c ON dt.course_id = c.id
       LEFT JOIN users u ON dt.student_id = u.id
@@ -1009,30 +1873,28 @@ router.get("/discussions", async (req: Request, res: Response) => {
     `, isSuperAdmin ? [] : [teacherId]);
 
     const threadIds = threads.map(t => t.id);
-    let repliesMap = new Map<number | string, any[]>();
+    const repliesMap = new Map<string, any[]>();
 
     if (threadIds.length > 0) {
       const placeholders = threadIds.map(() => "?").join(",");
       const [replies]: [any[], any] = await query(`
-        SELECT dr.id, dr.thread_id, dr.content as text, dr.created_at as time,
-               u.name as sender, r.name as role
+        SELECT dr.id, dr.thread_id, dr.text, dr.time, dr.created_at,
+               dr.sender_name as sender, dr.role
         FROM discussion_replies dr
-        LEFT JOIN users u ON dr.user_id = u.id
-        LEFT JOIN roles r ON u.role_id = r.id
         WHERE dr.thread_id IN (${placeholders})
         ORDER BY dr.created_at ASC
       `, threadIds);
 
-      for (const rep of replies) {
-        const list = repliesMap.get(rep.thread_id) || [];
+      for (const rep of replies || []) {
+        const list = repliesMap.get(String(rep.thread_id)) || [];
         list.push({
-          id: `rep-${rep.id}`,
+          id: String(rep.id),
           sender: rep.sender || "Instructor",
-          role: rep.role === "Administrator" ? "Admin" : (rep.role || "Instructor"),
-          time: rep.time ? (rep.time instanceof Date ? rep.time.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : String(rep.time)) : "Recent",
+          role: rep.role || "Instructor",
+          time: rep.time || (rep.created_at ? String(rep.created_at).split("T")[0] : "Recent"),
           text: rep.text
         });
-        repliesMap.set(rep.thread_id, list);
+        repliesMap.set(String(rep.thread_id), list);
       }
     }
 
@@ -1041,11 +1903,12 @@ router.get("/discussions", async (req: Request, res: Response) => {
       courseId: t.courseId,
       courseTitle: t.courseTitle,
       studentName: t.studentName,
+      authorRole: t.authorRole,
       title: t.title,
       text: t.text,
-      time: t.time ? (t.time instanceof Date ? t.time.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : String(t.time)) : "",
+      time: t.time || (t.createdAt ? String(t.createdAt).split("T")[0] : ""),
       status: t.status || "New",
-      replies: repliesMap.get(t.id) || []
+      replies: repliesMap.get(String(t.id)) || []
     }));
 
     return res.json({ success: true, data: formatted });
@@ -1055,22 +1918,22 @@ router.get("/discussions", async (req: Request, res: Response) => {
 });
 
 // -------------------------------------------------------------
-// POST /api/teacher/discussions/:id/replies (Reply to discussion thread)
+// POST /api/teacher/discussions/:id/replies (Reply to discussion thread — schema-aligned)
 // -------------------------------------------------------------
 router.post("/discussions/:id/replies", async (req: Request, res: Response) => {
   try {
     const threadId = req.params.id;
     const teacherId = req.user!.id;
+    const teacherName = req.user!.name || "Instructor";
     const isSuperAdmin = req.user!.roleName === "Administrator" || req.user!.roleName === "admin";
     const { text } = req.body;
 
-    if (!text || !text.trim()) {
+    if (!text || !String(text).trim()) {
       return res.status(400).json({ success: false, error: { code: "MISSING_TEXT", message: "Reply text is required." } });
     }
 
-    // Verify thread existence and course ownership
     const [threads]: [any[], any] = await query(`
-      SELECT dt.id, dt.course_id, dt.student_id, dt.title, c.teacher_id
+      SELECT dt.id, dt.course_id, dt.student_id, dt.title, dt.status, c.teacher_id
       FROM discussion_threads dt
       INNER JOIN courses c ON dt.course_id = c.id
       WHERE dt.id = ? AND dt.deleted_at IS NULL AND c.deleted_at IS NULL
@@ -1084,29 +1947,35 @@ router.post("/discussions/:id/replies", async (req: Request, res: Response) => {
       return res.status(403).json({ success: false, error: { code: "FORBIDDEN", message: "You are not authorized to reply to discussions in this course." } });
     }
 
+    const replyId = `rep-${Date.now()}-${crypto.randomBytes(3).toString("hex")}`;
+    const friendlyTime = new Date().toLocaleDateString("en-US", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+    const roleLabel = isSuperAdmin ? "Administrator" : "Instructor";
+
     await query(`
-      INSERT INTO discussion_replies (thread_id, user_id, content, created_at)
-      VALUES (?, ?, ?, NOW())
-    `, [threadId, teacherId, text.trim()]);
+      INSERT INTO discussion_replies (id, thread_id, sender_id, sender_name, role, time, text)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `, [replyId, threadId, teacherId, teacherName, roleLabel, friendlyTime, String(text).trim()]);
 
-    await query("UPDATE discussion_threads SET status = 'Replied' WHERE id = ?", [threadId]);
+    if (threads[0].status !== "Closed") {
+      await query("UPDATE discussion_threads SET status = 'Replied' WHERE id = ?", [threadId]);
+    }
 
-    // Notify the student
-    if (threads[0].student_id) {
+    if (threads[0].student_id && threads[0].student_id !== teacherId) {
       await query(`
         INSERT INTO notifications (user_id, type, title, message, link)
         VALUES (?, 'Discussion', 'Instructor Replied', ?, '#dashboard')
-      `, [threads[0].student_id, `Instructor replied to your question: "${threads[0].title}"`]);
+      `, [threads[0].student_id, `Instructor replied to your question: "${threads[0].title}"`]).catch(() => {});
     }
 
     return res.status(201).json({
       success: true,
       data: {
-        id: `rep-${Date.now()}`,
-        sender: req.user!.name,
-        role: req.user!.roleName === "Administrator" ? "Admin" : "Instructor",
-        time: "Just Now",
-        text: text.trim()
+        id: replyId,
+        sender: teacherName,
+        senderName: teacherName,
+        role: roleLabel,
+        time: friendlyTime,
+        text: String(text).trim()
       }
     });
   } catch (err: any) {
@@ -1129,27 +1998,45 @@ router.get("/messages", async (req: Request, res: Response) => {
         m.sender_name,
         m.sender_role,
         m.recipient_type,
+        m.recipient_id,
+        m.recipient_name,
         m.subject,
         m.content,
         m.attachments_json,
+        m.conversation_status,
+        m.closed_at,
         m.created_at,
         COALESCE(r.is_read, 0) as is_read
       FROM internal_messages m
       LEFT JOIN internal_message_recipients r ON m.id = r.message_id AND r.recipient_id = ?
-      WHERE (r.recipient_id = ? OR m.recipient_type = 'AllTeachers' OR (m.recipient_type = 'Individual' AND m.recipient_id = ?))
+      WHERE (
+        r.recipient_id = ?
+        OR m.recipient_type = 'AllTeachers'
+        OR (m.recipient_type = 'Individual' AND m.recipient_id = ?)
+        OR m.sender_id = ?
+      )
         AND m.reply_to_id IS NULL
       ORDER BY m.created_at DESC
       LIMIT 100
-    `, [teacherId, teacherId, teacherId]);
+    `, [teacherId, teacherId, teacherId, teacherId]);
 
     const formatted = rows.map((r: any) => {
       const d = new Date(r.created_at);
       const dateStr = d.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
       const roleSuffix = r.sender_role === "admin" ? " (Academy Admin)" : r.sender_role === "student" ? " (Student)" : "";
+      const isFromMe = r.sender_id === teacherId;
+      let parsedAttachments: any[] = [];
+      if (r.attachments_json) {
+        try {
+          parsedAttachments = typeof r.attachments_json === "string" ? JSON.parse(r.attachments_json) : r.attachments_json;
+        } catch {
+          parsedAttachments = [];
+        }
+      }
 
       return {
         id: r.id,
-        from: `${r.sender_name}${roleSuffix}`,
+        from: isFromMe ? `To: ${r.recipient_name || "Administrator"}` : `${r.sender_name}${roleSuffix}`,
         senderId: r.sender_id,
         senderName: r.sender_name,
         senderRole: r.sender_role,
@@ -1158,8 +2045,10 @@ router.get("/messages", async (req: Request, res: Response) => {
         content: r.content,
         date: dateStr,
         timestamp: r.created_at instanceof Date ? r.created_at.toISOString() : String(r.created_at),
-        read: Boolean(r.is_read),
-        attachments: r.attachments_json ? JSON.parse(r.attachments_json) : []
+        read: isFromMe ? true : Boolean(r.is_read),
+        conversationStatus: (r.conversation_status || "open").toLowerCase() === "closed" ? "closed" : "open",
+        closedAt: r.closed_at ? (r.closed_at instanceof Date ? r.closed_at.toISOString() : String(r.closed_at)) : null,
+        attachments: parsedAttachments
       };
     });
 
@@ -1170,6 +2059,33 @@ router.get("/messages", async (req: Request, res: Response) => {
   }
 });
 
+// Helper: verify teacher is a participant of conversation
+async function verifyTeacherConversationAccess(messageId: string, teacherId: string, isSuperAdmin: boolean) {
+  const [msgRows]: [any[], any] = await query("SELECT * FROM internal_messages WHERE id = ?", [messageId]);
+  if (msgRows.length === 0) return { found: false, authorized: false, root: null as any };
+
+  let root = msgRows[0];
+  if (root.reply_to_id) {
+    const [rootRows]: [any[], any] = await query("SELECT * FROM internal_messages WHERE id = ?", [root.reply_to_id]);
+    if (rootRows.length > 0) root = rootRows[0];
+  }
+
+  if (isSuperAdmin) return { found: true, authorized: true, root };
+
+  const isDirect =
+    root.sender_id === teacherId ||
+    (root.recipient_type === "Individual" && root.recipient_id === teacherId) ||
+    root.recipient_type === "AllTeachers";
+
+  if (isDirect) return { found: true, authorized: true, root };
+
+  const [recRows]: [any[], any] = await query(
+    "SELECT id FROM internal_message_recipients WHERE message_id = ? AND recipient_id = ?",
+    [root.id, teacherId]
+  );
+  return { found: true, authorized: recRows.length > 0, root };
+}
+
 // -------------------------------------------------------------
 // PATCH /api/teacher/messages/:id/read
 // -------------------------------------------------------------
@@ -1177,12 +2093,36 @@ router.patch("/messages/:id/read", async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const teacherId = req.user!.id;
+    const isSuperAdmin = req.user!.roleName === "Administrator" || req.user!.roleName === "admin";
 
-    const [existing]: [any[], any] = await query("SELECT id FROM internal_message_recipients WHERE message_id = ? AND recipient_id = ?", [id, teacherId]);
-    if (existing.length > 0) {
-      await query("UPDATE internal_message_recipients SET is_read = 1, read_at = NOW() WHERE message_id = ? AND recipient_id = ?", [id, teacherId]);
-    } else {
-      await query("INSERT INTO internal_message_recipients (message_id, recipient_id, is_read, read_at) VALUES (?, ?, 1, NOW())", [id, teacherId]);
+    const access = await verifyTeacherConversationAccess(id, teacherId, isSuperAdmin);
+    if (!access.found) {
+      return res.status(404).json({ success: false, error: { code: "NOT_FOUND", message: "Message not found." } });
+    }
+    if (!access.authorized) {
+      return res.status(403).json({ success: false, error: { code: "FORBIDDEN", message: "You are not authorized to access this conversation." } });
+    }
+
+    const rootId = access.root.id;
+    const [replyIds]: [any[], any] = await query("SELECT id FROM internal_messages WHERE reply_to_id = ?", [rootId]);
+    const threadIds = [rootId, ...(replyIds || []).map((r: any) => r.id)];
+
+    for (const msgId of threadIds) {
+      const [existing]: [any[], any] = await query(
+        "SELECT id FROM internal_message_recipients WHERE message_id = ? AND recipient_id = ?",
+        [msgId, teacherId]
+      );
+      if (existing.length > 0) {
+        await query(
+          "UPDATE internal_message_recipients SET is_read = 1, read_at = NOW() WHERE message_id = ? AND recipient_id = ?",
+          [msgId, teacherId]
+        );
+      } else if (msgId === rootId && access.root.sender_id !== teacherId) {
+        await query(
+          "INSERT INTO internal_message_recipients (message_id, recipient_id, is_read, read_at) VALUES (?, ?, 1, NOW())",
+          [msgId, teacherId]
+        );
+      }
     }
 
     return res.json({ success: true, message: "Message marked as read." });
@@ -1198,24 +2138,24 @@ router.get("/messages/:id/thread", async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const teacherId = req.user!.id;
+    const isSuperAdmin = req.user!.roleName === "Administrator" || req.user!.roleName === "admin";
 
-    // Fetch parent or initial message
-    const [origRows]: [any[], any] = await query("SELECT * FROM internal_messages WHERE id = ?", [id]);
-    if (origRows.length === 0) {
+    const access = await verifyTeacherConversationAccess(id, teacherId, isSuperAdmin);
+    if (!access.found || !access.root) {
       return res.status(404).json({ success: false, error: { code: "NOT_FOUND", message: "Message thread not found." } });
     }
+    if (!access.authorized) {
+      return res.status(403).json({ success: false, error: { code: "FORBIDDEN", message: "You are not authorized to view this conversation." } });
+    }
 
-    const orig = origRows[0];
-    const rootId = orig.reply_to_id || orig.id;
-
-    // Fetch all messages in this conversation thread (root and all replies)
+    const rootId = access.root.id;
     const [threadRows]: [any[], any] = await query(`
       SELECT m.*, u.avatar_url, u.name as current_user_name
       FROM internal_messages m
       LEFT JOIN users u ON m.sender_id = u.id
-      WHERE m.id = ? OR m.reply_to_id = ? OR (m.reply_to_id IS NOT NULL AND m.reply_to_id IN (SELECT id FROM internal_messages WHERE reply_to_id = ?))
+      WHERE m.id = ? OR m.reply_to_id = ?
       ORDER BY m.created_at ASC
-    `, [rootId, rootId, rootId]);
+    `, [rootId, rootId]);
 
     const messages = threadRows.map((m: any) => ({
       id: m.id,
@@ -1227,10 +2167,15 @@ router.get("/messages/:id/thread", async (req: Request, res: Response) => {
       subject: m.subject,
       content: m.content,
       isFromMe: m.sender_id === teacherId,
+      conversationStatus: (access.root.conversation_status || "open").toLowerCase() === "closed" ? "closed" : "open",
       timestamp: m.created_at instanceof Date ? m.created_at.toISOString() : String(m.created_at)
     }));
 
-    return res.json({ success: true, data: messages });
+    return res.json({
+      success: true,
+      conversationStatus: (access.root.conversation_status || "open").toLowerCase() === "closed" ? "closed" : "open",
+      data: messages
+    });
   } catch (err: any) {
     console.error("[Get Message Thread Error]:", err);
     return res.status(500).json({ success: false, error: { code: "SERVER_ERROR", message: err.message } });
@@ -1238,7 +2183,7 @@ router.get("/messages/:id/thread", async (req: Request, res: Response) => {
 });
 
 // -------------------------------------------------------------
-// POST /api/teacher/messages/:id/reply
+// POST /api/teacher/messages/:id/reply (Enforces participant & closed-conversation lock)
 // -------------------------------------------------------------
 router.post("/messages/:id/reply", async (req: Request, res: Response) => {
   try {
@@ -1246,24 +2191,49 @@ router.post("/messages/:id/reply", async (req: Request, res: Response) => {
     const { replyText } = req.body;
     const teacherId = req.user!.id;
     const teacherName = req.user!.name || "Instructor";
+    const isSuperAdmin = req.user!.roleName === "Administrator" || req.user!.roleName === "admin";
 
-    if (!replyText || !replyText.trim()) {
+    if (!replyText || !String(replyText).trim()) {
       return res.status(400).json({ success: false, error: { code: "REPLY_EMPTY", message: "Reply text is required." } });
     }
 
-    const [parent]: [any[], any] = await query("SELECT * FROM internal_messages WHERE id = ?", [id]);
-    if (parent.length === 0) {
+    const access = await verifyTeacherConversationAccess(id, teacherId, isSuperAdmin);
+    if (!access.found || !access.root) {
       return res.status(404).json({ success: false, error: { code: "NOT_FOUND", message: "Original message not found." } });
     }
+    if (!access.authorized) {
+      return res.status(403).json({ success: false, error: { code: "FORBIDDEN", message: "You are not authorized to reply to this conversation." } });
+    }
 
-    const orig = parent[0];
+    const root = access.root;
+    if ((root.conversation_status || "open").toLowerCase() === "closed") {
+      return res.status(403).json({
+        success: false,
+        error: {
+          code: "CONVERSATION_CLOSED",
+          message: "This conversation has been closed by an administrator and can no longer receive replies."
+        }
+      });
+    }
+
+    let targetUserId = root.sender_id !== teacherId
+      ? root.sender_id
+      : (root.recipient_id && root.recipient_id !== teacherId ? root.recipient_id : "admin-1");
+    let targetName = root.sender_id !== teacherId ? (root.sender_name || "Administrator") : (root.recipient_name || "Administrator");
+
+    if (!targetUserId || targetUserId === teacherId) {
+      const [admins]: [any[], any] = await query("SELECT id, name FROM users WHERE role_id = 1 AND deleted_at IS NULL LIMIT 1");
+      targetUserId = admins[0]?.id || "admin-1";
+      targetName = admins[0]?.name || "Administrator";
+    }
+
     const replyId = `rep_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`;
-    const targetUserId = orig.sender_id;
+    const cleanReply = String(replyText).trim();
 
     await query(`
       INSERT INTO internal_messages (id, reply_to_id, sender_id, sender_name, sender_role, recipient_type, recipient_id, recipient_name, subject, content)
       VALUES (?, ?, ?, ?, 'teacher', 'Individual', ?, ?, ?, ?)
-    `, [replyId, id, teacherId, teacherName, targetUserId, orig.sender_name, `Re: ${orig.subject}`, replyText.trim()]);
+    `, [replyId, root.id, teacherId, teacherName, targetUserId, targetName, `Re: ${root.subject}`, cleanReply]);
 
     await query(`
       INSERT INTO internal_message_recipients (message_id, recipient_id, is_read)
@@ -1273,22 +2243,22 @@ router.post("/messages/:id/reply", async (req: Request, res: Response) => {
     await query(`
       INSERT INTO notifications (user_id, type, title, message)
       VALUES (?, 'message', ?, ?)
-    `, [targetUserId, `Instructor Reply: ${orig.subject}`, `${teacherName} replied: "${replyText.trim().substring(0, 100)}"`]);
+    `, [targetUserId, `Instructor Reply: ${root.subject}`, `${teacherName} replied: "${cleanReply.substring(0, 100)}"`]).catch(() => {});
 
     const newMsg = {
       id: replyId,
-      replyToId: id,
+      replyToId: root.id,
       senderId: teacherId,
       senderName: teacherName,
       senderRole: "teacher",
       senderAvatar: req.user!.avatarUrl || "",
-      subject: `Re: ${orig.subject}`,
-      content: replyText.trim(),
+      subject: `Re: ${root.subject}`,
+      content: cleanReply,
       isFromMe: true,
       timestamp: new Date().toISOString()
     };
 
-    return res.json({ success: true, message: "Reply dispatched successfully.", data: newMsg });
+    return res.status(201).json({ success: true, message: "Reply dispatched successfully.", data: newMsg });
   } catch (err: any) {
     console.error("[Teacher Reply Error]:", err);
     return res.status(500).json({ success: false, error: { code: "SERVER_ERROR", message: err.message } });

@@ -16,15 +16,22 @@ export interface SyllabusItem {
   topics?: string[];
 }
 
+export interface SyllabusSaveMeta {
+  pendingApproval?: boolean;
+  pendingRevision?: any;
+  message?: string;
+}
+
 interface CourseSyllabusModalProps {
   isOpen: boolean;
   courseId: string;
   courseTitle: string;
   initialSyllabus?: SyllabusItem[];
-  onSaveSyllabus: (updatedSyllabus: SyllabusItem[]) => void;
+  onSaveSyllabus: (updatedSyllabus: SyllabusItem[], meta?: SyllabusSaveMeta) => void;
   onClose: () => void;
   showCustomToast?: (msg: string, type?: "success" | "info" | "warning") => void;
   isTeacherMode?: boolean;
+  requiresApprovalNotice?: boolean;
 }
 
 export default function CourseSyllabusModal({
@@ -35,7 +42,8 @@ export default function CourseSyllabusModal({
   onSaveSyllabus,
   onClose,
   showCustomToast,
-  isTeacherMode = false
+  isTeacherMode = false,
+  requiresApprovalNotice = false
 }: CourseSyllabusModalProps) {
   const [syllabus, setSyllabus] = useState<SyllabusItem[]>(initialSyllabus || []);
   const [editingIndex, setEditingIndex] = useState<number | null>(null);
@@ -206,9 +214,24 @@ export default function CourseSyllabusModal({
       }
 
       if (res && res.success) {
-        onSaveSyllabus(finalSyllabus);
-        window.dispatchEvent(new CustomEvent("courses_updated"));
-        showCustomToast?.("Syllabus synchronized to database successfully", "success");
+        if (res.pendingApproval) {
+          onSaveSyllabus(Array.isArray(res.data) ? res.data : initialSyllabus, {
+            pendingApproval: true,
+            pendingRevision: res.pendingRevision,
+            message: res.message
+          });
+          showCustomToast?.(
+            res.message || "Syllabus changes submitted for administrator approval. The live syllabus remains unchanged until approved.",
+            "info"
+          );
+        } else {
+          onSaveSyllabus(Array.isArray(res.data) ? res.data : finalSyllabus, {
+            pendingApproval: false,
+            message: res.message
+          });
+          window.dispatchEvent(new CustomEvent("courses_updated"));
+          showCustomToast?.(res.message || "Syllabus synchronized to database successfully", "success");
+        }
         onClose();
       } else {
         setModalAlert({ type: "error", text: res?.error?.message || "Failed to synchronize syllabus with database." });
@@ -274,6 +297,15 @@ export default function CourseSyllabusModal({
                 <button type="button" onClick={() => setModalAlert(null)} className="text-white/50 hover:text-white">
                   <X size={14} />
                 </button>
+              </div>
+            )}
+
+            {requiresApprovalNotice && (
+              <div className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/25 text-amber-200 text-xs flex items-start gap-2.5">
+                <AlertCircle size={15} className="shrink-0 mt-0.5 text-amber-400" />
+                <span>
+                  This course is already approved. Any syllabus changes you submit will be saved as a <strong>Pending Revision</strong> for administrator review — the currently approved syllabus will stay live until approved.
+                </span>
               </div>
             )}
 
@@ -529,7 +561,11 @@ export default function CourseSyllabusModal({
               className="px-5 py-2 rounded-xl text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-500 border border-emerald-500/30 transition-all flex items-center gap-2 cursor-pointer shadow-lg shadow-emerald-600/20 disabled:opacity-50"
             >
               <Save size={14} />
-              <span>{isSaving ? "Saving to Database..." : "Save Syllabus to Database"}</span>
+              <span>
+                {isSaving
+                  ? (requiresApprovalNotice ? "Submitting for Review..." : "Saving to Database...")
+                  : (requiresApprovalNotice ? "Submit Syllabus Revision for Approval" : "Save Syllabus to Database")}
+              </span>
             </button>
           </div>
         </motion.div>

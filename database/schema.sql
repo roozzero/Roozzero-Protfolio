@@ -841,3 +841,22 @@ CREATE TABLE `grades` (
   FOREIGN KEY (`assignment_id`) REFERENCES `assignments` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+-- Course Syllabus Revisions Table (Pending/Reviewed Teacher Syllabus Edits)
+CREATE TABLE `course_syllabus_revisions` (
+  `id` VARCHAR(50) PRIMARY KEY,
+  `course_id` VARCHAR(50) NOT NULL,
+  `teacher_id` VARCHAR(50) NOT NULL,
+  `proposed_syllabus_json` LONGTEXT NOT NULL,
+  `previous_syllabus_json` LONGTEXT DEFAULT NULL,
+  `status` VARCHAR(30) NOT NULL DEFAULT 'Pending',
+  `rejection_reason` TEXT DEFAULT NULL,
+  `reviewed_by` VARCHAR(50) DEFAULT NULL,
+  `reviewed_at` TIMESTAMP NULL DEFAULT NULL,
+  `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  KEY `idx_csr_course_id` (`course_id`),
+  KEY `idx_csr_teacher_id` (`teacher_id`),
+  KEY `idx_csr_status` (`status`),
+  FOREIGN KEY (`course_id`) REFERENCES `courses` (`id`) ON DELETE CASCADE,
+  FOREIGN KEY (`teacher_id`) REFERENCES `users` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

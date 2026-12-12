@@ -7,12 +7,12 @@ import {
   Sparkles, Send, Trash2, Edit3, Save, ExternalLink, HelpCircle,
   Menu, User, Upload, ArrowRight, Eye, EyeOff, AlertCircle, Mail,
   ArrowLeft, Camera, Lock, Palette, Moon, Sun, Monitor, RefreshCw,
-  ClipboardList, Key, Folder, Video
+  ClipboardList, Key, Folder, Video, Layers, MessageCircle, RotateCcw
 } from "lucide-react";
 import { Course, Student, Session, Assignment, DiscussionThread, Resource } from "../types/teacher";
 import { teacherApi, authApi } from "../lib/api";
 import ImageCropperModal from "./common/ImageCropperModal";
-import CourseSyllabusModal, { SyllabusItem } from "./common/CourseSyllabusModal";
+import CourseSyllabusModal, { SyllabusItem, SyllabusSaveMeta } from "./common/CourseSyllabusModal";
 import DeleteConfirmModal from "./common/DeleteConfirmModal";
 
 interface TeacherDashboardProps {
@@ -30,11 +30,23 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
 
   // Selected Course Workspace state (when teacher clicks on a course)
   const [selectedCourseId, setSelectedCourseId] = useState<string | null>(null);
-  const [selectedCourseSubTab, setSelectedCourseSubTab] = useState<"info" | "students" | "sessions">("info");
+  const [selectedCourseSubTab, setSelectedCourseSubTab] = useState<
+    "info" | "students" | "syllabus" | "sessions" | "resources" | "assignments" | "discussions" | "feedback"
+  >("info");
+  const [courseWorkspaceData, setCourseWorkspaceData] = useState<any | null>(null);
+  const [isLoadingWorkspace, setIsLoadingWorkspace] = useState(false);
+
+  // Course workspace inline creation states (Resources & Discussions)
+  const [wsResourceForm, setWsResourceForm] = useState({ title: "", externalUrl: "", fileType: "link", description: "" });
+  const [isSavingWsResource, setIsSavingWsResource] = useState(false);
+  const [wsDiscussionForm, setWsDiscussionForm] = useState({ title: "", text: "" });
+  const [isSavingWsDiscussion, setIsSavingWsDiscussion] = useState(false);
+
   const [editingCourseSyllabusTarget, setEditingCourseSyllabusTarget] = useState<{
     id: string;
     title: string;
     syllabus: SyllabusItem[];
+    isApproved?: boolean;
   } | null>(null);
 
   // Inline modal status/error banner (shown inside modals)
@@ -49,6 +61,12 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
   const [sessionToDelete, setSessionToDelete] = useState<Session | null>(null);
   const [isDeletingSession, setIsDeletingSession] = useState(false);
 
+  // Proposal edit/delete/resubmit states (Phases 4 & 6)
+  const [editingProposalId, setEditingProposalId] = useState<string | null>(null);
+  const [proposalToDelete, setProposalToDelete] = useState<any | null>(null);
+  const [isDeletingProposal, setIsDeletingProposal] = useState(false);
+  const [resubmittingCourseId, setResubmittingCourseId] = useState<string | null>(null);
+
   // Authenticated Teacher Profile State
   const [profile, setProfile] = useState<any>(currentUser || null);
   const [isLoadingProfile, setIsLoadingProfile] = useState(!currentUser);
@@ -56,6 +74,7 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
   // Teacher Data from authoritative MySQL Backend
   const [courses, setCourses] = useState<Course[]>([]);
   const [proposedCourses, setProposedCourses] = useState<any[]>([]);
+  const [rejectedCourses, setRejectedCourses] = useState<any[]>([]);
   const [students, setStudents] = useState<Student[]>([]);
   const [sessions, setSessions] = useState<Session[]>([]);
   const [assignments, setAssignments] = useState<Assignment[]>([]);
@@ -63,12 +82,13 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
   const [messages, setMessages] = useState<any[]>([]);
   const [selectedMessageId, setSelectedMessageId] = useState<string | null>(null);
   const [threadMessages, setThreadMessages] = useState<any[]>([]);
+  const [threadConversationStatus, setThreadConversationStatus] = useState<"open" | "closed">("open");
   const [isLoadingThread, setIsLoadingThread] = useState(false);
   const chatEndRef = useRef<HTMLDivElement>(null);
   const [teacherReplyText, setTeacherReplyText] = useState("");
   const [isSendingTeacherReply, setIsSendingTeacherReply] = useState(false);
 
-  // Course Request Modal State (for teacher proposing a new course)
+  // Course Request Modal State (for teacher proposing or editing a course proposal)
   const [showCourseRequestModal, setShowCourseRequestModal] = useState(false);
   const [showCourseCropperModal, setShowCourseCropperModal] = useState(false);
   const [showCourseSyllabusModal, setShowCourseSyllabusModal] = useState(false);
@@ -240,10 +260,22 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
         setDashboardStats(dashRes.data);
       }
       if (cRes.success && Array.isArray(cRes.data)) {
-        const activeTeaching = cRes.data.filter((c: any) => c.approvalStatus !== "Pending" && c.status !== "PendingApproval");
-        const pendingProposals = cRes.data.filter((c: any) => c.approvalStatus === "Pending" || c.status === "PendingApproval");
+        const pendingProposals = cRes.data.filter(
+          (c: any) => c.approvalStatus === "Pending" || c.status === "PendingApproval"
+        );
+        const rejectedList = cRes.data.filter(
+          (c: any) => c.approvalStatus === "Rejected" || c.status === "Rejected"
+        );
+        const activeTeaching = cRes.data.filter(
+          (c: any) =>
+            c.approvalStatus !== "Pending" &&
+            c.status !== "PendingApproval" &&
+            c.approvalStatus !== "Rejected" &&
+            c.status !== "Rejected"
+        );
         setCourses(activeTeaching);
         setProposedCourses(pendingProposals);
+        setRejectedCourses(rejectedList);
         if (activeTeaching.length > 0) {
           setNewSessionData((prev) => ({ ...prev, courseId: prev.courseId || activeTeaching[0].id }));
           setNewAssignmentData((prev) => ({ ...prev, courseId: prev.courseId || activeTeaching[0].id }));
@@ -271,12 +303,40 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
     loadTeacherData();
   }, []);
 
+  // Load aligned Teacher Course Workspace data whenever a course is opened
+  const loadCourseWorkspace = async (courseId: string) => {
+    setIsLoadingWorkspace(true);
+    try {
+      const res = await teacherApi.getCourseWorkspace(courseId);
+      if (res.success && res.data) {
+        setCourseWorkspaceData(res.data);
+      }
+    } catch (err) {
+      console.warn("Teacher course workspace load warning:", err);
+    } finally {
+      setIsLoadingWorkspace(false);
+    }
+  };
+
+  useEffect(() => {
+    if (selectedCourseId) {
+      loadCourseWorkspace(selectedCourseId);
+    } else {
+      setCourseWorkspaceData(null);
+    }
+  }, [selectedCourseId]);
+
   // Load message thread for active conversation
   useEffect(() => {
     if (selectedMessageId) {
       setIsLoadingThread(true);
+      const baseMsg = messages.find(m => m.id === selectedMessageId);
+      setThreadConversationStatus(baseMsg?.conversationStatus === "closed" ? "closed" : "open");
       teacherApi.getMessageThread(selectedMessageId)
         .then((res) => {
+          if (res.conversationStatus === "closed" || res.conversationStatus === "open") {
+            setThreadConversationStatus(res.conversationStatus);
+          }
           if (res.success && Array.isArray(res.data) && res.data.length > 0) {
             setThreadMessages(res.data);
           } else {
@@ -314,7 +374,12 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
   }, [selectedMessageId, messages]);
 
   const handleSendTeacherReply = async (msgId: string) => {
-    if (!teacherReplyText.trim()) return;
+    if (!teacherReplyText.trim() || isSendingTeacherReply) return;
+    const baseMsg = messages.find(m => m.id === msgId);
+    if (baseMsg?.conversationStatus === "closed" || threadConversationStatus === "closed") {
+      showToast("This conversation has been closed by an administrator.", "error");
+      return;
+    }
     const textToSend = teacherReplyText.trim();
     setIsSendingTeacherReply(true);
     try {
@@ -339,17 +404,23 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
       }
     } catch (err: any) {
       showToast(err.message || "Failed to send reply.", "error");
+      if (err?.code === "CONVERSATION_CLOSED") {
+        setThreadConversationStatus("closed");
+        const mRes = await teacherApi.getMessages().catch(() => null);
+        if (mRes?.success && Array.isArray(mRes.data)) setMessages(mRes.data);
+      }
     } finally {
       setIsSendingTeacherReply(false);
     }
   };
 
-  // Open Course Proposal Modal for Teacher
+  // Open Course Proposal Modal for Teacher (Create New)
   const handleOpenRequestCourse = () => {
     const today = new Date();
     const futureDate = new Date();
     futureDate.setDate(today.getDate() + 90);
 
+    setEditingProposalId(null);
     setModalAlert(null);
     setInlineModTitle("");
     setInlineModDuration("2 Weeks");
@@ -368,6 +439,142 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
       syllabus: []
     });
     setShowCourseRequestModal(true);
+  };
+
+  // Open Course Proposal Modal to Edit Existing Pending or Rejected Proposal (Phase 4 & 6)
+  const handleOpenEditProposal = (proposal: any, e?: React.MouseEvent) => {
+    if (e) e.stopPropagation();
+    setEditingProposalId(proposal.id);
+    setModalAlert(null);
+    setInlineModTitle("");
+    setInlineModDuration("2 Weeks");
+    setInlineModDesc("");
+    setCourseRequestForm({
+      title: proposal.title || "",
+      code: proposal.code || "",
+      categoryId: Number(proposal.categoryId || 1),
+      price: proposal.price || "$199",
+      sessionsCount: Number(proposal.sessionsCount || 16),
+      description: proposal.description || "",
+      shortDescription: proposal.shortDescription || proposal.description || "",
+      image: proposal.image || "https://images.unsplash.com/photo-1555066931-4365d14bab8c?q=80&w=800&auto=format&fit=crop",
+      startDate: proposal.startDate || new Date().toISOString().split("T")[0],
+      endDate: proposal.endDate || new Date(Date.now() + 90 * 86400000).toISOString().split("T")[0],
+      syllabus: Array.isArray(proposal.syllabus) ? proposal.syllabus : []
+    });
+    setShowCourseRequestModal(true);
+  };
+
+  const handleConfirmDeleteProposal = async () => {
+    if (!proposalToDelete) return;
+    setIsDeletingProposal(true);
+    try {
+      const res = await teacherApi.deleteCourseProposal(proposalToDelete.id);
+      if (!res?.success) {
+        throw new Error((res as any)?.error?.message || "Failed to delete proposal.");
+      }
+      showToast(res.message || "Course proposal deleted successfully.", "success");
+      if (selectedCourseId === proposalToDelete.id) {
+        setSelectedCourseId(null);
+      }
+      setProposalToDelete(null);
+      await loadTeacherData();
+    } catch (err: any) {
+      showToast(err?.message || "Failed to delete course proposal.", "error");
+    } finally {
+      setIsDeletingProposal(false);
+    }
+  };
+
+  const handleResubmitRejectedCourse = async (course: any, e?: React.MouseEvent) => {
+    if (e) e.stopPropagation();
+    setResubmittingCourseId(course.id);
+    try {
+      const res = await teacherApi.resubmitCourseProposal(course.id);
+      if (!res?.success) {
+        throw new Error((res as any)?.error?.message || "Failed to resubmit course proposal.");
+      }
+      showToast(res.message || "Course proposal resubmitted for administrator review.", "success");
+      await loadTeacherData();
+      if (selectedCourseId === course.id) {
+        await loadCourseWorkspace(course.id);
+      }
+    } catch (err: any) {
+      showToast(err?.message || "Failed to resubmit course proposal.", "error");
+    } finally {
+      setResubmittingCourseId(null);
+    }
+  };
+
+  // Teacher Course Workspace: Create Resource
+  const handleWsCreateResource = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedCourseId || !wsResourceForm.title.trim()) {
+      showToast("Resource title is required.", "error");
+      return;
+    }
+    setIsSavingWsResource(true);
+    try {
+      const res = await teacherApi.uploadResource(selectedCourseId, {
+        title: wsResourceForm.title.trim(),
+        externalUrl: wsResourceForm.externalUrl.trim() || undefined,
+        fileType: wsResourceForm.fileType,
+        description: wsResourceForm.description.trim() || undefined
+      });
+      if (!res?.success) throw new Error((res as any)?.error?.message || "Failed to add resource.");
+      showToast("Course resource saved successfully.", "success");
+      setWsResourceForm({ title: "", externalUrl: "", fileType: "link", description: "" });
+      await Promise.all([loadCourseWorkspace(selectedCourseId), loadTeacherData()]);
+    } catch (err: any) {
+      showToast(err?.message || "Failed to add resource.", "error");
+    } finally {
+      setIsSavingWsResource(false);
+    }
+  };
+
+  const handleWsDeleteResource = async (resourceId: string) => {
+    if (!selectedCourseId) return;
+    try {
+      await teacherApi.deleteCourseResource(selectedCourseId, resourceId);
+      showToast("Resource removed from course.", "success");
+      await Promise.all([loadCourseWorkspace(selectedCourseId), loadTeacherData()]);
+    } catch (err: any) {
+      showToast(err?.message || "Failed to delete resource.", "error");
+    }
+  };
+
+  const handleWsDeleteAssignment = async (assignmentId: string) => {
+    if (!selectedCourseId) return;
+    try {
+      await teacherApi.deleteCourseAssignment(selectedCourseId, assignmentId);
+      showToast("Assignment removed from course.", "success");
+      await Promise.all([loadCourseWorkspace(selectedCourseId), loadTeacherData()]);
+    } catch (err: any) {
+      showToast(err?.message || "Failed to delete assignment.", "error");
+    }
+  };
+
+  const handleWsCreateDiscussion = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedCourseId || !wsDiscussionForm.title.trim() || !wsDiscussionForm.text.trim()) {
+      showToast("Discussion title and message are required.", "error");
+      return;
+    }
+    setIsSavingWsDiscussion(true);
+    try {
+      const res = await teacherApi.createCourseDiscussion(selectedCourseId, {
+        title: wsDiscussionForm.title.trim(),
+        text: wsDiscussionForm.text.trim()
+      });
+      if (!res?.success) throw new Error((res as any)?.error?.message || "Failed to create discussion topic.");
+      showToast("Discussion topic created.", "success");
+      setWsDiscussionForm({ title: "", text: "" });
+      await Promise.all([loadCourseWorkspace(selectedCourseId), loadTeacherData()]);
+    } catch (err: any) {
+      showToast(err?.message || "Failed to create discussion topic.", "error");
+    } finally {
+      setIsSavingWsDiscussion(false);
+    }
   };
 
   const handleAddInlineSyllabusModule = () => {
@@ -440,31 +647,45 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
         syllabusJson: finalSyllabus
       };
 
-      const res = await teacherApi.requestNewCourse(payload);
-      if (res.success) {
-        const createdProposal = res.data || {
-          id: `req-${Date.now()}`,
-          title: payload.title,
-          code: payload.code,
-          price: payload.price,
-          sessionsCount: payload.sessionsCount,
-          status: "PendingApproval",
-          approvalStatus: "Pending",
-          image: payload.image,
-          startDate: payload.startDate,
-          endDate: payload.endDate,
-          description: payload.description,
-          syllabus: finalSyllabus
-        };
-        setModalAlert({ text: "Course proposal submitted to Administrator for review and publication!", type: "success" });
-        showToast("Course proposal submitted to Administrator for review and publication.", "success");
-        setProposedCourses(prev => [createdProposal, ...prev.filter(p => p.id !== createdProposal.id)]);
-        setShowCourseRequestModal(false);
-        setModalAlert(null);
-        loadTeacherData();
+      if (editingProposalId) {
+        const res = await teacherApi.updateCourseProposal(editingProposalId, payload);
+        if (res.success) {
+          showToast(res.message || "Course proposal updated successfully.", "success");
+          setShowCourseRequestModal(false);
+          setEditingProposalId(null);
+          setModalAlert(null);
+          await loadTeacherData();
+          if (selectedCourseId === editingProposalId) {
+            await loadCourseWorkspace(editingProposalId);
+          }
+        }
+      } else {
+        const res = await teacherApi.requestNewCourse(payload);
+        if (res.success) {
+          const createdProposal = res.data || {
+            id: `req-${Date.now()}`,
+            title: payload.title,
+            code: payload.code,
+            price: payload.price,
+            sessionsCount: payload.sessionsCount,
+            status: "PendingApproval",
+            approvalStatus: "Pending",
+            image: payload.image,
+            startDate: payload.startDate,
+            endDate: payload.endDate,
+            description: payload.description,
+            syllabus: finalSyllabus
+          };
+          setModalAlert({ text: "Course proposal submitted to Administrator for review and publication!", type: "success" });
+          showToast("Course proposal submitted to Administrator for review and publication.", "success");
+          setProposedCourses(prev => [createdProposal, ...prev.filter(p => p.id !== createdProposal.id)]);
+          setShowCourseRequestModal(false);
+          setModalAlert(null);
+          loadTeacherData();
+        }
       }
     } catch (err: any) {
-      const errMsg = err.message || "Failed to submit course proposal.";
+      const errMsg = err.message || "Failed to save course proposal.";
       setModalAlert({ text: errMsg, type: "error" });
       showToast(errMsg, "error");
     } finally {
@@ -503,6 +724,9 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
 
       setReplyInputs((prev) => ({ ...prev, [threadId]: "" }));
       showToast("Reply posted successfully.", "success");
+      if (selectedCourseId) {
+        await loadCourseWorkspace(selectedCourseId);
+      }
     } catch (err: any) {
       showToast(err.message || "Failed to reply.", "error");
     } finally {
@@ -540,6 +764,9 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
           link: ""
         });
         showToast("Live session scheduled successfully and synced with Administrator.", "success");
+        if (selectedCourseId) {
+          await loadCourseWorkspace(selectedCourseId);
+        }
       }
     } catch (err: any) {
       const errMsg = err.message || "Failed to schedule session.";
@@ -557,6 +784,9 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
       setSessions((prev) => prev.filter((s) => s.id !== sessionToDelete.id));
       setSessionToDelete(null);
       showToast("Session cancelled and removed from database.", "info");
+      if (selectedCourseId) {
+        await loadCourseWorkspace(selectedCourseId);
+      }
     } catch (err: any) {
       showToast(err.message || "Failed to cancel session.", "error");
     } finally {
@@ -593,6 +823,9 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
           maxPoints: 100
         });
         showToast("Assignment published successfully.", "success");
+        if (selectedCourseId) {
+          await loadCourseWorkspace(selectedCourseId);
+        }
       }
     } catch (err: any) {
       const errMsg = err.message || "Failed to create assignment.";
@@ -1315,24 +1548,64 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
           {activeTab === "courses" && (
             <div className="space-y-6">
               {(() => {
-                const activeCourse: any =
+                const baseCourse: any =
                   courses.find((c) => c.id === selectedCourseId) ||
-                  proposedCourses.find((c) => c.id === selectedCourseId);
+                  proposedCourses.find((c) => c.id === selectedCourseId) ||
+                  rejectedCourses.find((c) => c.id === selectedCourseId);
+
+                const activeCourse: any =
+                  courseWorkspaceData && baseCourse && String(courseWorkspaceData.id) === String(baseCourse.id)
+                    ? { ...baseCourse, ...courseWorkspaceData }
+                    : baseCourse;
 
                 if (activeCourse) {
-                  const courseStudents = students.filter(
-                    (s: any) =>
-                      String(s.courseId) === String(activeCourse.id) ||
-                      s.courseTitle === activeCourse.title
-                  );
-                  const courseSessions = sessions.filter(
-                    (sess: any) =>
-                      String(sess.courseId) === String(activeCourse.id) ||
-                      sess.courseTitle === activeCourse.title
-                  );
+                  const isCourseApproved =
+                    String(activeCourse.approvalStatus || "Approved") === "Approved" &&
+                    activeCourse.status !== "PendingApproval" &&
+                    activeCourse.status !== "Rejected";
+                  const isRejectedCourse =
+                    activeCourse.approvalStatus === "Rejected" || activeCourse.status === "Rejected";
+
+                  const courseStudents = Array.isArray(courseWorkspaceData?.students) && String(courseWorkspaceData?.id) === String(activeCourse.id)
+                    ? courseWorkspaceData.students
+                    : students.filter(
+                        (s: any) =>
+                          String(s.courseId) === String(activeCourse.id) ||
+                          s.courseTitle === activeCourse.title
+                      );
+
+                  const courseSessions = Array.isArray(courseWorkspaceData?.sessions) && String(courseWorkspaceData?.id) === String(activeCourse.id)
+                    ? courseWorkspaceData.sessions
+                    : sessions.filter(
+                        (sess: any) =>
+                          String(sess.courseId) === String(activeCourse.id) ||
+                          sess.courseTitle === activeCourse.title
+                      );
+
+                  const courseResources = Array.isArray(courseWorkspaceData?.resources) && String(courseWorkspaceData?.id) === String(activeCourse.id)
+                    ? courseWorkspaceData.resources
+                    : resources.filter((r: any) => String(r.courseId) === String(activeCourse.id));
+
+                  const courseAssignments = Array.isArray(courseWorkspaceData?.assignments) && String(courseWorkspaceData?.id) === String(activeCourse.id)
+                    ? courseWorkspaceData.assignments
+                    : assignments.filter((a: any) => String(a.courseId) === String(activeCourse.id));
+
+                  const courseDiscussions = Array.isArray(courseWorkspaceData?.discussions) && String(courseWorkspaceData?.id) === String(activeCourse.id)
+                    ? courseWorkspaceData.discussions
+                    : discussions.filter((d: any) => String(d.courseId) === String(activeCourse.id));
+
+                  const courseAdminFeedback = Array.isArray(courseWorkspaceData?.feedback?.adminFeedback)
+                    ? courseWorkspaceData.feedback.adminFeedback
+                    : [];
+                  const courseStudentFeedback = Array.isArray(courseWorkspaceData?.feedback?.studentFeedback)
+                    ? courseWorkspaceData.feedback.studentFeedback
+                    : [];
+
                   const courseSyllabus: SyllabusItem[] = Array.isArray(activeCourse.syllabus)
                     ? activeCourse.syllabus
                     : [];
+                  const pendingSyllabusRev = activeCourse.pendingSyllabusRevision || null;
+                  const latestSyllabusRev = activeCourse.latestSyllabusRevision || null;
 
                   return (
                     <div className="space-y-6 animate-fade-in">
@@ -1348,36 +1621,79 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
                             <span>All Courses</span>
                           </button>
                           <div>
-                            <div className="flex items-center gap-2">
+                            <div className="flex flex-wrap items-center gap-2">
                               <span className="text-[10px] font-mono uppercase px-2 py-0.5 rounded-full bg-indigo-500/15 text-indigo-300 border border-indigo-500/30 font-bold">
                                 {activeCourse.code || "CRS"}
                               </span>
-                              <span className="text-[10px] font-mono uppercase px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 font-bold">
-                                {activeCourse.status || "Active"}
+                              <span className={`text-[10px] font-mono uppercase px-2 py-0.5 rounded-full border font-bold ${
+                                isRejectedCourse
+                                  ? "bg-rose-500/15 text-rose-300 border-rose-500/35"
+                                  : !isCourseApproved
+                                    ? "bg-amber-500/15 text-amber-300 border-amber-500/35"
+                                    : "bg-emerald-500/15 text-emerald-400 border-emerald-500/30"
+                              }`}>
+                                {isRejectedCourse ? "Rejected" : !isCourseApproved ? "Pending Approval" : (activeCourse.status || "Approved")}
                               </span>
+                              {pendingSyllabusRev && (
+                                <span className="text-[10px] font-mono uppercase px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/35 font-bold">
+                                  Syllabus Update Pending
+                                </span>
+                              )}
                             </div>
                             <h3 className="text-lg font-extrabold text-white mt-1">{activeCourse.title}</h3>
                           </div>
                         </div>
 
                         <div className="flex flex-wrap items-center gap-2">
+                          {!isCourseApproved && (
+                            <button
+                              type="button"
+                              onClick={() => handleOpenEditProposal(activeCourse)}
+                              className="px-3.5 py-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/10 text-white text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer"
+                            >
+                              <Edit3 size={14} />
+                              <span>Edit Proposal</span>
+                            </button>
+                          )}
+                          {isRejectedCourse && (
+                            <button
+                              type="button"
+                              disabled={resubmittingCourseId === activeCourse.id}
+                              onClick={() => handleResubmitRejectedCourse(activeCourse)}
+                              className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-black text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                            >
+                              <RotateCcw size={14} />
+                              <span>{resubmittingCourseId === activeCourse.id ? "Resubmitting..." : "Resubmit for Review"}</span>
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() =>
                               setEditingCourseSyllabusTarget({
                                 id: activeCourse.id,
                                 title: activeCourse.title,
-                                syllabus: courseSyllabus
+                                syllabus: pendingSyllabusRev?.proposedSyllabus || courseSyllabus,
+                                isApproved: isCourseApproved
                               })
                             }
                             className="px-3.5 py-2 rounded-xl bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/30 text-indigo-300 hover:text-white text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer"
                           >
-                            <BookOpen size={14} />
-                            <span>Edit Syllabus ({courseSyllabus.length})</span>
+                            <Layers size={14} />
+                            <span>{isCourseApproved ? "Propose Syllabus Update" : `Edit Syllabus (${courseSyllabus.length})`}</span>
                           </button>
                           <button
                             type="button"
+                            disabled={!isCourseApproved}
+                            title={
+                              isCourseApproved
+                                ? "Schedule a new live class session"
+                                : "Class scheduling becomes available after administrator approval."
+                            }
                             onClick={() => {
+                              if (!isCourseApproved) {
+                                showToast("Class scheduling becomes available after administrator approval.", "info");
+                                return;
+                              }
                               setModalAlert(null);
                               setNewSessionData({
                                 courseId: activeCourse.id,
@@ -1389,7 +1705,11 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
                               });
                               setShowCreateSessionModal(true);
                             }}
-                            className="px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-black text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer shadow-md shadow-emerald-500/20"
+                            className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 ${
+                              isCourseApproved
+                                ? "bg-emerald-500 hover:bg-emerald-400 text-black cursor-pointer shadow-md shadow-emerald-500/20"
+                                : "bg-white/[0.04] text-white/35 border border-white/10 cursor-not-allowed"
+                            }`}
                           >
                             <Video size={14} />
                             <span>Hold / Schedule Class</span>
@@ -1397,69 +1717,85 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
                         </div>
                       </div>
 
-                      {/* Course Workspace Sub-Tabs */}
-                      <div className="flex flex-wrap items-center gap-2 border-b border-white/[0.06] pb-3">
-                        <button
-                          type="button"
-                          onClick={() => setSelectedCourseSubTab("info")}
-                          className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 cursor-pointer ${
-                            selectedCourseSubTab === "info"
-                              ? "bg-indigo-600 text-white shadow-lg shadow-indigo-600/25"
-                              : "bg-white/[0.03] text-white/60 hover:text-white hover:bg-white/[0.06]"
-                          }`}
-                        >
-                          <BookOpen size={14} />
-                          <span>Course Info & Syllabus ({courseSyllabus.length})</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setSelectedCourseSubTab("students")}
-                          className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 cursor-pointer ${
-                            selectedCourseSubTab === "students"
-                              ? "bg-indigo-600 text-white shadow-lg shadow-indigo-600/25"
-                              : "bg-white/[0.03] text-white/60 hover:text-white hover:bg-white/[0.06]"
-                          }`}
-                        >
-                          <Users size={14} />
-                          <span>Enrolled Students ({courseStudents.length})</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setSelectedCourseSubTab("sessions")}
-                          className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 cursor-pointer ${
-                            selectedCourseSubTab === "sessions"
-                              ? "bg-indigo-600 text-white shadow-lg shadow-indigo-600/25"
-                              : "bg-white/[0.03] text-white/60 hover:text-white hover:bg-white/[0.06]"
-                          }`}
-                        >
-                          <Video size={14} />
-                          <span>Class Sessions & Live Classes ({courseSessions.length})</span>
-                        </button>
+                      {!isCourseApproved && (
+                        <div className={`p-4 rounded-2xl border text-xs flex items-start gap-3 ${
+                          isRejectedCourse
+                            ? "bg-rose-500/10 border-rose-500/35 text-rose-200"
+                            : "bg-amber-500/10 border-amber-500/30 text-amber-200"
+                        }`}>
+                          <AlertCircle size={16} className={`shrink-0 mt-0.5 ${isRejectedCourse ? "text-rose-400" : "text-amber-400"}`} />
+                          <div className="space-y-1">
+                            <p className="font-bold">
+                              {isRejectedCourse
+                                ? "This course proposal was rejected by the administrator."
+                                : "Class scheduling becomes available after administrator approval."}
+                            </p>
+                            {isRejectedCourse && activeCourse.rejectionReason && (
+                              <p className="text-rose-200/90">
+                                <strong>Rejection Reason:</strong> {activeCourse.rejectionReason}
+                              </p>
+                            )}
+                            {isRejectedCourse && (
+                              <p className="text-rose-200/70">
+                                Edit your proposal to address the feedback above, then click <strong>Resubmit for Review</strong>.
+                              </p>
+                            )}
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Aligned 8-Tab Course Workspace Bar (matching Admin Course Workspace, scoped to Teacher permissions) */}
+                      <div className="flex border-b border-white/[0.06] gap-4 sm:gap-5 text-xs overflow-x-auto scrollbar-none">
+                        {[
+                          { id: "info" as const, label: "Course Info", icon: BookOpen, badge: false },
+                          { id: "students" as const, label: `Enrolled Students (${courseStudents.length})`, icon: Users, badge: false },
+                          { id: "syllabus" as const, label: `Syllabus (${courseSyllabus.length})`, icon: Layers, badge: Boolean(pendingSyllabusRev) },
+                          { id: "sessions" as const, label: `Class Sessions (${courseSessions.length})`, icon: Calendar, badge: false },
+                          { id: "resources" as const, label: `Resources (${courseResources.length})`, icon: FileText, badge: false },
+                          { id: "assignments" as const, label: `Assignments (${courseAssignments.length})`, icon: ClipboardList, badge: false },
+                          { id: "discussions" as const, label: `Discussions (${courseDiscussions.length})`, icon: MessageSquare, badge: false },
+                          { id: "feedback" as const, label: `Feedback (${courseStudentFeedback.length + courseAdminFeedback.length})`, icon: MessageCircle, badge: false }
+                        ].map((tab) => {
+                          const Icon = tab.icon;
+                          const isActive = selectedCourseSubTab === tab.id;
+                          return (
+                            <button
+                              key={tab.id}
+                              type="button"
+                              onClick={() => setSelectedCourseSubTab(tab.id)}
+                              className={`pb-3 font-bold tracking-wide transition-all relative flex items-center gap-1.5 shrink-0 cursor-pointer ${
+                                isActive ? "text-indigo-400" : "text-white/45 hover:text-white"
+                              }`}
+                            >
+                              <Icon size={14} />
+                              <span>{tab.label}</span>
+                              {tab.badge && (
+                                <span className="px-1.5 py-0.5 rounded-full bg-amber-500/20 border border-amber-500/40 text-amber-300 text-[9px] font-bold">
+                                  Pending
+                                </span>
+                              )}
+                              {isActive && (
+                                <div className="absolute bottom-0 left-0 right-0 h-[2px] bg-indigo-400" />
+                              )}
+                            </button>
+                          );
+                        })}
                       </div>
 
-                      {/* SUB-TAB 1: COURSE INFO & SYLLABUS */}
+                      {/* SUB-TAB 1: COURSE INFO */}
                       {selectedCourseSubTab === "info" && (
                         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-                          {/* Course Overview Metadata */}
                           <div className="lg:col-span-1 p-5 rounded-2xl bg-white/[0.02] border border-white/[0.06] space-y-4">
                             {activeCourse.image && (
-                              <div className="aspect-[16/10] w-full rounded-xl overflow-hidden border border-white/10 bg-zinc-900">
+                              <div className="aspect-[16/10] w-full rounded-xl overflow-hidden border border-white/10 bg-zinc-950/90 flex items-center justify-center">
                                 <img
                                   src={activeCourse.image}
                                   alt={activeCourse.title}
-                                  className="w-full h-full object-cover"
+                                  className="w-full h-full object-contain"
                                 />
                               </div>
                             )}
-                            <div>
-                              <h4 className="text-sm font-bold text-white">Course Details</h4>
-                              <p className="text-xs text-white/60 mt-1 leading-relaxed">
-                                {activeCourse.description ||
-                                  activeCourse.shortDescription ||
-                                  "Comprehensive academic course curriculum and hands-on lab sessions."}
-                              </p>
-                            </div>
-                            <div className="space-y-2.5 pt-3 border-t border-white/[0.06] text-xs font-mono">
+                            <div className="space-y-2.5 text-xs font-mono">
                               <div className="flex justify-between">
                                 <span className="text-white/40">Course Code:</span>
                                 <span className="text-white font-bold">{activeCourse.code || "CRS"}</span>
@@ -1477,7 +1813,7 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
                                 <span className="text-white">{activeCourse.endDate || "Flexible"}</span>
                               </div>
                               <div className="flex justify-between">
-                                <span className="text-white/40">Total Sessions:</span>
+                                <span className="text-white/40">Planned Sessions:</span>
                                 <span className="text-white">{activeCourse.sessionsCount || 16} Sessions</span>
                               </div>
                               <div className="flex justify-between">
@@ -1487,78 +1823,34 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
                             </div>
                           </div>
 
-                          {/* Course Syllabus Modules */}
-                          <div className="lg:col-span-2 p-6 rounded-2xl bg-white/[0.02] border border-white/[0.06] space-y-4">
-                            <div className="flex items-center justify-between border-b border-white/[0.06] pb-3">
-                              <div>
-                                <h4 className="text-sm font-bold text-white flex items-center gap-2">
-                                  <BookOpen size={16} className="text-indigo-400" />
-                                  <span>Course Curriculum & Syllabus ({courseSyllabus.length} Modules)</span>
-                                </h4>
-                                <p className="text-[11px] text-white/40 mt-0.5">
-                                  Structured topics and learning modules synchronized with the landing page and student portal
-                                </p>
-                              </div>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setEditingCourseSyllabusTarget({
-                                    id: activeCourse.id,
-                                    title: activeCourse.title,
-                                    syllabus: courseSyllabus
-                                  })
-                                }
-                                className="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5"
-                              >
-                                <Plus size={13} />
-                                <span>Manage Syllabus</span>
-                              </button>
+                          <div className="lg:col-span-2 p-6 rounded-2xl bg-white/[0.02] border border-white/[0.06] space-y-5 text-left">
+                            <div>
+                              <h4 className="text-sm font-bold text-white border-b border-white/[0.06] pb-2.5">Course Description & Overview</h4>
+                              <p dir="auto" className="text-xs text-white/75 mt-3 leading-relaxed whitespace-pre-wrap">
+                                {activeCourse.description ||
+                                  activeCourse.shortDescription ||
+                                  "No course description has been provided yet."}
+                              </p>
                             </div>
 
-                            {courseSyllabus.length === 0 ? (
-                              <div className="p-8 text-center rounded-xl bg-white/[0.01] border border-dashed border-white/10 space-y-2">
-                                <p className="text-xs text-white/40 font-mono">
-                                  No syllabus modules have been added to this course yet.
-                                </p>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setEditingCourseSyllabusTarget({
-                                      id: activeCourse.id,
-                                      title: activeCourse.title,
-                                      syllabus: []
-                                    })
-                                  }
-                                  className="px-4 py-2 rounded-xl bg-indigo-500/20 hover:bg-indigo-500/30 border border-indigo-500/30 text-indigo-300 text-xs font-bold cursor-pointer"
-                                >
-                                  + Add Syllabus Modules
-                                </button>
+                            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2">
+                              <div className="p-3.5 rounded-xl bg-black/30 border border-white/[0.05]">
+                                <span className="text-[10px] font-mono uppercase text-white/40 block">Modules</span>
+                                <span className="text-base font-extrabold text-white">{courseSyllabus.length}</span>
                               </div>
-                            ) : (
-                              <div className="space-y-3">
-                                {courseSyllabus.map((mod, idx) => (
-                                  <div
-                                    key={mod.id || idx}
-                                    className="p-4 rounded-xl bg-white/[0.02] border border-white/[0.06] flex items-start justify-between gap-4"
-                                  >
-                                    <div className="space-y-1">
-                                      <div className="flex items-center gap-2">
-                                        <span className="px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-400 font-mono text-[10px] font-bold">
-                                          Module {mod.moduleNumber || idx + 1}
-                                        </span>
-                                        <span className="text-[10px] font-mono text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded">
-                                          {mod.duration || "2 Weeks"}
-                                        </span>
-                                      </div>
-                                      <h5 className="text-xs font-bold text-white pt-0.5">{mod.title}</h5>
-                                      {mod.description && (
-                                        <p className="text-xs text-white/60 leading-relaxed">{mod.description}</p>
-                                      )}
-                                    </div>
-                                  </div>
-                                ))}
+                              <div className="p-3.5 rounded-xl bg-black/30 border border-white/[0.05]">
+                                <span className="text-[10px] font-mono uppercase text-white/40 block">Sessions</span>
+                                <span className="text-base font-extrabold text-cyan-300">{courseSessions.length}</span>
                               </div>
-                            )}
+                              <div className="p-3.5 rounded-xl bg-black/30 border border-white/[0.05]">
+                                <span className="text-[10px] font-mono uppercase text-white/40 block">Resources</span>
+                                <span className="text-base font-extrabold text-emerald-300">{courseResources.length}</span>
+                              </div>
+                              <div className="p-3.5 rounded-xl bg-black/30 border border-white/[0.05]">
+                                <span className="text-[10px] font-mono uppercase text-white/40 block">Assignments</span>
+                                <span className="text-base font-extrabold text-indigo-300">{courseAssignments.length}</span>
+                              </div>
+                            </div>
                           </div>
                         </div>
                       )}
@@ -1589,18 +1881,20 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
                                     <tr>
                                       <th className="py-3 px-4">Student Name</th>
                                       <th className="py-3 px-4">Email</th>
+                                      <th className="py-3 px-4">Phone</th>
                                       <th className="py-3 px-4">Attendance</th>
                                       <th className="py-3 px-4">Avg Score</th>
                                       <th className="py-3 px-4">Course Progress</th>
                                     </tr>
                                   </thead>
                                   <tbody className="divide-y divide-white/[0.04]">
-                                    {courseStudents.map((stu) => (
+                                    {courseStudents.map((stu: any) => (
                                       <tr key={stu.id} className="hover:bg-white/[0.02] transition-colors">
                                         <td className="py-3.5 px-4 font-bold text-white">{stu.name}</td>
                                         <td className="py-3.5 px-4 font-mono text-white/60">{stu.email}</td>
-                                        <td className="py-3.5 px-4 font-mono text-emerald-400 font-bold">{stu.attendance}%</td>
-                                        <td className="py-3.5 px-4 font-mono text-white font-bold">{stu.avgGrade} / 100</td>
+                                        <td className="py-3.5 px-4 font-mono text-white/60">{stu.phone || "Not provided"}</td>
+                                        <td className="py-3.5 px-4 font-mono text-emerald-400 font-bold">{stu.attendance ?? 0}%</td>
+                                        <td className="py-3.5 px-4 font-mono text-white font-bold">{stu.avgGrade ?? 0} / 100</td>
                                         <td className="py-3.5 px-4">
                                           <div className="flex items-center gap-2">
                                             <div className="w-24 h-1.5 rounded-full bg-white/10 overflow-hidden">
@@ -1622,7 +1916,112 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
                         </div>
                       )}
 
-                      {/* SUB-TAB 3: CLASS SESSIONS & HOLDING LIVE CLASSES */}
+                      {/* SUB-TAB 3: SYLLABUS / CURRICULUM (WITH SAFE REVISION APPROVAL STATUS — PHASE 5) */}
+                      {selectedCourseSubTab === "syllabus" && (
+                        <div className="space-y-4">
+                          <div className="flex flex-wrap items-center justify-between gap-3">
+                            <div>
+                              <h4 className="text-sm font-bold text-white flex items-center gap-2">
+                                <Layers size={16} className="text-indigo-400" />
+                                <span>Official Course Syllabus ({courseSyllabus.length} Modules)</span>
+                              </h4>
+                              <p className="text-xs text-white/40 mt-0.5">
+                                {isCourseApproved
+                                  ? "Edits to an approved course's syllabus are submitted to the administrator for review before replacing the live syllabus."
+                                  : "You can edit the syllabus directly while this proposal is awaiting approval."}
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setEditingCourseSyllabusTarget({
+                                  id: activeCourse.id,
+                                  title: activeCourse.title,
+                                  syllabus: pendingSyllabusRev?.proposedSyllabus || courseSyllabus,
+                                  isApproved: isCourseApproved
+                                })
+                              }
+                              className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5"
+                            >
+                              <Edit3 size={13} />
+                              <span>{isCourseApproved ? "Propose Syllabus Update" : "Manage Syllabus"}</span>
+                            </button>
+                          </div>
+
+                          {/* Pending Syllabus Revision Banner */}
+                          {pendingSyllabusRev && (
+                            <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/35 space-y-2.5 text-left">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-xs font-bold text-amber-300 flex items-center gap-1.5">
+                                  <Clock size={14} />
+                                  <span>Syllabus Revision Pending Administrator Approval</span>
+                                </span>
+                                <span className="text-[10px] font-mono text-amber-200/70">
+                                  {Array.isArray(pendingSyllabusRev.proposedSyllabus) ? pendingSyllabusRev.proposedSyllabus.length : 0} proposed modules
+                                </span>
+                              </div>
+                              <p className="text-xs text-amber-100/80">
+                                Your proposed syllabus changes are awaiting administrator review. The approved syllabus shown below remains live for students until approved.
+                              </p>
+                            </div>
+                          )}
+
+                          {/* Rejected Syllabus Revision Feedback Banner */}
+                          {!pendingSyllabusRev && latestSyllabusRev?.status === "Rejected" && (
+                            <div className="p-4 rounded-2xl bg-rose-500/10 border border-rose-500/35 space-y-1.5 text-left">
+                              <span className="text-xs font-bold text-rose-300 flex items-center gap-1.5">
+                                <AlertCircle size={14} />
+                                <span>Last Syllabus Revision Was Rejected</span>
+                              </span>
+                              {latestSyllabusRev.rejectionReason && (
+                                <p className="text-xs text-rose-200">
+                                  <strong>Administrator Feedback:</strong> {latestSyllabusRev.rejectionReason}
+                                </p>
+                              )}
+                              <p className="text-[11px] text-rose-200/70">
+                                The approved syllabus remains unchanged. You may submit a revised syllabus update anytime.
+                              </p>
+                            </div>
+                          )}
+
+                          {courseSyllabus.length === 0 ? (
+                            <div className="p-8 text-center rounded-2xl bg-white/[0.01] border border-dashed border-white/10 space-y-2">
+                              <p className="text-xs text-white/40 font-mono">No syllabus modules have been defined yet.</p>
+                            </div>
+                          ) : (
+                            <div className="space-y-3">
+                              {courseSyllabus.map((mod, idx) => (
+                                <div
+                                  key={mod.id || idx}
+                                  className="p-4 rounded-xl bg-white/[0.02] border border-white/[0.06] space-y-1.5 text-left"
+                                >
+                                  <div className="flex items-center justify-between gap-2">
+                                    <div className="flex items-center gap-2">
+                                      <span className="px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-400 font-mono text-[10px] font-bold">
+                                        Module {mod.moduleNumber || idx + 1}
+                                      </span>
+                                      <h5 className="text-xs font-bold text-white">{mod.title}</h5>
+                                    </div>
+                                    <span className="text-[10px] font-mono text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded">
+                                      {mod.duration || "2 Weeks"}
+                                    </span>
+                                  </div>
+                                  {mod.description && (
+                                    <p className="text-xs text-white/60 leading-relaxed">{mod.description}</p>
+                                  )}
+                                  {Array.isArray(mod.topics) && mod.topics.length > 0 && (
+                                    <ul className="list-disc pl-5 text-[11px] text-white/55 space-y-0.5 pt-1">
+                                      {mod.topics.map((t, ti) => <li key={ti}>{t}</li>)}
+                                    </ul>
+                                  )}
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {/* SUB-TAB 4: CLASS SESSIONS (GUARDED BY APPROVAL STATUS — PHASE 4) */}
                       {selectedCourseSubTab === "sessions" && (
                         <div className="space-y-4">
                           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -1631,12 +2030,22 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
                                 Class Sessions & Live Classroom ({courseSessions.length})
                               </h4>
                               <p className="text-xs text-white/40">
-                                Schedule new class sessions, launch live online lectures, or manage existing sessions. All sessions are automatically visible to the Administrator.
+                                Schedule live sessions for approved courses. Sessions are synchronized with enrolled students and the administrator.
                               </p>
                             </div>
                             <button
                               type="button"
+                              disabled={!isCourseApproved}
+                              title={
+                                isCourseApproved
+                                  ? "Schedule a new class session"
+                                  : "Class scheduling becomes available after administrator approval."
+                              }
                               onClick={() => {
+                                if (!isCourseApproved) {
+                                  showToast("Class scheduling becomes available after administrator approval.", "info");
+                                  return;
+                                }
                                 setModalAlert(null);
                                 setNewSessionData({
                                   courseId: activeCourse.id,
@@ -1648,40 +2057,53 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
                                 });
                                 setShowCreateSessionModal(true);
                               }}
-                              className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-black text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer self-start sm:self-center shadow-md shadow-emerald-500/20"
+                              className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 self-start sm:self-center ${
+                                isCourseApproved
+                                  ? "bg-emerald-500 hover:bg-emerald-400 text-black cursor-pointer shadow-md shadow-emerald-500/20"
+                                  : "bg-white/[0.04] text-white/35 border border-white/10 cursor-not-allowed"
+                              }`}
                             >
                               <Plus size={14} />
                               <span>Schedule New Session</span>
                             </button>
                           </div>
 
+                          {!isCourseApproved && (
+                            <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-amber-200 text-xs flex items-center gap-2.5">
+                              <Lock size={15} className="text-amber-400 shrink-0" />
+                              <span>Class scheduling becomes available after administrator approval.</span>
+                            </div>
+                          )}
+
                           {courseSessions.length === 0 ? (
                             <div className="p-10 text-center rounded-2xl bg-white/[0.02] border border-white/[0.06] space-y-3">
                               <p className="text-xs text-white/40 font-mono">
                                 No class sessions have been scheduled for {activeCourse.title} yet.
                               </p>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setModalAlert(null);
-                                  setNewSessionData({
-                                    courseId: activeCourse.id,
-                                    title: `${activeCourse.title} - Session #1`,
-                                    date: new Date().toISOString().split("T")[0],
-                                    time: "18:00",
-                                    duration: "1.5 hours",
-                                    link: "https://meet.google.com/new"
-                                  });
-                                  setShowCreateSessionModal(true);
-                                }}
-                                className="px-4 py-2 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/30 text-emerald-300 text-xs font-bold cursor-pointer"
-                              >
-                                + Schedule First Class Session
-                              </button>
+                              {isCourseApproved && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setModalAlert(null);
+                                    setNewSessionData({
+                                      courseId: activeCourse.id,
+                                      title: `${activeCourse.title} - Session #1`,
+                                      date: new Date().toISOString().split("T")[0],
+                                      time: "18:00",
+                                      duration: "1.5 hours",
+                                      link: "https://meet.google.com/new"
+                                    });
+                                    setShowCreateSessionModal(true);
+                                  }}
+                                  className="px-4 py-2 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/30 text-emerald-300 text-xs font-bold cursor-pointer"
+                                >
+                                  + Schedule First Class Session
+                                </button>
+                              )}
                             </div>
                           ) : (
                             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                              {courseSessions.map((sess) => (
+                              {courseSessions.map((sess: any) => (
                                 <div
                                   key={sess.id}
                                   className="p-5 rounded-2xl bg-white/[0.02] border border-white/[0.06] space-y-3 flex flex-col justify-between"
@@ -1731,6 +2153,310 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
                           )}
                         </div>
                       )}
+
+                      {/* SUB-TAB 5: COURSE RESOURCES (PHASE 7) */}
+                      {selectedCourseSubTab === "resources" && (
+                        <div className="space-y-5">
+                          <form onSubmit={handleWsCreateResource} className="p-5 rounded-2xl bg-white/[0.02] border border-white/[0.06] space-y-3 text-left">
+                            <h4 className="text-xs font-bold uppercase tracking-wider text-indigo-300">Add Course Resource</h4>
+                            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+                              <input
+                                type="text"
+                                required
+                                placeholder="Resource Title (e.g. Week 2 Slide Deck)"
+                                value={wsResourceForm.title}
+                                onChange={(e) => setWsResourceForm(prev => ({ ...prev, title: e.target.value }))}
+                                className="bg-black/40 border border-white/10 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-indigo-500"
+                              />
+                              <input
+                                type="url"
+                                placeholder="Resource URL (https://...)"
+                                value={wsResourceForm.externalUrl}
+                                onChange={(e) => setWsResourceForm(prev => ({ ...prev, externalUrl: e.target.value }))}
+                                className="bg-black/40 border border-white/10 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-indigo-500"
+                              />
+                              <div className="flex gap-2">
+                                <select
+                                  value={wsResourceForm.fileType}
+                                  onChange={(e) => setWsResourceForm(prev => ({ ...prev, fileType: e.target.value }))}
+                                  className="bg-zinc-900 border border-white/10 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-indigo-500"
+                                >
+                                  <option value="link">Link</option>
+                                  <option value="pdf">PDF</option>
+                                  <option value="video">Video</option>
+                                  <option value="code">Code</option>
+                                  <option value="slides">Slides</option>
+                                </select>
+                                <button
+                                  type="submit"
+                                  disabled={isSavingWsResource}
+                                  className="flex-1 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold cursor-pointer disabled:opacity-50"
+                                >
+                                  {isSavingWsResource ? "Saving..." : "Add Resource"}
+                                </button>
+                              </div>
+                            </div>
+                          </form>
+
+                          {courseResources.length === 0 ? (
+                            <div className="p-10 text-center rounded-2xl bg-white/[0.02] border border-white/[0.06] text-white/40 text-xs font-mono">
+                              No learning resources attached to this course yet.
+                            </div>
+                          ) : (
+                            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                              {courseResources.map((res: any) => (
+                                <div key={res.id} className="p-4 rounded-2xl bg-white/[0.02] border border-white/[0.06] flex flex-col justify-between gap-3 text-left">
+                                  <div className="space-y-1.5">
+                                    <div className="flex items-center justify-between gap-2">
+                                      <span className="text-[10px] font-mono uppercase px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 font-bold">
+                                        {res.fileType || "file"}
+                                      </span>
+                                      <button
+                                        type="button"
+                                        onClick={() => handleWsDeleteResource(res.id)}
+                                        className="p-1 rounded-lg text-white/40 hover:text-rose-400 hover:bg-rose-500/10 cursor-pointer"
+                                        title="Delete Resource"
+                                      >
+                                        <Trash2 size={13} />
+                                      </button>
+                                    </div>
+                                    <h5 className="text-xs font-bold text-white">{res.title}</h5>
+                                    {res.description && <p className="text-[11px] text-white/50">{res.description}</p>}
+                                  </div>
+                                  <div className="flex items-center justify-between text-[10px] font-mono text-white/40 pt-2 border-t border-white/[0.05]">
+                                    <span>{res.uploadDate || ""}</span>
+                                    {(res.externalUrl || res.fileUrl) && (
+                                      <a
+                                        href={res.externalUrl || res.fileUrl}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="text-indigo-400 hover:text-indigo-300 inline-flex items-center gap-1 font-bold"
+                                      >
+                                        Open <ExternalLink size={10} />
+                                      </a>
+                                    )}
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {/* SUB-TAB 6: COURSE ASSIGNMENTS (PHASE 7) */}
+                      {selectedCourseSubTab === "assignments" && (
+                        <div className="space-y-4">
+                          <div className="flex flex-wrap items-center justify-between gap-3">
+                            <div>
+                              <h4 className="text-sm font-bold text-white">Course Assignments ({courseAssignments.length})</h4>
+                              <p className="text-xs text-white/40">Create and manage assignments for {activeCourse.title}.</p>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setModalAlert(null);
+                                setNewAssignmentData({
+                                  courseId: activeCourse.id,
+                                  title: "",
+                                  description: "",
+                                  dueDate: new Date(Date.now() + 7 * 86400000).toISOString().split("T")[0],
+                                  maxPoints: 100
+                                });
+                                setShowCreateAssignmentModal(true);
+                              }}
+                              className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                            >
+                              <Plus size={14} />
+                              <span>Create Assignment</span>
+                            </button>
+                          </div>
+
+                          {courseAssignments.length === 0 ? (
+                            <div className="p-10 text-center rounded-2xl bg-white/[0.02] border border-white/[0.06] text-white/40 text-xs font-mono">
+                              No assignments created for this course yet.
+                            </div>
+                          ) : (
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                              {courseAssignments.map((a: any) => (
+                                <div key={a.id} className="p-5 rounded-2xl bg-white/[0.02] border border-white/[0.06] space-y-2.5 text-left">
+                                  <div className="flex items-start justify-between gap-2">
+                                    <div>
+                                      <span className="text-[10px] font-mono uppercase px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-300 font-bold">
+                                        {a.status || "Published"}
+                                      </span>
+                                      <h5 className="text-sm font-bold text-white mt-1.5">{a.title}</h5>
+                                    </div>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleWsDeleteAssignment(a.id)}
+                                      className="p-1.5 rounded-lg text-white/40 hover:text-rose-400 hover:bg-rose-500/10 cursor-pointer"
+                                      title="Delete Assignment"
+                                    >
+                                      <Trash2 size={13} />
+                                    </button>
+                                  </div>
+                                  {a.description && <p className="text-xs text-white/55 line-clamp-2">{a.description}</p>}
+                                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-white/45 pt-2 border-t border-white/[0.05]">
+                                    <span>Due: <strong className="text-white/80">{a.dueDate || "TBD"}</strong></span>
+                                    <span>Max: {a.maxPoints || 100} pts</span>
+                                    <span>Submitted: {a.submissionsCount ?? 0} • Graded: {a.gradedCount ?? 0}</span>
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {/* SUB-TAB 7: COURSE DISCUSSIONS (PHASE 7) */}
+                      {selectedCourseSubTab === "discussions" && (
+                        <div className="space-y-5">
+                          <form onSubmit={handleWsCreateDiscussion} className="p-5 rounded-2xl bg-white/[0.02] border border-white/[0.06] space-y-3 text-left">
+                            <h4 className="text-xs font-bold uppercase tracking-wider text-indigo-300">Start Course Discussion Topic</h4>
+                            <div className="space-y-2.5 text-xs">
+                              <input
+                                type="text"
+                                required
+                                placeholder="Discussion topic title..."
+                                value={wsDiscussionForm.title}
+                                onChange={(e) => setWsDiscussionForm(prev => ({ ...prev, title: e.target.value }))}
+                                className="w-full bg-black/40 border border-white/10 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-indigo-500"
+                              />
+                              <div className="flex flex-col sm:flex-row gap-2">
+                                <input
+                                  type="text"
+                                  required
+                                  placeholder="Write your prompt or announcement for students..."
+                                  value={wsDiscussionForm.text}
+                                  onChange={(e) => setWsDiscussionForm(prev => ({ ...prev, text: e.target.value }))}
+                                  className="flex-1 bg-black/40 border border-white/10 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-indigo-500"
+                                />
+                                <button
+                                  type="submit"
+                                  disabled={isSavingWsDiscussion}
+                                  className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold cursor-pointer disabled:opacity-50 shrink-0"
+                                >
+                                  {isSavingWsDiscussion ? "Posting..." : "Post Topic"}
+                                </button>
+                              </div>
+                            </div>
+                          </form>
+
+                          {courseDiscussions.length === 0 ? (
+                            <div className="p-10 text-center rounded-2xl bg-white/[0.02] border border-white/[0.06] text-white/40 text-xs font-mono">
+                              No course discussions yet.
+                            </div>
+                          ) : (
+                            <div className="space-y-3">
+                              {courseDiscussions.map((disc: any) => (
+                                <div key={disc.id} className="p-5 rounded-2xl bg-white/[0.02] border border-white/[0.06] space-y-3 text-left">
+                                  <div className="flex items-center justify-between gap-2">
+                                    <div>
+                                      <h5 className="text-sm font-bold text-white">{disc.title}</h5>
+                                      <span className="text-[10px] font-mono text-white/40">
+                                        {disc.studentName} • {disc.date}
+                                      </span>
+                                    </div>
+                                    <span className="px-2 py-0.5 rounded-full text-[9px] font-mono uppercase bg-indigo-500/15 text-indigo-300 border border-indigo-500/30">
+                                      {disc.status || "Open"}
+                                    </span>
+                                  </div>
+                                  <p className="text-xs text-white/75 whitespace-pre-line">{disc.text || disc.question}</p>
+                                  {Array.isArray(disc.replies) && disc.replies.length > 0 && (
+                                    <div className="space-y-2 pl-3 border-l border-indigo-500/30">
+                                      {disc.replies.map((rep: any) => (
+                                        <div key={rep.id} className="p-2.5 rounded-xl bg-black/30 text-xs space-y-0.5">
+                                          <div className="flex items-center justify-between text-[10px] text-white/45">
+                                            <span className="font-bold text-indigo-300">{rep.sender} ({rep.role})</span>
+                                            <span>{rep.time}</span>
+                                          </div>
+                                          <p className="text-white/80">{rep.text}</p>
+                                        </div>
+                                      ))}
+                                    </div>
+                                  )}
+                                  {disc.status !== "Closed" && (
+                                    <div className="flex gap-2 pt-1">
+                                      <input
+                                        type="text"
+                                        placeholder="Reply to thread..."
+                                        value={replyInputs[disc.id] || ""}
+                                        onChange={(e) => setReplyInputs(prev => ({ ...prev, [disc.id]: e.target.value }))}
+                                        className="flex-1 bg-black/40 border border-white/10 rounded-xl px-3 py-1.5 text-xs text-white focus:outline-none focus:border-indigo-500"
+                                      />
+                                      <button
+                                        type="button"
+                                        disabled={isSubmittingReply === disc.id || !(replyInputs[disc.id] || "").trim()}
+                                        onClick={async () => {
+                                          await handleAddReply(disc.id);
+                                          await loadCourseWorkspace(activeCourse.id);
+                                        }}
+                                        className="px-3.5 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold cursor-pointer disabled:opacity-40"
+                                      >
+                                        Reply
+                                      </button>
+                                    </div>
+                                  )}
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {/* SUB-TAB 8: FEEDBACK (STRICTLY READ-ONLY FOR STUDENT FEEDBACK — PHASE 7) */}
+                      {selectedCourseSubTab === "feedback" && (
+                        <div className="space-y-6 text-left">
+                          <div className="space-y-3">
+                            <div>
+                              <h4 className="text-sm font-bold text-white">Student Course Feedback ({courseStudentFeedback.length})</h4>
+                              <p className="text-xs text-white/40">
+                                Authentic feedback submitted by enrolled students. Student feedback is strictly read-only for instructors.
+                              </p>
+                            </div>
+                            {courseStudentFeedback.length === 0 ? (
+                              <div className="p-8 text-center rounded-2xl bg-white/[0.02] border border-white/[0.06] text-white/40 text-xs font-mono">
+                                No student feedback submitted for this course yet.
+                              </div>
+                            ) : (
+                              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                {courseStudentFeedback.map((fb: any) => (
+                                  <div key={fb.id} className="p-4 rounded-2xl bg-white/[0.02] border border-white/[0.06] space-y-2">
+                                    <div className="flex items-center justify-between text-xs">
+                                      <span className="font-bold text-white">{fb.authorName || "Student"}</span>
+                                      <span className="font-mono text-[10px] text-amber-300">
+                                        {fb.rating ? `Rating: ${fb.rating}/5` : "Student Review"}
+                                      </span>
+                                    </div>
+                                    {fb.title && <h5 className="text-xs font-bold text-indigo-300">{fb.title}</h5>}
+                                    <p className="text-xs text-white/75 leading-relaxed whitespace-pre-line">{fb.content}</p>
+                                    <span className="text-[10px] font-mono text-white/35 block">
+                                      {fb.createdAt ? new Date(fb.createdAt).toLocaleDateString() : ""}
+                                    </span>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+
+                          {courseAdminFeedback.length > 0 && (
+                            <div className="space-y-3 pt-4 border-t border-white/[0.06]">
+                              <h4 className="text-sm font-bold text-white">Academy & Administrator Notes ({courseAdminFeedback.length})</h4>
+                              <div className="space-y-2.5">
+                                {courseAdminFeedback.map((fb: any) => (
+                                  <div key={fb.id} className="p-4 rounded-2xl bg-indigo-500/[0.05] border border-indigo-500/20 space-y-1.5">
+                                    <div className="flex items-center justify-between text-xs">
+                                      <span className="font-bold text-indigo-300">{fb.title || "Academy Feedback"}</span>
+                                      <span className="text-[10px] font-mono text-white/40">{fb.authorName || "Administrator"}</span>
+                                    </div>
+                                    <p className="text-xs text-white/80 whitespace-pre-line">{fb.content}</p>
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      )}
                     </div>
                   );
                 }
@@ -1742,7 +2468,7 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
                       <div>
                         <h3 className="text-base font-bold text-white">My Teaching Courses</h3>
                         <p className="text-xs text-white/40 mt-0.5">
-                          Click on any course below to access its full details, syllabus, enrolled students, and live class sessions
+                          Click on any course below to access its full workspace, syllabus, enrolled students, live sessions, resources, assignments, discussions, and feedback
                         </p>
                       </div>
                       <button
@@ -1755,19 +2481,19 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
                       </button>
                     </div>
 
-                    {/* Proposed Courses Section (Awaiting Admin Review & Publishing) */}
+                    {/* Proposed Courses Section (Pending Admin Review — Edit & Delete Enabled, Phase 4) */}
                     {proposedCourses.length > 0 && (
                       <div className="space-y-3 p-5 rounded-2xl bg-amber-500/[0.03] border border-amber-500/20 text-left">
                         <div className="flex items-center gap-2">
                           <Clock size={15} className="text-amber-400" />
                           <h4 className="text-xs font-bold text-amber-300 uppercase tracking-wider">
-                            My Submitted Course Proposals ({proposedCourses.length})
+                            Pending Course Proposals ({proposedCourses.length})
                           </h4>
                         </div>
                         <p className="text-[11px] text-white/50">
-                          These proposals have been sent to the administrator. Once approved, the admin can publish them to make them live on the public landing page. Click a proposal to view or update its syllabus.
+                          These proposals are awaiting administrator approval. You may edit or delete a pending proposal before approval. Class scheduling unlocks once approved.
                         </p>
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-1">
+                        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 pt-1 items-stretch">
                           {proposedCourses.map((req) => (
                             <div
                               key={req.id}
@@ -1775,39 +2501,64 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
                                 setSelectedCourseId(req.id);
                                 setSelectedCourseSubTab("info");
                               }}
-                              className="p-4 rounded-xl bg-white/[0.02] border border-amber-500/25 hover:border-amber-400/50 transition-all space-y-2 cursor-pointer group"
+                              className="p-4 rounded-2xl bg-[#08080c] border border-amber-500/25 hover:border-amber-400/50 transition-all flex flex-col justify-between gap-3 cursor-pointer group"
                             >
-                              <div className="flex justify-between items-start gap-2">
-                                <div>
-                                  <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-amber-500/10 text-amber-400 border border-amber-500/30 font-bold uppercase">
+                              <div className="space-y-3">
+                                <div className="relative aspect-[16/10] w-full rounded-xl bg-zinc-950/90 border border-white/5 overflow-hidden flex items-center justify-center">
+                                  <img
+                                    src={req.image || "https://images.unsplash.com/photo-1555066931-4365d14bab8c?q=80&w=600&auto=format&fit=crop"}
+                                    alt={req.title}
+                                    className="w-full h-full object-contain transition-transform duration-300 group-hover:scale-[1.02]"
+                                  />
+                                  <span className="absolute top-2.5 left-2.5 text-[9px] font-mono px-2 py-0.5 rounded-full bg-black/80 text-amber-300 border border-amber-500/30 font-bold uppercase">
                                     {req.code || "PROPOSAL"}
                                   </span>
-                                  <h5 className="text-sm font-bold text-white group-hover:text-amber-200 mt-1.5">
+                                  <span className="absolute top-2.5 right-2.5 text-[9px] font-mono px-2 py-0.5 rounded-full bg-amber-500/90 text-black font-bold">
+                                    Pending Review
+                                  </span>
+                                </div>
+
+                                <div>
+                                  <h5 className="text-sm font-bold text-white group-hover:text-amber-200 line-clamp-1">
                                     {req.title}
                                   </h5>
+                                  <div className="flex flex-wrap items-center gap-3 text-[11px] font-mono text-white/50 mt-1.5">
+                                    <span>Price: <strong className="text-white">{req.price || "$199"}</strong></span>
+                                    <span>Sessions: <strong className="text-white">{req.sessionsCount || 16}</strong></span>
+                                    <span>Syllabus: <strong className="text-indigo-400">{Array.isArray(req.syllabus) ? req.syllabus.length : 0}</strong></span>
+                                  </div>
                                 </div>
-                                <span className="text-[9px] font-mono px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 font-bold shrink-0">
-                                  Pending Admin Review
-                                </span>
                               </div>
-                              <div className="flex flex-wrap items-center justify-between gap-3 text-[11px] font-mono text-white/50 pt-2 border-t border-white/[0.04]">
-                                <div className="flex items-center gap-3">
-                                  <span>
-                                    Price: <strong className="text-white">{req.price || "$199"}</strong>
-                                  </span>
-                                  <span>
-                                    Sessions: <strong className="text-white">{req.sessionsCount || 16}</strong>
-                                  </span>
-                                  <span>
-                                    Syllabus:{" "}
-                                    <strong className="text-indigo-400">
-                                      {Array.isArray(req.syllabus) ? req.syllabus.length : 0} Modules
-                                    </strong>
-                                  </span>
+
+                              <div className="flex items-center justify-between gap-2 pt-2.5 border-t border-white/[0.06]" onClick={(e) => e.stopPropagation()}>
+                                <div className="flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={(e) => handleOpenEditProposal(req, e)}
+                                    className="px-2.5 py-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.12] border border-white/10 text-white/80 hover:text-white text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                                  >
+                                    <Edit3 size={11} />
+                                    <span>Edit</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setProposalToDelete(req)}
+                                    className="px-2.5 py-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/25 text-rose-400 text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                                  >
+                                    <Trash2 size={11} />
+                                    <span>Delete</span>
+                                  </button>
                                 </div>
-                                <span className="text-amber-300 text-[10px] font-bold flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setSelectedCourseId(req.id);
+                                    setSelectedCourseSubTab("info");
+                                  }}
+                                  className="text-amber-300 text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                                >
                                   Open <ChevronRight size={12} />
-                                </span>
+                                </button>
                               </div>
                             </div>
                           ))}
@@ -1815,12 +2566,13 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
                       </div>
                     )}
 
+                    {/* Approved / Active Teaching Courses */}
                     {courses.length === 0 ? (
                       <div className="p-12 text-center rounded-2xl bg-white/[0.02] border border-white/[0.06] text-white/40 text-xs font-mono">
-                        No published courses have been assigned to your account yet. You can propose a new course above.
+                        No approved courses have been assigned to your account yet. You can propose a new course above.
                       </div>
                     ) : (
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 items-stretch">
                         {courses.map((course: any) => {
                           const courseStuCount = students.filter(
                             (s: any) => String(s.courseId) === String(course.id) || s.courseTitle === course.title
@@ -1837,48 +2589,155 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
                                 setSelectedCourseId(course.id);
                                 setSelectedCourseSubTab("info");
                               }}
-                              className="p-6 rounded-2xl bg-white/[0.02] border border-white/[0.06] backdrop-blur-md space-y-4 hover:border-indigo-500/40 hover:bg-white/[0.03] transition-all text-left cursor-pointer group"
+                              className="p-5 rounded-3xl bg-[#08080c] border border-white/[0.06] backdrop-blur-md flex flex-col justify-between gap-4 hover:border-indigo-500/40 transition-all text-left cursor-pointer group h-full"
                             >
-                              <div className="flex items-start justify-between">
-                                <div>
-                                  <span className="text-[10px] font-mono uppercase px-2 py-0.5 rounded-full bg-indigo-500/10 text-indigo-400 border border-indigo-500/20 font-bold">
+                              <div className="space-y-3.5">
+                                <div className="relative aspect-[16/10] w-full rounded-2xl bg-zinc-950/90 border border-white/5 overflow-hidden flex items-center justify-center">
+                                  <img
+                                    src={course.image || "https://images.unsplash.com/photo-1555066931-4365d14bab8c?q=80&w=600&auto=format&fit=crop"}
+                                    alt={course.title}
+                                    className="w-full h-full object-contain transition-transform duration-300 group-hover:scale-[1.02]"
+                                  />
+                                  <span className="absolute top-2.5 left-2.5 text-[9px] font-mono uppercase px-2 py-0.5 rounded-full bg-black/80 text-indigo-300 border border-white/10 font-bold">
                                     {course.code}
                                   </span>
-                                  <h4 className="text-base font-bold text-white group-hover:text-indigo-300 transition-colors mt-2">
+                                  <span className="absolute top-2.5 right-2.5 text-[9px] font-mono uppercase px-2 py-0.5 rounded-full bg-emerald-500/90 text-black font-bold">
+                                    {course.status || "Approved"}
+                                  </span>
+                                  {course.pendingSyllabusRevision && (
+                                    <span className="absolute bottom-2.5 left-2.5 text-[9px] font-mono px-2 py-0.5 rounded-md bg-amber-500/90 text-black font-bold">
+                                      Syllabus Update Pending
+                                    </span>
+                                  )}
+                                </div>
+
+                                <div>
+                                  <h4 className="text-sm font-bold text-white group-hover:text-indigo-300 transition-colors line-clamp-1">
                                     {course.title}
                                   </h4>
+                                  <p className="text-[11px] text-white/45 line-clamp-2 mt-1">
+                                    {course.shortDescription || course.description || "Manage course curriculum, sessions, resources, and students."}
+                                  </p>
                                 </div>
-                                <span className="text-xs font-mono text-emerald-400">{course.status}</span>
+
+                                <div className="space-y-1.5">
+                                  <div className="flex justify-between text-[11px] font-mono text-white/50">
+                                    <span>Curriculum Progress</span>
+                                    <span className="text-white">{course.progress || 0}%</span>
+                                  </div>
+                                  <div className="w-full h-1.5 rounded-full bg-white/5 overflow-hidden">
+                                    <div
+                                      className="h-full bg-gradient-to-r from-indigo-500 to-emerald-400 rounded-full transition-all"
+                                      style={{ width: `${course.progress || 0}%` }}
+                                    />
+                                  </div>
+                                </div>
                               </div>
 
-                              <div className="space-y-1.5 pt-2">
-                                <div className="flex justify-between text-xs font-mono text-white/50">
-                                  <span>Curriculum Progress</span>
-                                  <span className="text-white">{course.progress}%</span>
-                                </div>
-                                <div className="w-full h-1.5 rounded-full bg-white/5 overflow-hidden">
-                                  <div
-                                    className="h-full bg-gradient-to-r from-indigo-500 to-emerald-400 rounded-full transition-all"
-                                    style={{ width: `${course.progress}%` }}
-                                  />
-                                </div>
-                              </div>
-
-                              <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-mono text-white/50 pt-4 border-t border-white/[0.04]">
-                                <div className="flex items-center gap-3">
+                              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-white/50 pt-3 border-t border-white/[0.05]">
+                                <div className="flex items-center gap-2">
                                   <span>{courseStuCount} Students</span>
                                   <span>·</span>
-                                  <span>{courseSessCount} Live Sessions</span>
+                                  <span>{courseSessCount} Sessions</span>
                                   <span>·</span>
-                                  <span className="text-indigo-400">{syllabusCount} Modules</span>
+                                  <span className="text-indigo-400">{syllabusCount} Mod</span>
                                 </div>
                                 <span className="text-indigo-400 font-sans font-bold text-xs flex items-center gap-1 group-hover:translate-x-0.5 transition-transform">
-                                  Manage Course <ChevronRight size={14} />
+                                  Workspace <ChevronRight size={13} />
                                 </span>
                               </div>
                             </div>
                           );
                         })}
+                      </div>
+                    )}
+
+                    {/* Rejected Course Proposals Section — Displayed at the END of Teacher Courses (Phase 6) */}
+                    {rejectedCourses.length > 0 && (
+                      <div className="space-y-3 p-5 rounded-3xl bg-rose-500/[0.04] border border-rose-500/35 text-left">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <AlertCircle size={16} className="text-rose-400" />
+                            <h4 className="text-xs font-extrabold text-rose-300 uppercase tracking-wider">
+                              Rejected Course Proposals ({rejectedCourses.length})
+                            </h4>
+                          </div>
+                          <span className="text-[10px] font-mono text-rose-300/70">Action Required</span>
+                        </div>
+                        <p className="text-[11px] text-rose-200/70">
+                          Review the administrator&apos;s feedback below. You can edit the proposal to resolve the issues and resubmit it for review, or delete it.
+                        </p>
+
+                        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 pt-1 items-stretch">
+                          {rejectedCourses.map((rej: any) => (
+                            <div
+                              key={rej.id}
+                              onClick={() => {
+                                setSelectedCourseId(rej.id);
+                                setSelectedCourseSubTab("info");
+                              }}
+                              className="p-4 rounded-2xl bg-[#0c0709] border-2 border-rose-500/45 hover:border-rose-400/70 transition-all flex flex-col justify-between gap-3 cursor-pointer group"
+                            >
+                              <div className="space-y-3">
+                                <div className="relative aspect-[16/10] w-full rounded-xl bg-zinc-950/90 border border-rose-500/20 overflow-hidden flex items-center justify-center">
+                                  <img
+                                    src={rej.image || "https://images.unsplash.com/photo-1555066931-4365d14bab8c?q=80&w=600&auto=format&fit=crop"}
+                                    alt={rej.title}
+                                    className="w-full h-full object-contain"
+                                  />
+                                  <span className="absolute top-2.5 left-2.5 text-[9px] font-mono px-2 py-0.5 rounded-full bg-black/80 text-rose-300 border border-rose-500/35 font-bold uppercase">
+                                    {rej.code || "REJECTED"}
+                                  </span>
+                                  <span className="absolute top-2.5 right-2.5 text-[9px] font-mono px-2.5 py-0.5 rounded-full bg-rose-600 text-white font-bold uppercase">
+                                    Rejected
+                                  </span>
+                                </div>
+
+                                <div className="space-y-2">
+                                  <h5 className="text-sm font-bold text-white line-clamp-1">{rej.title}</h5>
+                                  <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/25 space-y-1">
+                                    <span className="text-[9px] font-mono uppercase text-rose-300 font-bold block">
+                                      Rejection Reason {rej.rejectedAt ? `• ${new Date(rej.rejectedAt).toLocaleDateString()}` : ""}
+                                    </span>
+                                    <p className="text-xs text-rose-100 leading-relaxed">
+                                      {rej.rejectionReason || "No reason recorded."}
+                                    </p>
+                                  </div>
+                                </div>
+                              </div>
+
+                              <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-rose-500/20" onClick={(e) => e.stopPropagation()}>
+                                <div className="flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={(e) => handleOpenEditProposal(rej, e)}
+                                    className="px-2.5 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-white text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                                  >
+                                    <Edit3 size={11} />
+                                    <span>Edit</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setProposalToDelete(rej)}
+                                    className="px-2.5 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-rose-300 text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                                  >
+                                    <Trash2 size={11} />
+                                    <span>Delete</span>
+                                  </button>
+                                </div>
+                                <button
+                                  type="button"
+                                  disabled={resubmittingCourseId === rej.id}
+                                  onClick={(e) => handleResubmitRejectedCourse(rej, e)}
+                                  className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-black text-[11px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                                >
+                                  <RotateCcw size={11} />
+                                  <span>{resubmittingCourseId === rej.id ? "Resubmitting..." : "Resubmit"}</span>
+                                </button>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
                       </div>
                     )}
                   </>
@@ -2257,9 +3116,16 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
                           <span className="font-sans text-xs font-bold text-white block truncate max-w-[130px]">{msg.from}</span>
                           <span className="font-mono text-[9px] text-white/40">{msg.date}</span>
                         </div>
-                        <span className={`font-sans text-xs block truncate ${msg.read ? "text-white/60 font-normal" : "text-white font-bold"}`}>
-                          {msg.subject}
-                        </span>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className={`font-sans text-xs block truncate ${msg.read ? "text-white/60 font-normal" : "text-white font-bold"}`}>
+                            {msg.subject}
+                          </span>
+                          {msg.conversationStatus === "closed" && (
+                            <span className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-[9px] font-bold uppercase text-amber-300 shrink-0">
+                              Closed
+                            </span>
+                          )}
+                        </div>
                       </button>
                     ));
                   })()}
@@ -2271,6 +3137,7 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
                 {(() => {
                   const currentMsg = messages.find(m => m.id === selectedMessageId) || messages[0];
                   if (!currentMsg) return <div className="text-white/40 text-sm text-left m-auto">No message selected.</div>;
+                  const isClosed = currentMsg.conversationStatus === "closed" || threadConversationStatus === "closed";
                   return (
                     <div className="flex flex-col h-full space-y-4">
                       {/* Thread Top Header */}
@@ -2282,8 +3149,12 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
                           </div>
                           <h2 className="font-sans text-base font-extrabold text-white leading-tight mt-0.5">{currentMsg.subject}</h2>
                         </div>
-                        <span className="px-2.5 py-1 rounded-full text-[10px] font-mono font-bold bg-indigo-500/15 text-indigo-300 border border-indigo-500/30">
-                          Interactive Chat
+                        <span className={`px-2.5 py-1 rounded-full text-[10px] font-mono font-bold border ${
+                          isClosed
+                            ? "bg-amber-500/15 text-amber-300 border-amber-500/30"
+                            : "bg-indigo-500/15 text-indigo-300 border-indigo-500/30"
+                        }`}>
+                          {isClosed ? "Closed by Admin" : "Open Chat"}
                         </span>
                       </div>
 
@@ -2350,31 +3221,38 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
                         </div>
                       )}
 
-                      {/* Bottom Chat Composer */}
+                      {/* Bottom Chat Composer or Closed Notice */}
                       <div className="pt-3 border-t border-white/[0.06] shrink-0">
-                        <div className="flex gap-2">
-                          <input
-                            type="text"
-                            value={teacherReplyText}
-                            onChange={(e) => setTeacherReplyText(e.target.value)}
-                            placeholder="Write your chat response to administrator..."
-                            className="flex-1 bg-white/[0.03] border border-white/10 rounded-xl px-4 py-2.5 text-xs text-white placeholder-white/30 focus:outline-none focus:border-indigo-500/50 transition-all font-sans"
-                            onKeyDown={(e) => {
-                              if (e.key === "Enter" && teacherReplyText.trim()) {
-                                handleSendTeacherReply(currentMsg.id);
-                              }
-                            }}
-                          />
-                          <button
-                            type="button"
-                            disabled={isSendingTeacherReply || !teacherReplyText.trim()}
-                            onClick={() => handleSendTeacherReply(currentMsg.id)}
-                            className="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white text-xs font-bold transition-all shadow-md shadow-indigo-600/20 cursor-pointer flex items-center gap-1.5"
-                          >
-                            <Send size={13} />
-                            <span>{isSendingTeacherReply ? "Sending..." : "Send"}</span>
-                          </button>
-                        </div>
+                        {isClosed ? (
+                          <div className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-200 text-xs flex items-center gap-2.5">
+                            <AlertCircle size={15} className="text-amber-400 shrink-0" />
+                            <span>This conversation has been closed by an administrator and can no longer receive replies.</span>
+                          </div>
+                        ) : (
+                          <div className="flex gap-2">
+                            <input
+                              type="text"
+                              value={teacherReplyText}
+                              onChange={(e) => setTeacherReplyText(e.target.value)}
+                              placeholder="Write your chat response to administrator..."
+                              className="flex-1 bg-white/[0.03] border border-white/10 rounded-xl px-4 py-2.5 text-xs text-white placeholder-white/30 focus:outline-none focus:border-indigo-500/50 transition-all font-sans"
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter" && teacherReplyText.trim()) {
+                                  handleSendTeacherReply(currentMsg.id);
+                                }
+                              }}
+                            />
+                            <button
+                              type="button"
+                              disabled={isSendingTeacherReply || !teacherReplyText.trim()}
+                              onClick={() => handleSendTeacherReply(currentMsg.id)}
+                              className="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white text-xs font-bold transition-all shadow-md shadow-indigo-600/20 cursor-pointer flex items-center gap-1.5"
+                            >
+                              <Send size={13} />
+                              <span>{isSendingTeacherReply ? "Sending..." : "Send"}</span>
+                            </button>
+                          </div>
+                        )}
                       </div>
                     </div>
                   );
@@ -3067,11 +3945,11 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
                 <div>
                   <label className="text-white/70 block mb-1">Associated Course</label>
                   <select
-                    value={newSessionData.courseId || selectedCourseId || courses[0]?.id || ""}
+                    value={newSessionData.courseId || courses[0]?.id || ""}
                     onChange={(e) => setNewSessionData({ ...newSessionData, courseId: e.target.value })}
                     className="w-full bg-white/[0.03] border border-white/10 rounded-xl px-3 py-2 text-white"
                   >
-                    {[...courses, ...proposedCourses].map((c) => (
+                    {courses.map((c) => (
                       <option key={c.id} value={c.id} className="bg-[#121318]">
                         {c.title}
                       </option>
@@ -3399,14 +4277,21 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
                     <BookOpen size={16} />
                   </div>
                   <div>
-                    <h3 className="text-sm font-bold text-white">Propose New Course to Administrator</h3>
-                    <p className="text-[11px] text-zinc-400">Specify curriculum syllabus, dates, and cover photo for admin approval</p>
+                    <h3 className="text-sm font-bold text-white">
+                      {editingProposalId ? "Edit Course Proposal" : "Propose New Course to Administrator"}
+                    </h3>
+                    <p className="text-[11px] text-zinc-400">
+                      {editingProposalId
+                        ? "Update proposal details, syllabus modules, dates, and artwork without creating a duplicate"
+                        : "Specify curriculum syllabus, dates, and cover photo for admin approval"}
+                    </p>
                   </div>
                 </div>
                 <button
                   type="button"
                   onClick={() => {
                     setShowCourseRequestModal(false);
+                    setEditingProposalId(null);
                     setModalAlert(null);
                   }}
                   className="p-1 rounded-lg text-white/40 hover:text-white cursor-pointer"
@@ -3634,11 +4519,11 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
 
                   <div className="flex flex-col sm:flex-row items-center gap-3">
                     {courseRequestForm.image ? (
-                      <div className="relative aspect-[16/10] w-36 rounded-xl overflow-hidden border border-white/10 bg-zinc-900 shrink-0">
+                      <div className="relative aspect-[16/10] w-36 rounded-xl overflow-hidden border border-white/10 bg-zinc-950/90 shrink-0 flex items-center justify-center">
                         <img
                           src={courseRequestForm.image}
                           alt="Cover Preview"
-                          className="w-full h-full object-cover"
+                          className="w-full h-full object-contain"
                         />
                       </div>
                     ) : (
@@ -3675,6 +4560,7 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
                     type="button"
                     onClick={() => {
                       setShowCourseRequestModal(false);
+                      setEditingProposalId(null);
                       setModalAlert(null);
                     }}
                     className="px-4 py-2.5 rounded-xl bg-white/[0.04] hover:bg-white/10 text-white/60 hover:text-white font-bold text-xs cursor-pointer"
@@ -3687,7 +4573,11 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
                     className="flex-1 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-md shadow-indigo-600/20 disabled:opacity-50"
                   >
                     <CheckCircle2 size={14} />
-                    <span>{isSubmittingCourseRequest ? "Submitting Proposal..." : "Submit Proposal to Administrator"}</span>
+                    <span>
+                      {isSubmittingCourseRequest
+                        ? (editingProposalId ? "Saving Proposal Changes..." : "Submitting Proposal...")
+                        : (editingProposalId ? "Save Proposal Changes" : "Submit Proposal to Administrator")}
+                    </span>
                   </button>
                 </div>
               </form>
@@ -3734,24 +4624,60 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
           courseTitle={editingCourseSyllabusTarget.title}
           initialSyllabus={editingCourseSyllabusTarget.syllabus}
           isTeacherMode={true}
-          onSaveSyllabus={(newSyllabus) => {
-            setCourses((prev) =>
-              prev.map((c) =>
-                c.id === editingCourseSyllabusTarget.id ? ({ ...c, syllabus: newSyllabus } as any) : c
-              )
-            );
-            setProposedCourses((prev) =>
-              prev.map((c) =>
-                c.id === editingCourseSyllabusTarget.id ? { ...c, syllabus: newSyllabus } : c
-              )
-            );
+          requiresApprovalNotice={Boolean(editingCourseSyllabusTarget.isApproved)}
+          onSaveSyllabus={(newSyllabus: SyllabusItem[], meta?: SyllabusSaveMeta) => {
+            const targetId = editingCourseSyllabusTarget.id;
+            if (meta?.pendingApproval) {
+              setCourses((prev) =>
+                prev.map((c) =>
+                  c.id === targetId
+                    ? ({ ...c, pendingSyllabusRevision: meta.pendingRevision } as any)
+                    : c
+                )
+              );
+              showToast(
+                meta.message || "Syllabus changes submitted for administrator approval. Approved syllabus remains live until approved.",
+                "info"
+              );
+            } else {
+              setCourses((prev) =>
+                prev.map((c) =>
+                  c.id === targetId ? ({ ...c, syllabus: newSyllabus } as any) : c
+                )
+              );
+              setProposedCourses((prev) =>
+                prev.map((c) =>
+                  c.id === targetId ? { ...c, syllabus: newSyllabus } : c
+                )
+              );
+              setRejectedCourses((prev) =>
+                prev.map((c) =>
+                  c.id === targetId ? { ...c, syllabus: newSyllabus } : c
+                )
+              );
+              showToast(meta?.message || `Updated syllabus (${newSyllabus.length} modules) in database.`, "success");
+            }
             setEditingCourseSyllabusTarget(null);
-            showToast(`Updated syllabus (${newSyllabus.length} modules) in database.`, "success");
+            loadTeacherData();
+            if (selectedCourseId === targetId) {
+              loadCourseWorkspace(targetId);
+            }
           }}
           onClose={() => setEditingCourseSyllabusTarget(null)}
-          showCustomToast={(msg, type) => showToast(msg, type === "warning" ? "error" : "success")}
+          showCustomToast={(msg, type) => showToast(msg, type === "warning" ? "error" : type === "info" ? "info" : "success")}
         />
       )}
+
+      {/* SECOND CONFIRMATION MODAL FOR DELETING COURSE PROPOSAL (PHASE 4 & 6) */}
+      <DeleteConfirmModal
+        isOpen={!!proposalToDelete}
+        title="Delete Course Proposal?"
+        message="Are you sure you want to delete this unapproved course proposal? This removes the draft proposal from your courses list."
+        itemName={proposalToDelete ? `${proposalToDelete.title} (${proposalToDelete.code || "Proposal"})` : undefined}
+        isDeleting={isDeletingProposal}
+        onConfirm={handleConfirmDeleteProposal}
+        onClose={() => setProposalToDelete(null)}
+      />
 
       {/* SECOND CONFIRMATION MODAL FOR DELETING CLASS SESSION */}
       <DeleteConfirmModal

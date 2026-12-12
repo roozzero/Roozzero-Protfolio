@@ -307,7 +307,7 @@ export const studentApi = {
   },
 
   async replyMessage(id: string | number, replyText: string) {
-    return request<{ success: boolean }>(`/student/messages/${id}/reply`, {
+    return request<{ success: boolean; message?: string; data?: any }>(`/student/messages/${id}/reply`, {
       method: "POST",
       body: JSON.stringify({ replyText })
     });
@@ -408,11 +408,39 @@ export const teacherApi = {
     });
   },
 
-  async uploadResource(courseId: string, formData: FormData) {
-    return request<{ success: boolean; data: any }>(`/teacher/courses/${courseId}/resources`, {
+  async uploadResource(courseId: string, payload: FormData | { title: string; description?: string; externalUrl?: string; fileType?: string; visibility?: string }) {
+    const isFormData = payload instanceof FormData;
+    return request<{ success: boolean; data: any; message?: string }>(`/teacher/courses/${courseId}/resources`, {
       method: "POST",
-      body: formData
+      body: isFormData ? payload : JSON.stringify(payload)
     });
+  },
+
+  async deleteCourseResource(courseId: string, resourceId: string) {
+    return request<{ success: boolean; message?: string }>(`/teacher/courses/${courseId}/resources/${resourceId}`, {
+      method: "DELETE"
+    });
+  },
+
+  async deleteCourseAssignment(courseId: string, assignmentId: string) {
+    return request<{ success: boolean; message?: string }>(`/teacher/courses/${courseId}/assignments/${assignmentId}`, {
+      method: "DELETE"
+    });
+  },
+
+  async createCourseDiscussion(courseId: string, data: { title: string; text: string }) {
+    return request<{ success: boolean; data: any; message?: string }>(`/teacher/courses/${courseId}/discussions`, {
+      method: "POST",
+      body: JSON.stringify(data)
+    });
+  },
+
+  async getCourseFeedback(courseId: string) {
+    return request<{ success: boolean; data: { adminFeedback: any[]; studentFeedback: any[] } }>(`/teacher/courses/${courseId}/feedback`);
+  },
+
+  async getCourseWorkspace(courseId: string) {
+    return request<{ success: boolean; data: any }>(`/teacher/courses/${courseId}/workspace`);
   },
 
   async getMessages() {
@@ -433,7 +461,7 @@ export const teacherApi = {
   },
 
   async getMessageThread(id: string | number) {
-    return request<{ success: boolean; data: any[] }>(`/teacher/messages/${id}/thread`);
+    return request<{ success: boolean; data: any[]; conversationStatus?: "open" | "closed"; closedAt?: string | null }>(`/teacher/messages/${id}/thread`);
   },
 
   async requestNewCourse(data: any) {
@@ -443,8 +471,27 @@ export const teacherApi = {
     });
   },
 
+  async updateCourseProposal(id: string, data: any) {
+    return request<{ success: boolean; message: string; data: any }>(`/teacher/courses/${id}/proposal`, {
+      method: "PUT",
+      body: JSON.stringify(data)
+    });
+  },
+
+  async deleteCourseProposal(id: string) {
+    return request<{ success: boolean; message: string }>(`/teacher/courses/${id}/proposal`, {
+      method: "DELETE"
+    });
+  },
+
+  async resubmitCourseProposal(id: string) {
+    return request<{ success: boolean; message: string; data?: any }>(`/teacher/courses/${id}/resubmit`, {
+      method: "POST"
+    });
+  },
+
   async updateCourseSyllabus(id: string, syllabus: any[]) {
-    return request<{ success: boolean; data: any[]; message: string }>(`/teacher/courses/${id}/syllabus`, {
+    return request<{ success: boolean; data: any[]; message: string; pendingApproval?: boolean; pendingRevision?: any }>(`/teacher/courses/${id}/syllabus`, {
       method: "PUT",
       body: JSON.stringify({ syllabus })
     });
@@ -585,14 +632,22 @@ export const adminApi = {
     return request<{ success: boolean; data: any[] }>("/admin/messages");
   },
 
-  async markMessageRead(id: string | number) {
-    return request<{ success: boolean }>(`/admin/messages/${id}/read`, {
-      method: "PATCH"
+  async markMessageRead(id: string | number, isRead = true) {
+    return request<{ success: boolean; isRead?: boolean; unreadCount?: number }>(`/admin/messages/${id}/read`, {
+      method: "PATCH",
+      body: JSON.stringify({ isRead })
+    });
+  },
+
+  async updateMessageStatus(id: string | number, status: "open" | "closed") {
+    return request<{ success: boolean; data?: { id: string | number; status: "open" | "closed"; closedAt?: string | null }; message?: string }>(`/admin/messages/${id}/status`, {
+      method: "PATCH",
+      body: JSON.stringify({ status })
     });
   },
 
   async replyMessage(id: string | number, replyText: string) {
-    return request<{ success: boolean }>(`/admin/messages/${id}/reply`, {
+    return request<{ success: boolean; message?: string; unreadCount?: number }>(`/admin/messages/${id}/reply`, {
       method: "POST",
       body: JSON.stringify({ replyText })
     });
@@ -719,10 +774,27 @@ export const adminApi = {
     });
   },
 
-  async rejectCourseProposal(id: string, notes?: string) {
-    return request<{ success: boolean; message: string }>(`/admin/courses/${id}/reject`, {
+  async rejectCourseProposal(id: string, reason: string) {
+    return request<{ success: boolean; message: string; data?: any }>(`/admin/courses/${id}/reject`, {
       method: "PATCH",
-      body: JSON.stringify({ notes })
+      body: JSON.stringify({ reason, notes: reason })
+    });
+  },
+
+  async getCourseSyllabusRevisions(courseId: string) {
+    return request<{ success: boolean; data: any[] }>(`/admin/courses/${courseId}/syllabus-revisions`);
+  },
+
+  async approveSyllabusRevision(courseId: string, revisionId: string) {
+    return request<{ success: boolean; message: string; data?: any }>(`/admin/courses/${courseId}/syllabus-revisions/${revisionId}/approve`, {
+      method: "PATCH"
+    });
+  },
+
+  async rejectSyllabusRevision(courseId: string, revisionId: string, reason: string) {
+    return request<{ success: boolean; message: string; data?: any }>(`/admin/courses/${courseId}/syllabus-revisions/${revisionId}/reject`, {
+      method: "PATCH",
+      body: JSON.stringify({ reason })
     });
   },
 

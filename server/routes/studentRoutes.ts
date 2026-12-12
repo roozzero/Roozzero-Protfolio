@@ -1083,7 +1083,7 @@ router.patch("/notifications/:id/read", async (req: Request, res: Response) => {
 });
 
 // -------------------------------------------------------------
-// GET /api/student/messages (Student Inbox Messages from MySQL)
+// GET /api/student/messages (Student Inbox Full Conversation Threads from MySQL)
 // -------------------------------------------------------------
 router.get("/messages", async (req: Request, res: Response) => {
   try {
@@ -1097,39 +1097,115 @@ router.get("/messages", async (req: Request, res: Response) => {
         m.sender_name,
         m.sender_role,
         m.recipient_type,
+        m.recipient_id,
+        m.recipient_name,
         m.subject,
         m.content,
         m.attachments_json,
+        m.conversation_status,
+        m.closed_at,
+        m.closed_by,
         m.created_at,
         COALESCE(r.is_read, 0) as is_read
       FROM internal_messages m
       LEFT JOIN internal_message_recipients r ON m.id = r.message_id AND r.recipient_id = ?
-      WHERE (r.recipient_id = ? OR m.recipient_type = 'AllStudents' OR (m.recipient_type = 'Individual' AND m.recipient_id = ?))
+      WHERE (
+        r.recipient_id = ?
+        OR m.recipient_type = 'AllStudents'
+        OR (m.recipient_type = 'Individual' AND m.recipient_id = ?)
+        OR m.sender_id = ?
+      )
         AND m.reply_to_id IS NULL
       ORDER BY m.created_at DESC
       LIMIT 100
-    `, [studentId, studentId, studentId]);
+    `, [studentId, studentId, studentId, studentId]);
 
-    const formatted = rows.map((r: any) => {
+    const formatted = [];
+    for (const r of rows) {
+      const [replyRows]: [any[], any] = await query(`
+        SELECT
+          m.id,
+          m.sender_id,
+          m.sender_name,
+          m.sender_role,
+          m.content,
+          m.attachments_json,
+          m.created_at,
+          COALESCE(rr.is_read, 0) as is_read
+        FROM internal_messages m
+        LEFT JOIN internal_message_recipients rr ON m.id = rr.message_id AND rr.recipient_id = ?
+        WHERE m.reply_to_id = ?
+        ORDER BY m.created_at ASC
+      `, [studentId, r.id]);
+
       const d = new Date(r.created_at);
       const dateStr = d.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
       const roleSuffix = r.sender_role === "admin" ? " (Academy Admin)" : r.sender_role === "teacher" ? " (Instructor)" : "";
 
-      return {
+      let parsedRootAttachments: any[] = [];
+      if (r.attachments_json) {
+        try {
+          parsedRootAttachments = typeof r.attachments_json === "string" ? JSON.parse(r.attachments_json) : r.attachments_json;
+        } catch {
+          parsedRootAttachments = [];
+        }
+      }
+
+      const formattedReplies = (replyRows || []).map((rep: any) => {
+        const repDate = new Date(rep.created_at);
+        let repAttachments: any[] = [];
+        if (rep.attachments_json) {
+          try {
+            repAttachments = typeof rep.attachments_json === "string" ? JSON.parse(rep.attachments_json) : rep.attachments_json;
+          } catch {
+            repAttachments = [];
+          }
+        }
+        return {
+          id: rep.id,
+          senderId: rep.sender_id,
+          senderName: rep.sender_name || (rep.sender_role === "admin" ? "Administrator" : rep.sender_role === "teacher" ? "Instructor" : "Student"),
+          senderRole: rep.sender_role || "admin",
+          content: rep.content,
+          date: repDate.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", hour: "2-digit", minute: "2-digit" }),
+          timestamp: rep.created_at instanceof Date ? rep.created_at.toISOString() : String(rep.created_at),
+          isFromMe: rep.sender_id === studentId,
+          read: rep.sender_id === studentId ? true : Boolean(rep.is_read),
+          attachments: repAttachments
+        };
+      });
+
+      const isRootFromMe = r.sender_id === studentId;
+      const rootRead = isRootFromMe ? true : Boolean(r.is_read);
+      const hasUnreadIncomingReply = formattedReplies.some((rep) => !rep.isFromMe && !rep.read);
+      const isConversationRead = rootRead && !hasUnreadIncomingReply;
+
+      const lastActivityTs = formattedReplies.length > 0
+        ? formattedReplies[formattedReplies.length - 1].timestamp
+        : (r.created_at instanceof Date ? r.created_at.toISOString() : String(r.created_at));
+
+      formatted.push({
         id: r.id,
-        from: `${r.sender_name}${roleSuffix}`,
+        from: isRootFromMe ? `To: ${r.recipient_name || "Academy Admin"}` : `${r.sender_name}${roleSuffix}`,
         senderId: r.sender_id,
         senderName: r.sender_name,
         senderRole: r.sender_role,
+        isFromMe: isRootFromMe,
         subject: r.subject,
         body: r.content,
         content: r.content,
         date: dateStr,
         timestamp: r.created_at instanceof Date ? r.created_at.toISOString() : String(r.created_at),
-        read: Boolean(r.is_read),
-        attachments: r.attachments_json ? JSON.parse(r.attachments_json) : []
-      };
-    });
+        lastUpdated: lastActivityTs,
+        read: isConversationRead,
+        conversationStatus: (r.conversation_status || "open").toLowerCase() === "closed" ? "closed" : "open",
+        closedAt: r.closed_at ? (r.closed_at instanceof Date ? r.closed_at.toISOString() : String(r.closed_at)) : null,
+        attachments: parsedRootAttachments,
+        replies: formattedReplies
+      });
+    }
+
+    formatted.sort((a, b) => new Date(b.lastUpdated).getTime() - new Date(a.lastUpdated).getTime());
 
     return res.json({ success: true, data: formatted });
   } catch (err: any) {
@@ -1137,6 +1213,45 @@ router.get("/messages", async (req: Request, res: Response) => {
     return res.status(500).json({ success: false, error: { code: "SERVER_ERROR", message: err.message } });
   }
 });
+
+// Helper to verify whether a student is an authorized participant of a root conversation
+async function verifyStudentConversationAccess(messageId: string, studentId: string) {
+  const [msgRows]: [any[], any] = await query("SELECT * FROM internal_messages WHERE id = ?", [messageId]);
+  if (msgRows.length === 0) return { found: false, authorized: false, root: null as any };
+
+  let root = msgRows[0];
+  if (root.reply_to_id) {
+    const [rootRows]: [any[], any] = await query("SELECT * FROM internal_messages WHERE id = ?", [root.reply_to_id]);
+    if (rootRows.length > 0) root = rootRows[0];
+  }
+
+  const isDirectParticipant =
+    root.sender_id === studentId ||
+    (root.recipient_type === "Individual" && root.recipient_id === studentId) ||
+    root.recipient_type === "AllStudents";
+
+  if (isDirectParticipant) {
+    return { found: true, authorized: true, root };
+  }
+
+  const [recRows]: [any[], any] = await query(
+    "SELECT id FROM internal_message_recipients WHERE message_id = ? AND recipient_id = ?",
+    [root.id, studentId]
+  );
+  if (recRows.length > 0) {
+    return { found: true, authorized: true, root };
+  }
+
+  const [replyRecRows]: [any[], any] = await query(`
+    SELECT r.id
+    FROM internal_message_recipients r
+    INNER JOIN internal_messages m ON r.message_id = m.id
+    WHERE m.reply_to_id = ? AND r.recipient_id = ?
+    LIMIT 1
+  `, [root.id, studentId]);
+
+  return { found: true, authorized: replyRecRows.length > 0, root };
+}
 
 // -------------------------------------------------------------
 // PATCH /api/student/messages/:id/read
@@ -1146,14 +1261,37 @@ router.patch("/messages/:id/read", async (req: Request, res: Response) => {
     const { id } = req.params;
     const studentId = req.user!.id;
 
-    const [existing]: [any[], any] = await query("SELECT id FROM internal_message_recipients WHERE message_id = ? AND recipient_id = ?", [id, studentId]);
-    if (existing.length > 0) {
-      await query("UPDATE internal_message_recipients SET is_read = 1, read_at = NOW() WHERE message_id = ? AND recipient_id = ?", [id, studentId]);
-    } else {
-      await query("INSERT INTO internal_message_recipients (message_id, recipient_id, is_read, read_at) VALUES (?, ?, 1, NOW())", [id, studentId]);
+    const access = await verifyStudentConversationAccess(id, studentId);
+    if (!access.found) {
+      return res.status(404).json({ success: false, error: { code: "NOT_FOUND", message: "Message not found." } });
+    }
+    if (!access.authorized) {
+      return res.status(403).json({ success: false, error: { code: "FORBIDDEN", message: "You are not authorized to access this conversation." } });
     }
 
-    return res.json({ success: true, message: "Message marked as read." });
+    const rootId = access.root.id;
+    const [replyIds]: [any[], any] = await query("SELECT id FROM internal_messages WHERE reply_to_id = ?", [rootId]);
+    const threadMsgIds = [rootId, ...(replyIds || []).map((r: any) => r.id)];
+
+    for (const msgId of threadMsgIds) {
+      const [existing]: [any[], any] = await query(
+        "SELECT id FROM internal_message_recipients WHERE message_id = ? AND recipient_id = ?",
+        [msgId, studentId]
+      );
+      if (existing.length > 0) {
+        await query(
+          "UPDATE internal_message_recipients SET is_read = 1, read_at = NOW() WHERE message_id = ? AND recipient_id = ?",
+          [msgId, studentId]
+        );
+      } else if (msgId === rootId && access.root.sender_id !== studentId) {
+        await query(
+          "INSERT INTO internal_message_recipients (message_id, recipient_id, is_read, read_at) VALUES (?, ?, 1, NOW())",
+          [msgId, studentId]
+        );
+      }
+    }
+
+    return res.json({ success: true, message: "Conversation marked as read." });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: { code: "SERVER_ERROR", message: err.message } });
   }
@@ -1169,23 +1307,51 @@ router.post("/messages/:id/reply", async (req: Request, res: Response) => {
     const studentId = req.user!.id;
     const studentName = req.user!.name || "Student";
 
-    if (!replyText || !replyText.trim()) {
+    if (!replyText || !String(replyText).trim()) {
       return res.status(400).json({ success: false, error: { code: "REPLY_EMPTY", message: "Reply text is required." } });
     }
 
-    const [parent]: [any[], any] = await query("SELECT * FROM internal_messages WHERE id = ?", [id]);
-    if (parent.length === 0) {
+    const access = await verifyStudentConversationAccess(id, studentId);
+    if (!access.found || !access.root) {
       return res.status(404).json({ success: false, error: { code: "NOT_FOUND", message: "Original message not found." } });
     }
+    if (!access.authorized) {
+      return res.status(403).json({
+        success: false,
+        error: { code: "FORBIDDEN", message: "You are not authorized to reply to this conversation." }
+      });
+    }
 
-    const orig = parent[0];
+    const root = access.root;
+    if ((root.conversation_status || "open").toLowerCase() === "closed") {
+      return res.status(403).json({
+        success: false,
+        error: {
+          code: "CONVERSATION_CLOSED",
+          message: "This conversation has been closed by an administrator and can no longer receive replies."
+        }
+      });
+    }
+
+    // Resolve recipient: never reply to self
+    let targetUserId = root.sender_id !== studentId
+      ? root.sender_id
+      : (root.recipient_id && root.recipient_id !== studentId ? root.recipient_id : "admin-1");
+    let targetName = root.sender_id !== studentId ? (root.sender_name || "Administrator") : (root.recipient_name || "Administrator");
+
+    if (!targetUserId || targetUserId === studentId) {
+      const [admins]: [any[], any] = await query("SELECT id, name FROM users WHERE role_id = 1 AND deleted_at IS NULL LIMIT 1");
+      targetUserId = admins[0]?.id || "admin-1";
+      targetName = admins[0]?.name || "Administrator";
+    }
+
     const replyId = `rep_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`;
-    const targetUserId = orig.sender_id;
+    const cleanReply = String(replyText).trim();
 
     await query(`
       INSERT INTO internal_messages (id, reply_to_id, sender_id, sender_name, sender_role, recipient_type, recipient_id, recipient_name, subject, content)
       VALUES (?, ?, ?, ?, 'student', 'Individual', ?, ?, ?, ?)
-    `, [replyId, id, studentId, studentName, targetUserId, orig.sender_name, `Re: ${orig.subject}`, replyText.trim()]);
+    `, [replyId, root.id, studentId, studentName, targetUserId, targetName, `Re: ${root.subject}`, cleanReply]);
 
     await query(`
       INSERT INTO internal_message_recipients (message_id, recipient_id, is_read)
@@ -1195,9 +1361,33 @@ router.post("/messages/:id/reply", async (req: Request, res: Response) => {
     await query(`
       INSERT INTO notifications (user_id, type, title, message)
       VALUES (?, 'message', ?, ?)
-    `, [targetUserId, `Student Reply: ${orig.subject}`, `${studentName} replied: "${replyText.trim().substring(0, 100)}"`]);
+    `, [targetUserId, `Student Reply: ${root.subject}`, `${studentName} replied: "${cleanReply.substring(0, 100)}"`]).catch(() => {});
 
-    return res.json({ success: true, message: "Reply dispatched successfully." });
+    const nowIso = new Date().toISOString();
+    const nowDisplay = new Date().toLocaleDateString("en-US", {
+      month: "short",
+      day: "numeric",
+      year: "numeric",
+      hour: "2-digit",
+      minute: "2-digit"
+    });
+
+    return res.status(201).json({
+      success: true,
+      message: "Reply saved and dispatched successfully.",
+      data: {
+        id: replyId,
+        threadId: root.id,
+        senderId: studentId,
+        senderName: studentName,
+        senderRole: "student",
+        content: cleanReply,
+        date: nowDisplay,
+        timestamp: nowIso,
+        isFromMe: true,
+        attachments: []
+      }
+    });
   } catch (err: any) {
     console.error("[Student Reply Error]:", err);
     return res.status(500).json({ success: false, error: { code: "SERVER_ERROR", message: err.message } });
