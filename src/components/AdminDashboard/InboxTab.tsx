@@ -5,9 +5,9 @@ import {
   Reply, Forward, Eye, EyeOff, Paperclip, ChevronDown, CheckSquare, Square,
   Clock, Plus, MessageSquare, Info, Shield, Users, Megaphone, User, BookOpen,
   Calendar, Award, ArrowLeft, ArrowUpRight, Copy, CheckCircle, RefreshCw, X,
-  AlertCircle, Sparkles
+  AlertCircle, Sparkles, Download, LifeBuoy
 } from "lucide-react";
-import { adminApi } from "../../lib/api";
+import { adminApi, downloadProtectedFile } from "../../lib/api";
 import DeleteConfirmModal from "../common/DeleteConfirmModal";
 
 // Types
@@ -63,12 +63,101 @@ export default function InboxTab({
   onUnreadCountChange,
   showCustomToast
 }: InboxTabProps) {
-  const [activeTab, setActiveTab] = useState<"inbox" | "announcements">("inbox");
+  const [activeTab, setActiveTab] = useState<"inbox" | "tickets" | "announcements">("inbox");
   const [isComposeModalOpen, setIsComposeModalOpen] = useState(false);
 
   // Backend-backed conversations state
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [isLoadingMessages, setIsLoadingMessages] = useState(false);
+
+  // Admin Support Tickets state (Teacher-to-Admin & Student Course Tickets)
+  const [supportTickets, setSupportTickets] = useState<any[]>([]);
+  const [isLoadingTickets, setIsLoadingTickets] = useState(false);
+  const [ticketTypeFilter, setTicketTypeFilter] = useState<"all" | "teacher_support" | "student_course">("all");
+  const [ticketStatusFilter, setTicketStatusFilter] = useState<string>("all");
+  const [ticketSearch, setTicketSearch] = useState("");
+  const [selectedTicket, setSelectedTicket] = useState<any | null>(null);
+  const [ticketReplyText, setTicketReplyText] = useState("");
+  const [ticketReplyFile, setTicketReplyFile] = useState<File | null>(null);
+  const [isSendingTicketReply, setIsSendingTicketReply] = useState(false);
+  const [isUpdatingTicketStatus, setIsUpdatingTicketStatus] = useState(false);
+
+  const fetchSupportTickets = async () => {
+    setIsLoadingTickets(true);
+    try {
+      const res = await adminApi.getTickets();
+      if (res.success && Array.isArray(res.data)) {
+        setSupportTickets(res.data);
+        setSelectedTicket((prev: any) => {
+          if (!prev) return null;
+          return res.data.find((t: any) => t.id === prev.id) || prev;
+        });
+      }
+    } catch (err: any) {
+      console.warn("Could not load support tickets:", err?.message || err);
+    } finally {
+      setIsLoadingTickets(false);
+    }
+  };
+
+  const handleOpenAdminTicket = async (ticket: any) => {
+    setSelectedTicket(ticket);
+    try {
+      const res = await adminApi.getTicketById(ticket.id);
+      if (res.success && res.data) {
+        setSelectedTicket(res.data);
+        setSupportTickets((prev) =>
+          prev.map((t) => (t.id === ticket.id ? { ...res.data, unreadCount: 0 } : t))
+        );
+      }
+    } catch {
+      // Keep already loaded ticket data
+    }
+  };
+
+  const handleSendAdminTicketReply = async () => {
+    if (!selectedTicket || !ticketReplyText.trim()) return;
+    setIsSendingTicketReply(true);
+    try {
+      const fd = new FormData();
+      fd.append("message", ticketReplyText.trim());
+      if (ticketReplyFile) {
+        fd.append("attachment", ticketReplyFile);
+      }
+      const res = await adminApi.replyTicket(selectedTicket.id, fd);
+      if (res.success && res.data) {
+        setTicketReplyText("");
+        setTicketReplyFile(null);
+        await fetchSupportTickets();
+        const detail = await adminApi.getTicketById(selectedTicket.id);
+        if (detail.success && detail.data) setSelectedTicket(detail.data);
+        showCustomToast("Reply sent on support ticket.", "success");
+      }
+    } catch (err: any) {
+      showCustomToast(err?.message || "Failed to send ticket reply.", "warning");
+    } finally {
+      setIsSendingTicketReply(false);
+    }
+  };
+
+  const handleUpdateAdminTicketStatus = async (
+    ticketId: string,
+    status: "Open" | "Waiting for Teacher" | "Waiting for Student" | "Resolved" | "Closed"
+  ) => {
+    setIsUpdatingTicketStatus(true);
+    try {
+      const res = await adminApi.updateTicketStatus(ticketId, status);
+      if (res.success) {
+        setSupportTickets((prev) => prev.map((t) => (t.id === ticketId ? { ...t, status } : t)));
+        setSelectedTicket((prev: any) => (prev && prev.id === ticketId ? { ...prev, status } : prev));
+        showCustomToast(`Ticket status changed to ${status}.`, "success");
+      }
+    } catch (err: any) {
+      showCustomToast(err?.message || "Failed to update ticket status.", "warning");
+    } finally {
+      setIsUpdatingTicketStatus(false);
+    }
+  };
 
   // Load authoritative messages from backend API
   const fetchMessages = () => {
@@ -158,6 +247,7 @@ export default function InboxTab({
 
   useEffect(() => {
     fetchMessages();
+    fetchSupportTickets();
   }, []);
 
   // --- INBOX SUBTAB STATE ---
@@ -641,11 +731,17 @@ export default function InboxTab({
         </div>
       </div>
 
-      {/* Navigation Bar (Only Inbox & Announcements — Compose is a Modal button, Sent tab removed) */}
+      {/* Navigation Bar (Inbox, Support Tickets, Announcements) */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-white/[0.06] pb-3">
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {[
             { id: "inbox" as const, label: "Inbox Conversations", icon: Mail, badge: unreadCount },
+            {
+              id: "tickets" as const,
+              label: "Support Tickets",
+              icon: LifeBuoy,
+              badge: supportTickets.filter((t) => Number(t.unreadCount || 0) > 0 || (t.ticketType === "teacher_support" && t.status === "Open")).length || supportTickets.length
+            },
             { id: "announcements" as const, label: "Academy Announcements", icon: Megaphone, badge: announcements.length }
           ].map((tab) => {
             const isActive = activeTab === tab.id;
@@ -656,6 +752,7 @@ export default function InboxTab({
                 onClick={() => {
                   setActiveTab(tab.id);
                   setSelectedConv(null);
+                  if (tab.id === "tickets") fetchSupportTickets();
                 }}
                 className={`px-4 py-2.5 rounded-2xl text-xs font-bold transition-all flex items-center gap-2 cursor-pointer border ${
                   isActive
@@ -680,12 +777,15 @@ export default function InboxTab({
         <div className="flex items-center gap-2">
           <button
             type="button"
-            onClick={fetchMessages}
+            onClick={() => {
+              fetchMessages();
+              fetchSupportTickets();
+            }}
             className="px-3.5 py-2 rounded-xl bg-white/[0.03] hover:bg-white/[0.07] border border-white/10 text-xs text-white/70 hover:text-white flex items-center gap-1.5 transition-all cursor-pointer"
-            title="Refresh Inbox"
+            title="Refresh Inbox & Tickets"
           >
-            <RefreshCw size={13} className={isLoadingMessages ? "animate-spin text-indigo-400" : ""} />
-            <span>Sync Inbox</span>
+            <RefreshCw size={13} className={(isLoadingMessages || isLoadingTickets) ? "animate-spin text-indigo-400" : ""} />
+            <span>Sync</span>
           </button>
           <button
             type="button"
@@ -1402,6 +1502,305 @@ export default function InboxTab({
             </div>
           </div>
         )}
+
+        {/* ==================== SUPPORT TICKETS TAB (Teacher & Student Private Tickets) ==================== */}
+        {activeTab === "tickets" && (() => {
+          const filteredAdminTickets = supportTickets.filter((t) => {
+            if (ticketTypeFilter !== "all" && t.ticketType !== ticketTypeFilter) return false;
+            if (ticketStatusFilter !== "all" && t.status !== ticketStatusFilter) return false;
+            if (ticketSearch.trim()) {
+              const q = ticketSearch.trim().toLowerCase();
+              const hit =
+                (t.subject || "").toLowerCase().includes(q) ||
+                (t.ticketNumber || "").toLowerCase().includes(q) ||
+                (t.creatorName || "").toLowerCase().includes(q) ||
+                (t.creatorEmail || "").toLowerCase().includes(q) ||
+                (t.courseTitle || "").toLowerCase().includes(q);
+              if (!hit) return false;
+            }
+            return true;
+          });
+
+          const ticketStatusTone = (status: string) => {
+            switch (status) {
+              case "Open":
+                return "bg-emerald-500/15 text-emerald-300 border-emerald-500/30";
+              case "Waiting for Teacher":
+                return "bg-indigo-500/15 text-indigo-300 border-indigo-500/30";
+              case "Waiting for Student":
+                return "bg-amber-500/15 text-amber-300 border-amber-500/30";
+              case "Resolved":
+                return "bg-sky-500/15 text-sky-300 border-sky-500/30";
+              case "Closed":
+                return "bg-white/5 text-white/45 border-white/10";
+              default:
+                return "bg-white/5 text-white/60 border-white/10";
+            }
+          };
+
+          const priorityTone = (priority: string) => {
+            switch (priority) {
+              case "Urgent":
+                return "bg-rose-500/15 text-rose-300 border-rose-500/30";
+              case "High":
+                return "bg-amber-500/15 text-amber-300 border-amber-500/30";
+              case "Low":
+                return "bg-white/5 text-white/50 border-white/10";
+              default:
+                return "bg-indigo-500/10 text-indigo-300 border-indigo-500/20";
+            }
+          };
+
+          return (
+            <div className="space-y-4">
+              {/* Filter bar */}
+              <div className="bg-[#090a10] border border-white/[0.06] rounded-2xl p-4 flex flex-col lg:flex-row gap-3 items-stretch lg:items-center justify-between">
+                <div className="flex flex-wrap items-center gap-2">
+                  {[
+                    { id: "all" as const, label: "All Tickets" },
+                    { id: "teacher_support" as const, label: "Teacher Tickets" },
+                    { id: "student_course" as const, label: "Student Course Tickets" }
+                  ].map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setTicketTypeFilter(opt.id)}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
+                        ticketTypeFilter === opt.id
+                          ? "bg-indigo-600/20 text-indigo-300 border-indigo-500/40"
+                          : "bg-white/[0.02] text-white/55 border-white/[0.06] hover:text-white"
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <div className="relative flex-1 sm:w-64">
+                    <Search size={13} className="absolute left-3 top-1/2 -translate-y-1/2 text-white/35" />
+                    <input
+                      type="text"
+                      dir="auto"
+                      value={ticketSearch}
+                      onChange={(e) => setTicketSearch(e.target.value)}
+                      placeholder="Search ticket #, subject, sender..."
+                      className="w-full bg-white/[0.03] border border-white/10 rounded-xl pl-9 pr-3 py-2 text-xs text-white placeholder-white/30 focus:outline-none focus:border-indigo-500/50"
+                    />
+                  </div>
+                  <select
+                    value={ticketStatusFilter}
+                    onChange={(e) => setTicketStatusFilter(e.target.value)}
+                    className="bg-[#0d0e17] border border-white/10 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-indigo-500/50"
+                  >
+                    <option value="all" className="bg-[#0d0e17]">All Statuses</option>
+                    <option value="Open" className="bg-[#0d0e17]">Open</option>
+                    <option value="Waiting for Teacher" className="bg-[#0d0e17]">Waiting for Teacher</option>
+                    <option value="Waiting for Student" className="bg-[#0d0e17]">Waiting for Student</option>
+                    <option value="Resolved" className="bg-[#0d0e17]">Resolved</option>
+                    <option value="Closed" className="bg-[#0d0e17]">Closed</option>
+                  </select>
+                </div>
+              </div>
+
+              {selectedTicket ? (
+                <div className="bg-[#090a10] border border-white/[0.07] rounded-3xl p-5 sm:p-6 space-y-5">
+                  <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 pb-4 border-b border-white/[0.06]">
+                    <div className="space-y-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedTicket(null)}
+                        className="inline-flex items-center gap-1.5 text-xs text-indigo-400 hover:text-indigo-300 font-semibold cursor-pointer mb-1"
+                      >
+                        <ArrowLeft size={13} />
+                        <span>Back to Support Tickets</span>
+                      </button>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono text-[11px] font-bold text-indigo-300">{selectedTicket.ticketNumber}</span>
+                        <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${ticketStatusTone(selectedTicket.status)}`}>
+                          {selectedTicket.status}
+                        </span>
+                        <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-white/5 text-white/70 border border-white/10">
+                          {selectedTicket.ticketType === "teacher_support" ? "Teacher Support" : "Student Course Ticket"}
+                        </span>
+                        {selectedTicket.priority && (
+                          <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${priorityTone(selectedTicket.priority)}`}>
+                            {selectedTicket.priority}
+                          </span>
+                        )}
+                      </div>
+                      <h3 dir="auto" className="text-base font-black text-white">{selectedTicket.subject}</h3>
+                      <p className="text-xs text-white/45">
+                        From <strong className="text-white/80">{selectedTicket.creatorName}</strong> ({selectedTicket.creatorRole}) &bull; {selectedTicket.courseTitle}
+                        {selectedTicket.category ? ` • ${selectedTicket.category}` : ""}
+                      </p>
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      <select
+                        value={selectedTicket.status}
+                        disabled={isUpdatingTicketStatus}
+                        onChange={(e) => handleUpdateAdminTicketStatus(selectedTicket.id, e.target.value as any)}
+                        className="bg-[#0d0e17] border border-white/15 rounded-xl px-3 py-2 text-xs text-white font-semibold focus:outline-none focus:border-indigo-500"
+                      >
+                        <option value="Open" className="bg-[#0d0e17]">Open</option>
+                        <option value="Waiting for Teacher" className="bg-[#0d0e17]">Waiting for Teacher</option>
+                        <option value="Waiting for Student" className="bg-[#0d0e17]">Waiting for Student</option>
+                        <option value="Resolved" className="bg-[#0d0e17]">Resolved</option>
+                        <option value="Closed" className="bg-[#0d0e17]">Closed</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  {/* Conversation Messages */}
+                  <div className="space-y-3 max-h-[420px] overflow-y-auto pr-1">
+                    {(selectedTicket.messages || []).map((msg: any) => {
+                      const isAdminMsg = msg.senderRole === "Administrator";
+                      return (
+                        <div
+                          key={msg.id}
+                          className={`p-4 rounded-2xl border ${
+                            isAdminMsg
+                              ? "bg-indigo-500/[0.07] border-indigo-500/20 ml-6"
+                              : "bg-white/[0.02] border-white/[0.06] mr-6"
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2 mb-1.5">
+                            <div className="flex items-center gap-2">
+                              <span className="text-xs font-bold text-white">{msg.senderName}</span>
+                              <span className="px-2 py-0.5 rounded-md text-[9px] font-mono uppercase bg-white/5 text-white/55">
+                                {msg.senderRole}
+                              </span>
+                            </div>
+                            <span className="text-[10px] font-mono text-white/35">
+                              {msg.createdAt ? new Date(msg.createdAt).toLocaleString() : ""}
+                            </span>
+                          </div>
+                          <p dir="auto" className="text-xs text-white/80 whitespace-pre-wrap leading-relaxed">
+                            {msg.message}
+                          </p>
+                          {msg.attachmentUrl && (
+                            <div className="mt-2.5 pt-2 border-t border-white/[0.05]">
+                              <button
+                                type="button"
+                                onClick={() => downloadProtectedFile(msg.attachmentUrl, msg.attachmentName || "attachment").catch(() => {})}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-indigo-300 text-[11px] font-semibold cursor-pointer"
+                              >
+                                <Download size={12} />
+                                <span dir="auto">{msg.attachmentName || "Download Attachment"}</span>
+                                {msg.attachmentSize && <span className="text-white/40 font-mono text-[10px]">({msg.attachmentSize})</span>}
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {/* Admin Reply Box */}
+                  {selectedTicket.status === "Closed" ? (
+                    <div className="p-3.5 rounded-2xl bg-white/[0.02] border border-white/10 text-xs text-white/50 flex items-center justify-between">
+                      <span>This ticket is closed. Change status above to reopen and reply.</span>
+                    </div>
+                  ) : (
+                    <div className="space-y-3 pt-3 border-t border-white/[0.06]">
+                      <textarea
+                        rows={3}
+                        dir="auto"
+                        value={ticketReplyText}
+                        onChange={(e) => setTicketReplyText(e.target.value)}
+                        placeholder="Write your official administrator response..."
+                        className="w-full bg-[#050508] border border-white/10 rounded-2xl p-3.5 text-xs text-white placeholder-white/30 focus:outline-none focus:border-indigo-500/60 resize-none"
+                      />
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/[0.03] hover:bg-white/[0.06] border border-white/10 text-xs text-white/70 cursor-pointer">
+                          <Paperclip size={13} />
+                          <span dir="auto" className="truncate max-w-[220px]">
+                            {ticketReplyFile ? ticketReplyFile.name : "Attach File (Optional)"}
+                          </span>
+                          <input
+                            type="file"
+                            className="hidden"
+                            onChange={(e) => setTicketReplyFile(e.target.files?.[0] || null)}
+                          />
+                        </label>
+                        <button
+                          type="button"
+                          onClick={handleSendAdminTicketReply}
+                          disabled={isSendingTicketReply || !ticketReplyText.trim()}
+                          className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Send size={13} />
+                          <span>{isSendingTicketReply ? "Sending..." : "Send Reply"}</span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              ) : filteredAdminTickets.length === 0 ? (
+                <div className="p-12 text-center bg-[#090a10] border border-dashed border-white/10 rounded-3xl space-y-2">
+                  <LifeBuoy size={28} className="mx-auto text-white/25" />
+                  <p className="text-xs text-white/45">No support tickets match the current filter.</p>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {filteredAdminTickets.map((t) => (
+                    <div
+                      key={t.id}
+                      onClick={() => handleOpenAdminTicket(t)}
+                      className="p-4 sm:p-5 rounded-2xl bg-[#090a10] border border-white/[0.06] hover:border-indigo-500/35 transition-all cursor-pointer flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                    >
+                      <div className="space-y-1.5 min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono text-[10px] font-bold text-indigo-400">{t.ticketNumber}</span>
+                          <span className={`px-2 py-0.5 rounded-full text-[9px] font-bold border ${ticketStatusTone(t.status)}`}>
+                            {t.status}
+                          </span>
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[9px] font-bold border ${
+                              t.ticketType === "teacher_support"
+                                ? "bg-emerald-500/10 text-emerald-300 border-emerald-500/25"
+                                : "bg-white/5 text-white/60 border-white/10"
+                            }`}
+                          >
+                            {t.ticketType === "teacher_support" ? "Teacher Ticket" : "Student Ticket"}
+                          </span>
+                          {t.priority && t.priority !== "Normal" && (
+                            <span className={`px-2 py-0.5 rounded-full text-[9px] font-bold border ${priorityTone(t.priority)}`}>
+                              {t.priority}
+                            </span>
+                          )}
+                          {Number(t.unreadCount || 0) > 0 && (
+                            <span className="px-2 py-0.5 rounded-full text-[9px] font-black bg-indigo-500 text-white">
+                              {t.unreadCount} New
+                            </span>
+                          )}
+                        </div>
+                        <h4 dir="auto" className="text-sm font-bold text-white truncate">{t.subject}</h4>
+                        <div className="text-[11px] text-white/45 flex flex-wrap items-center gap-2">
+                          <span>{t.creatorName} ({t.creatorRole})</span>
+                          <span>&bull;</span>
+                          <span>{t.courseTitle}</span>
+                          {t.category && (
+                            <>
+                              <span>&bull;</span>
+                              <span>{t.category}</span>
+                            </>
+                          )}
+                          <span>&bull;</span>
+                          <span>{(t.messages || []).length} message{(t.messages || []).length !== 1 ? "s" : ""}</span>
+                        </div>
+                      </div>
+                      <span className="px-3.5 py-2 rounded-xl bg-white/[0.04] border border-white/10 text-xs font-bold text-white/80 shrink-0 self-start sm:self-center">
+                        Open Ticket
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          );
+        })()}
       </div>
 
       {/* ==================== COMPOSE MESSAGE MODAL ==================== */}

@@ -11,11 +11,18 @@ import {
   Paperclip, Download, Link2, Ticket
 } from "lucide-react";
 import { Course, Student, Session, Assignment, Resource } from "../types/teacher";
-import { teacherApi, authApi, getAuthToken } from "../lib/api";
+import { teacherApi, authApi, getAuthToken, downloadProtectedFile } from "../lib/api";
 import { getSessionAvailability } from "../lib/sessionWindow";
 import ImageCropperModal from "./common/ImageCropperModal";
 import CourseSyllabusModal, { SyllabusItem, SyllabusSaveMeta } from "./common/CourseSyllabusModal";
 import DeleteConfirmModal from "./common/DeleteConfirmModal";
+import { CourseCoverImage } from "./common/CourseCoverImage";
+import {
+  ResourceFilterBar,
+  ResourceFileCategory,
+  filterResourcesList,
+  getResourceIconBadge
+} from "./common/ResourceFilterBar";
 
 interface TeacherDashboardProps {
   currentUser?: any;
@@ -50,18 +57,62 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
   const [wsResourceFile, setWsResourceFile] = useState<File | null>(null);
   const [editingWsResourceId, setEditingWsResourceId] = useState<string | null>(null);
   const [isSavingWsResource, setIsSavingWsResource] = useState(false);
+  const [wsResourceSearch, setWsResourceSearch] = useState("");
+  const [wsResourceTypeFilter, setWsResourceTypeFilter] = useState<ResourceFileCategory>("all");
 
-  // Private Student-to-Teacher Support Tickets states (replaces public discussions)
+  // Standalone Teacher Resources search, filter & upload modal states
+  const [globalResourceSearch, setGlobalResourceSearch] = useState("");
+  const [globalResourceTypeFilter, setGlobalResourceTypeFilter] = useState<ResourceFileCategory>("all");
+  const [globalResourceCourseFilter, setGlobalResourceCourseFilter] = useState("all");
+  const [showGlobalResourceModal, setShowGlobalResourceModal] = useState(false);
+  const [editingGlobalResource, setEditingGlobalResource] = useState<any | null>(null);
+  const [globalResourceForm, setGlobalResourceForm] = useState({
+    courseId: "",
+    title: "",
+    description: "",
+    externalUrl: "",
+    fileType: "pdf",
+    visibility: "Visible"
+  });
+  const [globalResourceFile, setGlobalResourceFile] = useState<File | null>(null);
+  const [isSavingGlobalResource, setIsSavingGlobalResource] = useState(false);
+  const [globalResourceError, setGlobalResourceError] = useState<string | null>(null);
+
+  // Assignment Details & Student Submissions Grading Modal states
+  const [assignmentSearchQuery, setAssignmentSearchQuery] = useState("");
+  const [assignmentCourseFilter, setAssignmentCourseFilter] = useState("all");
+  const [selectedAssignmentModal, setSelectedAssignmentModal] = useState<any | null>(null);
+  const [assignmentSubmissionsData, setAssignmentSubmissionsData] = useState<any | null>(null);
+  const [isLoadingAssignmentSubmissions, setIsLoadingAssignmentSubmissions] = useState(false);
+  const [selectedStudentRow, setSelectedStudentRow] = useState<any | null>(null);
+  const [submissionGradeInput, setSubmissionGradeInput] = useState("");
+  const [submissionFeedbackInput, setSubmissionFeedbackInput] = useState("");
+  const [isSavingSubmissionGrade, setIsSavingSubmissionGrade] = useState(false);
+  const [submissionGradeError, setSubmissionGradeError] = useState<string | null>(null);
+
+  // Private Support Tickets states (Student-to-Teacher Course Tickets + Teacher-to-Admin Support Tickets)
   const [teacherTickets, setTeacherTickets] = useState<any[]>([]);
   const [selectedTicketId, setSelectedTicketId] = useState<string | null>(null);
   const [selectedTicketDetail, setSelectedTicketDetail] = useState<any | null>(null);
   const [isLoadingTicketDetail, setIsLoadingTicketDetail] = useState(false);
+  const [ticketScopeFilter, setTicketScopeFilter] = useState<"all" | "teacher_support" | "student_course">("all");
   const [ticketStatusFilter, setTicketStatusFilter] = useState<string>("all");
   const [ticketSearchQuery, setTicketSearchQuery] = useState("");
   const [ticketReplyMessage, setTicketReplyMessage] = useState("");
   const [ticketReplyFile, setTicketReplyFile] = useState<File | null>(null);
   const [isSendingTicketReply, setIsSendingTicketReply] = useState(false);
   const [isUpdatingTicketStatus, setIsUpdatingTicketStatus] = useState(false);
+  const [showCreateTicketModal, setShowCreateTicketModal] = useState(false);
+  const [newTicketForm, setNewTicketForm] = useState({
+    subject: "",
+    category: "General Support",
+    priority: "Normal",
+    courseId: "",
+    message: ""
+  });
+  const [newTicketFile, setNewTicketFile] = useState<File | null>(null);
+  const [isCreatingTicket, setIsCreatingTicket] = useState(false);
+  const [createTicketError, setCreateTicketError] = useState<string | null>(null);
   const [joiningSessionId, setJoiningSessionId] = useState<string | null>(null);
 
   const [editingCourseSyllabusTarget, setEditingCourseSyllabusTarget] = useState<{
@@ -534,32 +585,11 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
     }
   };
 
-  // Authenticated download helper for protected local files (/api/files/...)
+  // Authenticated download helper preserving UTF-8 / Persian filenames via RFC 5987
   const handleDownloadProtected = async (url: string, fallbackName: string) => {
     if (!url) return;
-    if (/^https?:\/\//i.test(url)) {
-      window.open(url, "_blank", "noopener,noreferrer");
-      return;
-    }
     try {
-      const token = getAuthToken();
-      const resp = await fetch(url, {
-        credentials: "include",
-        headers: token ? { Authorization: `Bearer ${token}` } : {}
-      });
-      if (!resp.ok) {
-        const errData = await resp.json().catch(() => ({}));
-        throw new Error(errData?.error?.message || "Failed to download file.");
-      }
-      const blob = await resp.blob();
-      const blobUrl = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = blobUrl;
-      a.download = fallbackName || "download";
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(blobUrl), 5000);
+      await downloadProtectedFile(url, fallbackName);
     } catch (err: any) {
       showToast(err?.message || "Failed to download file.", "error");
     }
@@ -609,7 +639,7 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
       formData.append("category", wsResourceForm.category || "Course Material");
       formData.append("visibility", wsResourceForm.visibility || "Visible");
       if (wsResourceFile) {
-        formData.append("file", wsResourceFile);
+        formData.append("file", wsResourceFile, wsResourceFile.name);
       }
 
       const res = editingWsResourceId
@@ -675,18 +705,201 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
     }
   };
 
-  const handleWsDeleteAssignment = async (assignmentId: string) => {
-    if (!selectedCourseId) return;
+  const handleWsDeleteAssignment = async (assignmentId: string, explicitCourseId?: string) => {
+    const targetCourseId = explicitCourseId || selectedCourseId;
+    if (!targetCourseId) return;
     try {
-      await teacherApi.deleteCourseAssignment(selectedCourseId, assignmentId);
+      await teacherApi.deleteCourseAssignment(targetCourseId, assignmentId);
       showToast("Assignment removed from course.", "success");
-      await Promise.all([loadCourseWorkspace(selectedCourseId), loadTeacherData()]);
+      await Promise.all([
+        selectedCourseId ? loadCourseWorkspace(selectedCourseId) : Promise.resolve(),
+        loadTeacherData()
+      ]);
     } catch (err: any) {
       showToast(err?.message || "Failed to delete assignment.", "error");
     }
   };
 
-  // Private Student Support Tickets handlers
+  // Standalone Resources tab: Upload / Edit / Delete Resource for Teacher's Assigned Courses
+  const handleOpenGlobalResourceModal = (existing?: any) => {
+    setGlobalResourceError(null);
+    setGlobalResourceFile(null);
+    if (existing) {
+      setEditingGlobalResource(existing);
+      setGlobalResourceForm({
+        courseId: String(existing.courseId || courses[0]?.id || ""),
+        title: existing.title || "",
+        description: existing.description || "",
+        externalUrl: existing.externalUrl || "",
+        fileType: existing.fileType || "pdf",
+        visibility: existing.visibility || "Visible"
+      });
+    } else {
+      setEditingGlobalResource(null);
+      setGlobalResourceForm({
+        courseId: String(courses[0]?.id || ""),
+        title: "",
+        description: "",
+        externalUrl: "",
+        fileType: "pdf",
+        visibility: "Visible"
+      });
+    }
+    setShowGlobalResourceModal(true);
+  };
+
+  const handleSaveGlobalResource = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setGlobalResourceError(null);
+    const targetCourseId = globalResourceForm.courseId || courses[0]?.id;
+    if (!targetCourseId) {
+      setGlobalResourceError("Please select one of your assigned courses.");
+      return;
+    }
+    if (!globalResourceForm.title.trim()) {
+      setGlobalResourceError("Resource title is required.");
+      return;
+    }
+    if (!editingGlobalResource && !globalResourceFile && !globalResourceForm.externalUrl.trim()) {
+      setGlobalResourceError("Please upload a file from your computer or provide an external URL.");
+      return;
+    }
+
+    setIsSavingGlobalResource(true);
+    try {
+      const fd = new FormData();
+      fd.append("title", globalResourceForm.title.trim());
+      fd.append("description", globalResourceForm.description.trim());
+      fd.append("externalUrl", globalResourceForm.externalUrl.trim());
+      fd.append("fileType", globalResourceForm.fileType || "pdf");
+      fd.append("visibility", globalResourceForm.visibility || "Visible");
+      if (globalResourceFile) {
+        fd.append("file", globalResourceFile, globalResourceFile.name);
+      }
+
+      const res = editingGlobalResource
+        ? await teacherApi.updateResource(String(editingGlobalResource.courseId || targetCourseId), String(editingGlobalResource.id), fd)
+        : await teacherApi.uploadResource(String(targetCourseId), fd);
+
+      if (!res?.success) {
+        throw new Error((res as any)?.error?.message || "Failed to save resource.");
+      }
+
+      showToast(editingGlobalResource ? "Resource updated successfully." : "Resource uploaded successfully.", "success");
+      setShowGlobalResourceModal(false);
+      setEditingGlobalResource(null);
+      setGlobalResourceFile(null);
+      await Promise.all([
+        loadTeacherData(),
+        selectedCourseId ? loadCourseWorkspace(selectedCourseId) : Promise.resolve()
+      ]);
+    } catch (err: any) {
+      setGlobalResourceError(err?.message || "Failed to save resource.");
+    } finally {
+      setIsSavingGlobalResource(false);
+    }
+  };
+
+  const handleDeleteGlobalResource = async (resItem: any) => {
+    const targetCourseId = String(resItem.courseId || selectedCourseId || "");
+    if (!targetCourseId) return;
+    try {
+      await teacherApi.deleteCourseResource(targetCourseId, String(resItem.id));
+      showToast("Resource removed.", "success");
+      await Promise.all([
+        loadTeacherData(),
+        selectedCourseId ? loadCourseWorkspace(selectedCourseId) : Promise.resolve()
+      ]);
+    } catch (err: any) {
+      showToast(err?.message || "Failed to delete resource.", "error");
+    }
+  };
+
+  // Assignment Details & Student Submissions Grading Modal handlers
+  const handleSelectStudentSubmissionRow = (row: any) => {
+    setSelectedStudentRow(row);
+    setSubmissionGradeError(null);
+    if (row && row.submissionId) {
+      setSubmissionGradeInput(row.grade !== null && row.grade !== undefined ? String(row.grade) : "");
+      setSubmissionFeedbackInput(row.feedback || "");
+    } else {
+      setSubmissionGradeInput("");
+      setSubmissionFeedbackInput("");
+    }
+  };
+
+  const handleOpenAssignmentDetails = async (assignment: any) => {
+    setSelectedAssignmentModal(assignment);
+    setAssignmentSubmissionsData(null);
+    setSelectedStudentRow(null);
+    setSubmissionGradeError(null);
+    setIsLoadingAssignmentSubmissions(true);
+    try {
+      const res = await teacherApi.getAssignmentSubmissions(String(assignment.id));
+      if (res.success && res.data) {
+        setAssignmentSubmissionsData(res.data);
+        const rows = Array.isArray(res.data.submissions) ? res.data.submissions : [];
+        const firstSubmitted = rows.find((r: any) => Boolean(r.submissionId)) || rows[0] || null;
+        if (firstSubmitted) {
+          handleSelectStudentSubmissionRow(firstSubmitted);
+        }
+      } else {
+        showToast((res as any)?.error?.message || "Failed to load assignment submissions.", "error");
+      }
+    } catch (err: any) {
+      showToast(err?.message || "Failed to load assignment submissions.", "error");
+    } finally {
+      setIsLoadingAssignmentSubmissions(false);
+    }
+  };
+
+  const handleSaveSubmissionGrade = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedStudentRow?.submissionId || !assignmentSubmissionsData?.assignment) return;
+    setSubmissionGradeError(null);
+
+    const maxPts = Number(assignmentSubmissionsData.assignment.maxPoints || 100);
+    const parsedScore = Number(submissionGradeInput);
+    if (submissionGradeInput.trim() === "" || Number.isNaN(parsedScore)) {
+      setSubmissionGradeError("Please enter a valid numeric score.");
+      return;
+    }
+    if (parsedScore < 0 || parsedScore > maxPts) {
+      setSubmissionGradeError(`Score must be between 0 and ${maxPts}.`);
+      return;
+    }
+
+    setIsSavingSubmissionGrade(true);
+    try {
+      const res = await teacherApi.gradeSubmission(
+        String(selectedStudentRow.submissionId),
+        parsedScore,
+        submissionFeedbackInput.trim()
+      );
+      if (!res?.success) {
+        throw new Error((res as any)?.error?.message || "Failed to save grade.");
+      }
+      showToast("Grade and feedback saved.", "success");
+      const refreshed = await teacherApi.getAssignmentSubmissions(String(assignmentSubmissionsData.assignment.id));
+      if (refreshed.success && refreshed.data) {
+        setAssignmentSubmissionsData(refreshed.data);
+        const updatedRow = (refreshed.data.submissions || []).find(
+          (r: any) => String(r.submissionId) === String(selectedStudentRow.submissionId)
+        );
+        if (updatedRow) handleSelectStudentSubmissionRow(updatedRow);
+      }
+      await Promise.all([
+        loadTeacherData(),
+        selectedCourseId ? loadCourseWorkspace(selectedCourseId) : Promise.resolve()
+      ]);
+    } catch (err: any) {
+      setSubmissionGradeError(err?.message || "Failed to save grade.");
+    } finally {
+      setIsSavingSubmissionGrade(false);
+    }
+  };
+
+  // Private Support Tickets handlers (Student Course Tickets + Teacher-to-Admin Support Tickets)
   const loadTicketDetail = async (ticketId: string) => {
     setSelectedTicketId(ticketId);
     setIsLoadingTicketDetail(true);
@@ -702,6 +915,71 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
     }
   };
 
+  const handleOpenCreateTicketModal = (prefillCourseId?: string) => {
+    setCreateTicketError(null);
+    setNewTicketFile(null);
+    setNewTicketForm({
+      subject: "",
+      category: "General Support",
+      priority: "Normal",
+      courseId: prefillCourseId || "",
+      message: ""
+    });
+    setShowCreateTicketModal(true);
+  };
+
+  const handleCreateTeacherTicket = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setCreateTicketError(null);
+    if (!newTicketForm.subject.trim() || !newTicketForm.message.trim()) {
+      setCreateTicketError("Subject and message are required.");
+      return;
+    }
+
+    setIsCreatingTicket(true);
+    try {
+      const fd = new FormData();
+      fd.append("subject", newTicketForm.subject.trim());
+      fd.append("message", newTicketForm.message.trim());
+      fd.append("category", newTicketForm.category || "General Support");
+      fd.append("priority", newTicketForm.priority || "Normal");
+      if (newTicketForm.courseId) {
+        fd.append("courseId", newTicketForm.courseId);
+      }
+      if (newTicketFile) {
+        fd.append("attachment", newTicketFile, newTicketFile.name);
+      }
+
+      const res = await teacherApi.createTicket(fd);
+      if (!res?.success) {
+        throw new Error((res as any)?.error?.message || "Failed to create support ticket.");
+      }
+
+      setShowCreateTicketModal(false);
+      setNewTicketFile(null);
+      setNewTicketForm({
+        subject: "",
+        category: "General Support",
+        priority: "Normal",
+        courseId: "",
+        message: ""
+      });
+      showToast("Support ticket submitted to Academy Support.", "success");
+      await Promise.all([
+        loadTeacherData(),
+        selectedCourseId ? loadCourseWorkspace(selectedCourseId) : Promise.resolve()
+      ]);
+      if (res.data?.id) {
+        setTicketScopeFilter("all");
+        await loadTicketDetail(String(res.data.id));
+      }
+    } catch (err: any) {
+      setCreateTicketError(err?.message || "Failed to create support ticket.");
+    } finally {
+      setIsCreatingTicket(false);
+    }
+  };
+
   const handleSendTicketReply = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedTicketId || !ticketReplyMessage.trim()) return;
@@ -710,13 +988,13 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
       const formData = new FormData();
       formData.append("message", ticketReplyMessage.trim());
       if (ticketReplyFile) {
-        formData.append("attachment", ticketReplyFile);
+        formData.append("attachment", ticketReplyFile, ticketReplyFile.name);
       }
       const res = await teacherApi.replyTicket(selectedTicketId, formData);
       if (!res?.success) throw new Error((res as any)?.error?.message || "Failed to send reply.");
       setTicketReplyMessage("");
       setTicketReplyFile(null);
-      showToast("Reply sent to student.", "success");
+      showToast("Reply sent.", "success");
       await Promise.all([
         loadTicketDetail(selectedTicketId),
         loadTeacherData(),
@@ -731,11 +1009,11 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
 
   const handleChangeTicketStatus = async (
     ticketId: string,
-    status: "Open" | "Waiting for Teacher" | "Waiting for Student" | "Resolved" | "Closed"
+    status: "Open" | "Waiting for Teacher" | "Waiting for Student" | "Waiting for Admin" | "Resolved" | "Closed"
   ) => {
     setIsUpdatingTicketStatus(true);
     try {
-      const res = await teacherApi.updateTicketStatus(ticketId, status);
+      const res = await teacherApi.updateTicketStatus(ticketId, status as any);
       if (!res?.success) throw new Error((res as any)?.error?.message || "Failed to update status.");
       setTeacherTickets((prev) => prev.map((t) => (String(t.id) === String(ticketId) ? { ...t, status } : t)));
       if (selectedTicketDetail && String(selectedTicketDetail.id) === String(ticketId)) {
@@ -1303,9 +1581,13 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
     }
   };
 
-  // Reusable Private Student Support Tickets Inbox (used in Course Workspace & Global Tickets Tab)
-  const renderTeacherTicketsPanel = (ticketsSource: any[], scopedCourseTitle?: string) => {
+  // Reusable Support Tickets Panel (Student Course Tickets + Teacher-to-Admin Support Tickets)
+  const renderTeacherTicketsPanel = (ticketsSource: any[], scopedCourseTitle?: string, scopedCourseId?: string) => {
     const filteredTickets = ticketsSource.filter((t) => {
+      const ticketType = t.ticketType || "student_course";
+      const matchesScope = scopedCourseTitle
+        ? true
+        : ticketScopeFilter === "all" || ticketType === ticketScopeFilter;
       const matchesStatus = ticketStatusFilter === "all" || t.status === ticketStatusFilter;
       const q = ticketSearchQuery.trim().toLowerCase();
       const matchesQuery =
@@ -1313,39 +1595,47 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
         String(t.subject || "").toLowerCase().includes(q) ||
         String(t.ticketNumber || "").toLowerCase().includes(q) ||
         String(t.studentName || "").toLowerCase().includes(q) ||
+        String(t.category || "").toLowerCase().includes(q) ||
         String(t.courseTitle || "").toLowerCase().includes(q);
-      return matchesStatus && matchesQuery;
+      return matchesScope && matchesStatus && matchesQuery;
     });
 
     const activeDetail =
-      selectedTicketDetail && ticketsSource.some((t) => String(t.id) === String(selectedTicketDetail.id))
+      selectedTicketDetail &&
+      (ticketsSource.some((t) => String(t.id) === String(selectedTicketDetail.id)) ||
+        teacherTickets.some((t) => String(t.id) === String(selectedTicketDetail.id)))
         ? selectedTicketDetail
         : null;
 
+    const teacherSupportCount = ticketsSource.filter((t) => t.ticketType === "teacher_support").length;
+    const studentCourseCount = ticketsSource.filter((t) => (t.ticketType || "student_course") === "student_course").length;
+
     return (
       <div className="space-y-4 text-left">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div>
             <h4 className="text-sm font-bold text-white flex items-center gap-2">
               <Ticket size={16} className="text-indigo-400" />
               <span>
                 {scopedCourseTitle
-                  ? `Private Student Support Tickets — ${scopedCourseTitle}`
-                  : "Student Support Tickets Inbox"}
+                  ? `Course Support Tickets — ${scopedCourseTitle}`
+                  : "Support Tickets Center"}
               </span>
             </h4>
             <p className="text-xs text-white/45 mt-0.5">
-              Private one-to-one support tickets opened by enrolled students. Only the ticket&apos;s student, assigned course instructor, and administrators can view each ticket.
+              {scopedCourseTitle
+                ? "Private student tickets for this course, plus your own support tickets linked to this course."
+                : "Manage private student course tickets and submit your own support tickets directly to Academy Administration."}
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <div className="relative">
               <Search size={13} className="absolute left-3 top-1/2 -translate-y-1/2 text-white/35" />
               <input
                 type="text"
                 value={ticketSearchQuery}
                 onChange={(e) => setTicketSearchQuery(e.target.value)}
-                placeholder="Search ticket, student..."
+                placeholder="Search ticket, subject..."
                 className="bg-white/[0.03] border border-white/10 rounded-xl pl-8 pr-3 py-1.5 text-xs text-white placeholder-white/30 focus:outline-none focus:border-indigo-500/50"
               />
             </div>
@@ -1356,24 +1646,65 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
             >
               <option value="all">All Statuses</option>
               <option value="Open">Open</option>
+              <option value="Waiting for Admin">Waiting for Admin</option>
               <option value="Waiting for Teacher">Waiting for Teacher</option>
               <option value="Waiting for Student">Waiting for Student</option>
               <option value="Resolved">Resolved</option>
               <option value="Closed">Closed</option>
             </select>
+            <button
+              type="button"
+              onClick={() => handleOpenCreateTicketModal(scopedCourseId)}
+              className="px-3.5 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold flex items-center gap-1.5 shadow-md shadow-indigo-600/20 cursor-pointer"
+            >
+              <Plus size={14} />
+              <span>Create Support Ticket</span>
+            </button>
           </div>
         </div>
+
+        {!scopedCourseTitle && (
+          <div className="flex flex-wrap items-center gap-2">
+            {[
+              { id: "all", label: `All Tickets (${ticketsSource.length})` },
+              { id: "teacher_support", label: `My Support Tickets to Admin (${teacherSupportCount})` },
+              { id: "student_course", label: `Student Course Tickets (${studentCourseCount})` }
+            ].map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setTicketScopeFilter(tab.id as any)}
+                className={`px-3 py-1.5 rounded-xl text-[11px] font-bold border transition-all cursor-pointer ${
+                  ticketScopeFilter === tab.id
+                    ? "bg-indigo-500/15 text-indigo-300 border-indigo-500/40"
+                    : "bg-white/[0.02] text-white/55 border-white/[0.06] hover:text-white"
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+        )}
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
           {/* Ticket List */}
           <div className="lg:col-span-5 space-y-2.5 max-h-[620px] overflow-y-auto pr-1">
             {filteredTickets.length === 0 ? (
-              <div className="p-10 text-center rounded-2xl bg-white/[0.02] border border-white/[0.06] text-white/40 text-xs font-mono">
-                No student support tickets match the current view.
+              <div className="p-10 text-center rounded-2xl bg-white/[0.02] border border-white/[0.06] text-white/40 text-xs space-y-3">
+                <p className="font-mono">No support tickets match the current view.</p>
+                <button
+                  type="button"
+                  onClick={() => handleOpenCreateTicketModal(scopedCourseId)}
+                  className="px-3.5 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Plus size={13} />
+                  <span>Open a New Support Ticket</span>
+                </button>
               </div>
             ) : (
               filteredTickets.map((ticket: any) => {
                 const isSelected = String(selectedTicketId) === String(ticket.id);
+                const isTeacherSupport = ticket.ticketType === "teacher_support";
                 return (
                   <button
                     key={ticket.id}
@@ -1385,10 +1716,21 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
                         : "bg-white/[0.02] border-white/[0.06] hover:border-white/20"
                     }`}
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[10px] font-mono font-bold text-indigo-300">
-                        {ticket.ticketNumber || `TKT-${ticket.id}`}
-                      </span>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-[10px] font-mono font-bold text-indigo-300">
+                          {ticket.ticketNumber || `TKT-${ticket.id}`}
+                        </span>
+                        <span
+                          className={`px-1.5 py-0.5 rounded text-[9px] font-mono font-bold uppercase ${
+                            isTeacherSupport
+                              ? "bg-violet-500/15 text-violet-300 border border-violet-500/30"
+                              : "bg-cyan-500/15 text-cyan-300 border border-cyan-500/30"
+                          }`}
+                        >
+                          {isTeacherSupport ? "To Admin" : "Student"}
+                        </span>
+                      </div>
                       <span
                         className={`px-2 py-0.5 rounded-full text-[9px] font-mono uppercase font-bold border ${getTicketStatusBadge(
                           ticket.status
@@ -1397,10 +1739,14 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
                         {ticket.status || "Open"}
                       </span>
                     </div>
-                    <h5 className="text-xs font-bold text-white line-clamp-1">{ticket.subject}</h5>
+                    <h5 dir="auto" className="text-xs font-bold text-white line-clamp-1">{ticket.subject}</h5>
                     <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono text-white/45">
-                      <span>{ticket.studentName || "Enrolled Student"}</span>
-                      <span>{ticket.courseTitle || scopedCourseTitle || ""}</span>
+                      <span>
+                        {isTeacherSupport
+                          ? `${ticket.category || "General Support"} · ${ticket.priority || "Normal"}`
+                          : ticket.studentName || "Enrolled Student"}
+                      </span>
+                      <span className="truncate max-w-[160px]">{ticket.courseTitle || (isTeacherSupport ? "Academy Support" : scopedCourseTitle || "")}</span>
                     </div>
                     <div className="flex items-center justify-between text-[10px] font-mono text-white/35 pt-1 border-t border-white/[0.04]">
                       <span>{ticket.messageCount ?? 1} message(s)</span>
@@ -1423,9 +1769,9 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
             ) : !activeDetail ? (
               <div className="flex-1 flex flex-col items-center justify-center text-center p-8 space-y-2">
                 <Ticket size={28} className="text-white/20" />
-                <p className="text-xs font-bold text-white/70">Select a Student Ticket</p>
+                <p className="text-xs font-bold text-white/70">Select a Support Ticket</p>
                 <p className="text-[11px] text-white/40 max-w-xs">
-                  Choose any ticket from the left panel to review the student&apos;s private message thread, download attachments, reply, or update the ticket status.
+                  Choose any ticket from the left panel to review messages, download attachments, reply, or update status—or create a new support ticket to Academy Admin.
                 </p>
               </div>
             ) : (
@@ -1436,15 +1782,34 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
                       <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-300 border border-indigo-500/30">
                         {activeDetail.ticketNumber}
                       </span>
-                      <span className="text-[10px] font-mono text-white/45">
-                        {activeDetail.courseTitle}
+                      <span
+                        className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded border ${
+                          activeDetail.ticketType === "teacher_support"
+                            ? "bg-violet-500/15 text-violet-300 border-violet-500/30"
+                            : "bg-cyan-500/15 text-cyan-300 border-cyan-500/30"
+                        }`}
+                      >
+                        {activeDetail.ticketType === "teacher_support" ? "Teacher Support Ticket" : "Student Course Ticket"}
                       </span>
+                      {activeDetail.courseTitle && (
+                        <span className="text-[10px] font-mono text-white/45">
+                          {activeDetail.courseTitle}
+                        </span>
+                      )}
                     </div>
-                    <h5 className="text-sm font-bold text-white">{activeDetail.subject}</h5>
-                    <p className="text-[11px] font-mono text-white/50">
-                      Student: <strong className="text-white/80">{activeDetail.studentName}</strong>
-                      {activeDetail.studentEmail ? ` (${activeDetail.studentEmail})` : ""}
-                    </p>
+                    <h5 dir="auto" className="text-sm font-bold text-white">{activeDetail.subject}</h5>
+                    {activeDetail.ticketType === "teacher_support" ? (
+                      <p className="text-[11px] font-mono text-white/50">
+                        Recipient: <strong className="text-violet-300">Academy Support / Admin</strong>
+                        {activeDetail.category ? ` • ${activeDetail.category}` : ""}
+                        {activeDetail.priority ? ` • Priority: ${activeDetail.priority}` : ""}
+                      </p>
+                    ) : (
+                      <p className="text-[11px] font-mono text-white/50">
+                        Student: <strong className="text-white/80">{activeDetail.studentName}</strong>
+                        {activeDetail.studentEmail ? ` (${activeDetail.studentEmail})` : ""}
+                      </p>
+                    )}
                   </div>
 
                   <div className="flex items-center gap-2">
@@ -1457,6 +1822,7 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
                           String(activeDetail.id),
                           e.target.value as
                             | "Open"
+                            | "Waiting for Admin"
                             | "Waiting for Teacher"
                             | "Waiting for Student"
                             | "Resolved"
@@ -1466,8 +1832,17 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
                       className="bg-zinc-900 border border-white/15 rounded-lg px-2.5 py-1 text-xs text-white font-bold focus:outline-none focus:border-indigo-500"
                     >
                       <option value="Open">Open</option>
-                      <option value="Waiting for Teacher">Waiting for Teacher</option>
-                      <option value="Waiting for Student">Waiting for Student</option>
+                      {activeDetail.ticketType === "teacher_support" ? (
+                        <>
+                          <option value="Waiting for Admin">Waiting for Admin</option>
+                          <option value="Waiting for Teacher">Waiting for Teacher</option>
+                        </>
+                      ) : (
+                        <>
+                          <option value="Waiting for Teacher">Waiting for Teacher</option>
+                          <option value="Waiting for Student">Waiting for Student</option>
+                        </>
+                      )}
                       <option value="Resolved">Resolved</option>
                       <option value="Closed">Closed</option>
                     </select>
@@ -1477,14 +1852,23 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
                 {/* Messages */}
                 <div className="flex-1 overflow-y-auto py-4 space-y-3 pr-1">
                   {(activeDetail.messages || []).map((msg: any) => {
-                    const isTeacherOrAdmin = msg.senderRole === "Teacher" || msg.senderRole === "Admin";
+                    const isSelfTeacher = msg.senderRole === "Teacher";
+                    const isAdmin = msg.senderRole === "Admin";
                     return (
                       <div
                         key={msg.id}
-                        className={`flex flex-col ${isTeacherOrAdmin ? "items-end" : "items-start"}`}
+                        className={`flex flex-col ${isSelfTeacher ? "items-end" : "items-start"}`}
                       >
                         <div className="flex items-center gap-2 mb-1 px-1 text-[10px] font-mono text-white/45">
-                          <span className={isTeacherOrAdmin ? "text-indigo-300 font-bold" : "text-emerald-300 font-bold"}>
+                          <span
+                            className={
+                              isSelfTeacher
+                                ? "text-indigo-300 font-bold"
+                                : isAdmin
+                                  ? "text-amber-300 font-bold"
+                                  : "text-emerald-300 font-bold"
+                            }
+                          >
                             {msg.senderName} ({msg.senderRole})
                           </span>
                           <span>
@@ -1493,12 +1877,14 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
                         </div>
                         <div
                           className={`max-w-[88%] p-3.5 rounded-2xl text-xs leading-relaxed whitespace-pre-wrap border space-y-2 ${
-                            isTeacherOrAdmin
+                            isSelfTeacher
                               ? "bg-indigo-600/20 border-indigo-500/35 text-white rounded-tr-sm"
-                              : "bg-black/40 border-white/10 text-white/85 rounded-tl-sm"
+                              : isAdmin
+                                ? "bg-amber-500/10 border-amber-500/30 text-amber-50 rounded-tl-sm"
+                                : "bg-black/40 border-white/10 text-white/85 rounded-tl-sm"
                           }`}
                         >
-                          <p>{msg.message}</p>
+                          <p dir="auto">{msg.message}</p>
                           {msg.attachment?.url && (
                             <button
                               type="button"
@@ -1508,12 +1894,12 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
                                   msg.attachment.fileName || "attachment"
                                 )
                               }
-                              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-[11px] font-mono text-cyan-300 cursor-pointer"
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-[11px] font-sans text-cyan-300 cursor-pointer"
                             >
                               <Paperclip size={11} />
-                              <span>{msg.attachment.fileName}</span>
+                              <span dir="auto">{msg.attachment.fileName}</span>
                               {msg.attachment.fileSize && (
-                                <span className="text-white/40">({msg.attachment.fileSize})</span>
+                                <span className="text-white/40 font-mono">({msg.attachment.fileSize})</span>
                               )}
                               <Download size={11} />
                             </button>
@@ -1534,16 +1920,23 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
                     <form onSubmit={handleSendTicketReply} className="space-y-2.5">
                       <textarea
                         rows={2}
+                        dir="auto"
                         required
                         value={ticketReplyMessage}
                         onChange={(e) => setTicketReplyMessage(e.target.value)}
-                        placeholder="Write a private reply to the student..."
+                        placeholder={
+                          activeDetail.ticketType === "teacher_support"
+                            ? "Write a follow-up message to Academy Support..."
+                            : "Write a private reply to the student..."
+                        }
                         className="w-full bg-black/40 border border-white/10 rounded-xl px-3.5 py-2 text-xs text-white placeholder-white/30 focus:outline-none focus:border-indigo-500"
                       />
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-[11px] text-white/75 cursor-pointer">
                           <Paperclip size={12} className="text-indigo-400" />
-                          <span>{ticketReplyFile ? ticketReplyFile.name : "Attach File (Optional)"}</span>
+                          <span dir="auto" className="max-w-[200px] truncate">
+                            {ticketReplyFile ? ticketReplyFile.name : "Attach File (Optional)"}
+                          </span>
                           <input
                             type="file"
                             className="hidden"
@@ -1566,7 +1959,7 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
                             className="px-4 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
                           >
                             <Send size={12} />
-                            <span>{isSendingTicketReply ? "Sending..." : "Send Private Reply"}</span>
+                            <span>{isSendingTicketReply ? "Sending..." : "Send Reply"}</span>
                           </button>
                         </div>
                       </div>
@@ -2316,15 +2709,12 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
                       {selectedCourseSubTab === "info" && (
                         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
                           <div className="lg:col-span-1 p-5 rounded-2xl bg-white/[0.02] border border-white/[0.06] space-y-4">
-                            {activeCourse.image && (
-                              <div className="aspect-[16/10] w-full rounded-xl overflow-hidden border border-white/10 bg-zinc-950/90 p-2 flex items-center justify-center">
-                                <img
-                                  src={activeCourse.image}
-                                  alt={activeCourse.title}
-                                  className="max-w-full max-h-full w-full h-full object-contain"
-                                />
-                              </div>
-                            )}
+                            <CourseCoverImage
+                              src={activeCourse.image}
+                              alt={activeCourse.title}
+                              heightClass="h-44 sm:h-48"
+                              roundedClass="rounded-xl"
+                            />
                             <div className="space-y-2.5 text-xs font-mono">
                               <div className="flex justify-between">
                                 <span className="text-white/40">Course Code:</span>
@@ -2748,217 +3138,278 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
                         </div>
                       )}
 
-                      {/* SUB-TAB 5: COURSE RESOURCES (DIRECT LOCAL FILE UPLOAD + EXTERNAL URL + EDIT/DELETE — ALIGNED WITH ADMIN) */}
-                      {selectedCourseSubTab === "resources" && (
-                        <div className="space-y-5">
-                          <form onSubmit={handleWsCreateResource} className="p-5 rounded-2xl bg-white/[0.02] border border-white/[0.06] space-y-3.5 text-left">
-                            <div className="flex items-center justify-between gap-2">
-                              <h4 className="text-xs font-bold uppercase tracking-wider text-indigo-300 flex items-center gap-2">
-                                <Upload size={14} />
-                                <span>{editingWsResourceId ? "Edit Course Resource" : "Add Course Resource"}</span>
-                              </h4>
-                              {editingWsResourceId && (
+                      {/* SUB-TAB 5: COURSE RESOURCES (MATCHES ADMIN RESOURCES WITH SEARCH, FILE-TYPE FILTERS & UTF-8 PERSIAN FILENAMES) */}
+                      {selectedCourseSubTab === "resources" && (() => {
+                        const filteredWsResources = filterResourcesList(
+                          courseResources,
+                          wsResourceSearch,
+                          wsResourceTypeFilter
+                        );
+                        return (
+                          <div className="space-y-5">
+                            <form onSubmit={handleWsCreateResource} className="p-5 rounded-2xl bg-[#08080c] border border-white/[0.06] space-y-3.5 text-left">
+                              <div className="flex items-center justify-between gap-2">
+                                <h4 className="text-xs font-bold uppercase tracking-wider text-indigo-300 flex items-center gap-2">
+                                  <Upload size={14} />
+                                  <span>{editingWsResourceId ? "Edit Course Resource" : "Upload Course Resource"}</span>
+                                </h4>
+                                {editingWsResourceId && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingWsResourceId(null);
+                                      setWsResourceFile(null);
+                                      setWsResourceForm({
+                                        title: "",
+                                        externalUrl: "",
+                                        fileType: "pdf",
+                                        category: "Course Material",
+                                        visibility: "Visible",
+                                        description: ""
+                                      });
+                                    }}
+                                    className="text-[11px] font-bold text-white/55 hover:text-white cursor-pointer"
+                                  >
+                                    Cancel Edit
+                                  </button>
+                                )}
+                              </div>
+
+                              <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+                                <input
+                                  type="text"
+                                  dir="auto"
+                                  required
+                                  placeholder="Resource Title (e.g. Week 2 Slides or برنامه امتحانات) *"
+                                  value={wsResourceForm.title}
+                                  onChange={(e) => setWsResourceForm((prev) => ({ ...prev, title: e.target.value }))}
+                                  className="bg-black/40 border border-white/10 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-indigo-500"
+                                />
+                                <select
+                                  value={wsResourceForm.fileType}
+                                  onChange={(e) => setWsResourceForm((prev) => ({ ...prev, fileType: e.target.value }))}
+                                  className="bg-zinc-900 border border-white/10 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-indigo-500"
+                                >
+                                  <option value="pdf">PDF Document</option>
+                                  <option value="doc">Word / Document</option>
+                                  <option value="slides">PowerPoint / Slides</option>
+                                  <option value="excel">Excel / Spreadsheet</option>
+                                  <option value="image">Diagram / Image</option>
+                                  <option value="video">Video Lecture</option>
+                                  <option value="audio">Audio Recording</option>
+                                  <option value="archive">ZIP / Archive</option>
+                                  <option value="code">Code / Exercise</option>
+                                  <option value="link">External Link</option>
+                                </select>
+                                <select
+                                  value={wsResourceForm.visibility}
+                                  onChange={(e) => setWsResourceForm((prev) => ({ ...prev, visibility: e.target.value }))}
+                                  className="bg-zinc-900 border border-white/10 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-indigo-500"
+                                >
+                                  <option value="Visible">Visible to Enrolled Students</option>
+                                  <option value="Hidden">Hidden (Draft / Instructor Only)</option>
+                                </select>
+                              </div>
+
+                              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+                                <label className="flex items-center justify-between gap-2 bg-black/40 border border-dashed border-indigo-500/40 hover:border-indigo-400 rounded-xl px-3.5 py-2 text-white/80 cursor-pointer">
+                                  <span className="flex items-center gap-2 min-w-0">
+                                    <Upload size={14} className="text-indigo-400 shrink-0" />
+                                    <span dir="auto" className="truncate">
+                                      {wsResourceFile
+                                        ? wsResourceFile.name
+                                        : editingWsResourceId
+                                          ? "Upload Replacement File (Optional)"
+                                          : "Upload File from Computer (PDF, Word, PPT, Excel, ZIP, Media...)"}
+                                    </span>
+                                  </span>
+                                  <input
+                                    type="file"
+                                    className="hidden"
+                                    accept=".pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.zip,.rar,.7z,.tar,.gz,.txt,.md,.csv,.jpg,.jpeg,.png,.webp,.gif,.svg,.mp4,.webm,.mov,.mp3,.wav,.ogg,.m4a,.js,.ts,.py,.html,.css,.json"
+                                    onChange={(e) => setWsResourceFile(e.target.files?.[0] || null)}
+                                  />
+                                </label>
+                                <div className="relative">
+                                  <Link2 size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-white/35" />
+                                  <input
+                                    type="url"
+                                    placeholder="Optional External Resource URL (https://...)"
+                                    value={wsResourceForm.externalUrl}
+                                    onChange={(e) => setWsResourceForm((prev) => ({ ...prev, externalUrl: e.target.value }))}
+                                    className="w-full bg-black/40 border border-white/10 rounded-xl pl-9 pr-3 py-2 text-white focus:outline-none focus:border-indigo-500"
+                                  />
+                                </div>
+                              </div>
+
+                              <div className="flex flex-col sm:flex-row gap-3 text-xs">
+                                <input
+                                  type="text"
+                                  dir="auto"
+                                  placeholder="Short description or learning notes (optional)..."
+                                  value={wsResourceForm.description}
+                                  onChange={(e) => setWsResourceForm((prev) => ({ ...prev, description: e.target.value }))}
+                                  className="flex-1 bg-black/40 border border-white/10 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-indigo-500"
+                                />
+                                <button
+                                  type="submit"
+                                  disabled={isSavingWsResource}
+                                  className="px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold cursor-pointer disabled:opacity-50 shrink-0"
+                                >
+                                  {isSavingWsResource
+                                    ? "Saving..."
+                                    : editingWsResourceId
+                                      ? "Update Resource"
+                                      : "Upload Resource"}
+                                </button>
+                              </div>
+                            </form>
+
+                            <ResourceFilterBar
+                              search={wsResourceSearch}
+                              onSearchChange={setWsResourceSearch}
+                              selectedType={wsResourceTypeFilter}
+                              onTypeChange={setWsResourceTypeFilter}
+                              totalCount={courseResources.length}
+                              filteredCount={filteredWsResources.length}
+                            />
+
+                            {courseResources.length === 0 ? (
+                              <div className="p-10 text-center rounded-2xl border border-dashed border-white/10 bg-white/[0.01] text-white/45 text-xs space-y-2">
+                                <FolderOpen size={24} className="mx-auto text-white/25" />
+                                <p>No learning resources attached to this course yet.</p>
+                              </div>
+                            ) : filteredWsResources.length === 0 ? (
+                              <div className="p-10 text-center rounded-2xl border border-dashed border-white/10 bg-white/[0.01] text-white/45 text-xs space-y-3">
+                                <Search size={22} className="mx-auto text-white/25" />
+                                <p>No resources match your search or selected file-type filter.</p>
                                 <button
                                   type="button"
                                   onClick={() => {
-                                    setEditingWsResourceId(null);
-                                    setWsResourceFile(null);
-                                    setWsResourceForm({
-                                      title: "",
-                                      externalUrl: "",
-                                      fileType: "pdf",
-                                      category: "Course Material",
-                                      visibility: "Visible",
-                                      description: ""
-                                    });
+                                    setWsResourceSearch("");
+                                    setWsResourceTypeFilter("all");
                                   }}
-                                  className="text-[11px] font-bold text-white/55 hover:text-white cursor-pointer"
+                                  className="px-3.5 py-1.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-xs text-white cursor-pointer"
                                 >
-                                  Cancel Edit
+                                  Clear Filters
                                 </button>
-                              )}
-                            </div>
-
-                            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
-                              <input
-                                type="text"
-                                required
-                                placeholder="Resource Title (e.g. Week 2 Slide Deck) *"
-                                value={wsResourceForm.title}
-                                onChange={(e) => setWsResourceForm((prev) => ({ ...prev, title: e.target.value }))}
-                                className="bg-black/40 border border-white/10 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-indigo-500"
-                              />
-                              <select
-                                value={wsResourceForm.fileType}
-                                onChange={(e) => setWsResourceForm((prev) => ({ ...prev, fileType: e.target.value }))}
-                                className="bg-zinc-900 border border-white/10 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-indigo-500"
-                              >
-                                <option value="pdf">PDF Document</option>
-                                <option value="slides">Presentation Slides</option>
-                                <option value="doc">Word / Document</option>
-                                <option value="code">Code / Exercise</option>
-                                <option value="archive">ZIP Archive</option>
-                                <option value="image">Diagram / Image</option>
-                                <option value="video">Video Lecture</option>
-                                <option value="link">External Link</option>
-                              </select>
-                              <select
-                                value={wsResourceForm.visibility}
-                                onChange={(e) => setWsResourceForm((prev) => ({ ...prev, visibility: e.target.value }))}
-                                className="bg-zinc-900 border border-white/10 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-indigo-500"
-                              >
-                                <option value="Visible">Visible to Enrolled Students</option>
-                                <option value="Hidden">Hidden (Draft / Instructor Only)</option>
-                              </select>
-                            </div>
-
-                            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
-                              <label className="flex items-center justify-between gap-2 bg-black/40 border border-dashed border-indigo-500/40 hover:border-indigo-400 rounded-xl px-3.5 py-2 text-white/80 cursor-pointer">
-                                <span className="flex items-center gap-2 truncate">
-                                  <Upload size={14} className="text-indigo-400 shrink-0" />
-                                  <span className="truncate">
-                                    {wsResourceFile
-                                      ? wsResourceFile.name
-                                      : editingWsResourceId
-                                        ? "Upload Replacement File (Optional)"
-                                        : "Upload File from Computer (PDF, PPTX, DOCX, ZIP, Images...)"}
-                                  </span>
-                                </span>
-                                <input
-                                  type="file"
-                                  className="hidden"
-                                  accept=".pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.zip,.rar,.7z,.txt,.md,.csv,.jpg,.jpeg,.png,.webp,.mp4,.webm,.js,.ts,.py,.html,.css,.json"
-                                  onChange={(e) => setWsResourceFile(e.target.files?.[0] || null)}
-                                />
-                              </label>
-                              <div className="relative">
-                                <Link2 size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-white/35" />
-                                <input
-                                  type="url"
-                                  placeholder="Optional External Resource URL (https://...)"
-                                  value={wsResourceForm.externalUrl}
-                                  onChange={(e) => setWsResourceForm((prev) => ({ ...prev, externalUrl: e.target.value }))}
-                                  className="w-full bg-black/40 border border-white/10 rounded-xl pl-9 pr-3 py-2 text-white focus:outline-none focus:border-indigo-500"
-                                />
                               </div>
-                            </div>
-
-                            <div className="flex flex-col sm:flex-row gap-3 text-xs">
-                              <input
-                                type="text"
-                                placeholder="Short description or learning notes (optional)..."
-                                value={wsResourceForm.description}
-                                onChange={(e) => setWsResourceForm((prev) => ({ ...prev, description: e.target.value }))}
-                                className="flex-1 bg-black/40 border border-white/10 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-indigo-500"
-                              />
-                              <button
-                                type="submit"
-                                disabled={isSavingWsResource}
-                                className="px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold cursor-pointer disabled:opacity-50 shrink-0"
-                              >
-                                {isSavingWsResource
-                                  ? "Saving..."
-                                  : editingWsResourceId
-                                    ? "Update Resource"
-                                    : "Save Resource"}
-                              </button>
-                            </div>
-                          </form>
-
-                          {courseResources.length === 0 ? (
-                            <div className="p-10 text-center rounded-2xl bg-white/[0.02] border border-white/[0.06] text-white/40 text-xs font-mono">
-                              No learning resources attached to this course yet.
-                            </div>
-                          ) : (
-                            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                              {courseResources.map((res: any) => (
-                                <div key={res.id} className="p-4 rounded-2xl bg-white/[0.02] border border-white/[0.06] flex flex-col justify-between gap-3 text-left">
-                                  <div className="space-y-2">
-                                    <div className="flex items-center justify-between gap-2">
-                                      <div className="flex flex-wrap items-center gap-1.5">
-                                        <span className="text-[10px] font-mono uppercase px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 font-bold">
-                                          {res.fileType || "file"}
-                                        </span>
-                                        {res.visibility && (
+                            ) : (
+                              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 items-stretch">
+                                {filteredWsResources.map((res: any) => {
+                                  const badge = getResourceIconBadge(res);
+                                  const BadgeIcon = badge.Icon;
+                                  return (
+                                    <div
+                                      key={res.id}
+                                      className="p-5 rounded-2xl bg-[#08080c] border border-white/[0.06] hover:border-white/15 transition-all flex flex-col justify-between gap-4 text-left"
+                                    >
+                                      <div className="space-y-2.5">
+                                        <div className="flex items-start justify-between gap-3">
+                                          <div className="flex items-center gap-2.5 min-w-0">
+                                            <div className={`h-9 w-9 rounded-xl border flex items-center justify-center shrink-0 ${badge.colorClass}`}>
+                                              <BadgeIcon size={16} />
+                                            </div>
+                                            <div className="min-w-0">
+                                              <h5 dir="auto" className="text-xs font-bold text-white truncate">
+                                                {res.title}
+                                              </h5>
+                                              <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono text-white/45 mt-0.5">
+                                                <span className="uppercase text-indigo-300 font-bold">{badge.label}</span>
+                                                {res.fileSize && <span>&bull; {res.fileSize}</span>}
+                                              </div>
+                                            </div>
+                                          </div>
                                           <span
-                                            className={`text-[9px] font-mono uppercase px-2 py-0.5 rounded font-bold ${
+                                            className={`px-2 py-0.5 rounded-full text-[9px] font-mono font-bold shrink-0 ${
                                               res.visibility === "Hidden"
-                                                ? "bg-amber-500/15 text-amber-300"
-                                                : "bg-indigo-500/15 text-indigo-300"
+                                                ? "bg-amber-500/15 text-amber-300 border border-amber-500/30"
+                                                : "bg-emerald-500/15 text-emerald-400 border border-emerald-500/30"
                                             }`}
                                           >
-                                            {res.visibility}
+                                            {res.visibility || "Visible"}
                                           </span>
+                                        </div>
+
+                                        {res.fileName && (
+                                          <div
+                                            dir="auto"
+                                            title={res.fileName}
+                                            className="text-[11px] font-sans text-white/75 truncate bg-white/[0.02] border border-white/[0.05] rounded-lg px-2.5 py-1.5"
+                                          >
+                                            {res.fileName}
+                                          </div>
+                                        )}
+
+                                        {res.description && (
+                                          <p dir="auto" className="text-[11px] text-white/60 leading-relaxed line-clamp-3">
+                                            {res.description}
+                                          </p>
                                         )}
                                       </div>
-                                      <div className="flex items-center gap-1">
-                                        <button
-                                          type="button"
-                                          onClick={() => handleStartEditWsResource(res)}
-                                          className="p-1 rounded-lg text-white/45 hover:text-indigo-300 hover:bg-indigo-500/10 cursor-pointer"
-                                          title="Edit Resource"
-                                        >
-                                          <Edit3 size={13} />
-                                        </button>
-                                        <button
-                                          type="button"
-                                          onClick={() => handleWsDeleteResource(res.id)}
-                                          className="p-1 rounded-lg text-white/45 hover:text-rose-400 hover:bg-rose-500/10 cursor-pointer"
-                                          title="Delete Resource"
-                                        >
-                                          <Trash2 size={13} />
-                                        </button>
+
+                                      <div className="pt-3 border-t border-white/[0.04] flex items-center justify-between gap-2">
+                                        <div className="flex items-center gap-2">
+                                          {(res.hasUploadedFile || (res.downloadUrl && !/^https?:\/\//i.test(res.downloadUrl)) || res.fileUrl) && (
+                                            <button
+                                              type="button"
+                                              onClick={() => handleDownloadProtected(res.downloadUrl || res.fileUrl, res.fileName || res.title)}
+                                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-indigo-300 text-[11px] font-bold transition-all cursor-pointer"
+                                            >
+                                              <Download size={12} />
+                                              <span>Download</span>
+                                            </button>
+                                          )}
+                                          {res.externalUrl && (
+                                            <a
+                                              href={res.externalUrl}
+                                              target="_blank"
+                                              rel="noopener noreferrer"
+                                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-cyan-300 text-[11px] font-bold"
+                                            >
+                                              <ExternalLink size={11} />
+                                              <span>Link</span>
+                                            </a>
+                                          )}
+                                        </div>
+                                        <div className="flex items-center gap-1.5">
+                                          <span className="text-[9px] font-mono text-white/35">{res.uploadDate || res.uploadedAt || ""}</span>
+                                          <button
+                                            type="button"
+                                            onClick={() => handleStartEditWsResource(res)}
+                                            className="p-1.5 rounded-lg bg-white/[0.04] hover:bg-indigo-500/20 text-white/60 hover:text-indigo-300 transition-colors cursor-pointer"
+                                            title="Edit Resource"
+                                          >
+                                            <Edit3 size={12} />
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => handleWsDeleteResource(res.id)}
+                                            className="p-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 transition-colors cursor-pointer"
+                                            title="Delete Resource"
+                                          >
+                                            <Trash2 size={12} />
+                                          </button>
+                                        </div>
                                       </div>
                                     </div>
-                                    <h5 className="text-xs font-bold text-white">{res.title}</h5>
-                                    {res.description && <p className="text-[11px] text-white/55 line-clamp-2">{res.description}</p>}
-                                    {(res.fileName || res.fileSize) && (
-                                      <p className="text-[10px] font-mono text-white/40 truncate">
-                                        {res.fileName || "Attached file"}
-                                        {res.fileSize ? ` · ${res.fileSize}` : ""}
-                                      </p>
-                                    )}
-                                  </div>
-                                  <div className="flex items-center justify-between gap-2 text-[10px] font-mono text-white/40 pt-2.5 border-t border-white/[0.05]">
-                                    <span>{res.uploadDate || res.uploadedAt || ""}</span>
-                                    <div className="flex items-center gap-2.5">
-                                      {(res.hasUploadedFile || (res.downloadUrl && !/^https?:\/\//i.test(res.downloadUrl)) || res.fileUrl) && (
-                                        <button
-                                          type="button"
-                                          onClick={() => handleDownloadProtected(res.downloadUrl || res.fileUrl, res.fileName || res.title)}
-                                          className="text-emerald-400 hover:text-emerald-300 inline-flex items-center gap-1 font-bold cursor-pointer"
-                                        >
-                                          <Download size={11} />
-                                          <span>Download</span>
-                                        </button>
-                                      )}
-                                      {res.externalUrl && (
-                                        <a
-                                          href={res.externalUrl}
-                                          target="_blank"
-                                          rel="noopener noreferrer"
-                                          className="text-indigo-400 hover:text-indigo-300 inline-flex items-center gap-1 font-bold"
-                                        >
-                                          <span>Open Link</span>
-                                          <ExternalLink size={10} />
-                                        </a>
-                                      )}
-                                    </div>
-                                  </div>
-                                </div>
-                              ))}
-                            </div>
-                          )}
-                        </div>
-                      )}
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
 
-                      {/* SUB-TAB 6: COURSE ASSIGNMENTS (MULTI-FILE ATTACHMENTS + EDIT WITHOUT LOSING SUBMISSIONS) */}
+                      {/* SUB-TAB 6: COURSE ASSIGNMENTS (UNIFIED CARD DESIGN MATCHING RESOURCES + CLICK TO REVIEW & GRADE) */}
                       {selectedCourseSubTab === "assignments" && (
                         <div className="space-y-4">
                           <div className="flex flex-wrap items-center justify-between gap-3">
                             <div>
                               <h4 className="text-sm font-bold text-white">Course Assignments ({courseAssignments.length})</h4>
-                              <p className="text-xs text-white/40">Create and update assignments with starter files, rubrics, and reference PDFs for {activeCourse.title}.</p>
+                              <p className="text-xs text-white/45">
+                                Click any assignment card to inspect student submissions, download files, and record grades.
+                              </p>
                             </div>
                             <button
                               type="button"
@@ -2988,62 +3439,109 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
                           </div>
 
                           {courseAssignments.length === 0 ? (
-                            <div className="p-10 text-center rounded-2xl bg-white/[0.02] border border-white/[0.06] text-white/40 text-xs font-mono">
-                              No assignments created for this course yet.
+                            <div className="p-10 text-center rounded-2xl border border-dashed border-white/10 bg-white/[0.01] text-white/45 text-xs space-y-2">
+                              <ClipboardList size={24} className="mx-auto text-white/25" />
+                              <p>No assignments created for this course yet.</p>
                             </div>
                           ) : (
-                            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 items-stretch">
                               {courseAssignments.map((a: any) => (
-                                <div key={a.id} className="p-5 rounded-2xl bg-white/[0.02] border border-white/[0.06] space-y-3 text-left flex flex-col justify-between">
+                                <div
+                                  key={a.id}
+                                  onClick={() => handleOpenAssignmentDetails(a)}
+                                  className="p-5 rounded-2xl bg-[#08080c] border border-white/[0.06] hover:border-indigo-500/40 transition-all flex flex-col justify-between gap-4 text-left cursor-pointer group"
+                                >
                                   <div className="space-y-2.5">
-                                    <div className="flex items-start justify-between gap-2">
-                                      <div>
-                                        <span className="text-[10px] font-mono uppercase px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-300 font-bold">
-                                          {a.status || "Published"}
-                                        </span>
-                                        <h5 className="text-sm font-bold text-white mt-1.5">{a.title}</h5>
+                                    <div className="flex items-start justify-between gap-3">
+                                      <div className="flex items-center gap-2.5 min-w-0">
+                                        <div className="h-9 w-9 rounded-xl border bg-indigo-500/15 text-indigo-300 border-indigo-500/30 flex items-center justify-center shrink-0">
+                                          <ClipboardList size={16} />
+                                        </div>
+                                        <div className="min-w-0">
+                                          <h5 dir="auto" className="text-xs font-bold text-white group-hover:text-indigo-300 transition-colors truncate">
+                                            {a.title}
+                                          </h5>
+                                          <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono text-white/45 mt-0.5">
+                                            <span className="text-indigo-300 font-bold">Max {a.maxPoints || 100} pts</span>
+                                            <span>&bull; Due {a.dueDate || "TBD"}</span>
+                                          </div>
+                                        </div>
                                       </div>
-                                      <div className="flex items-center gap-1">
-                                        <button
-                                          type="button"
-                                          onClick={() => handleOpenEditAssignment(a)}
-                                          className="p-1.5 rounded-lg text-white/45 hover:text-indigo-300 hover:bg-indigo-500/10 cursor-pointer"
-                                          title="Edit Assignment"
-                                        >
-                                          <Edit3 size={13} />
-                                        </button>
-                                        <button
-                                          type="button"
-                                          onClick={() => handleWsDeleteAssignment(a.id)}
-                                          className="p-1.5 rounded-lg text-white/45 hover:text-rose-400 hover:bg-rose-500/10 cursor-pointer"
-                                          title="Delete Assignment"
-                                        >
-                                          <Trash2 size={13} />
-                                        </button>
-                                      </div>
+                                      <span
+                                        className={`px-2 py-0.5 rounded-full text-[9px] font-mono font-bold shrink-0 ${
+                                          a.status === "Draft"
+                                            ? "bg-amber-500/15 text-amber-300 border border-amber-500/30"
+                                            : a.status === "Closed"
+                                              ? "bg-white/10 text-white/55 border border-white/15"
+                                              : "bg-emerald-500/15 text-emerald-400 border border-emerald-500/30"
+                                        }`}
+                                      >
+                                        {a.status || "Published"}
+                                      </span>
                                     </div>
-                                    {a.description && <p className="text-xs text-white/60 line-clamp-3">{a.description}</p>}
+
+                                    {a.description && (
+                                      <p dir="auto" className="text-[11px] text-white/60 leading-relaxed line-clamp-3">
+                                        {a.description}
+                                      </p>
+                                    )}
+
                                     {Array.isArray(a.attachments) && a.attachments.length > 0 && (
-                                      <div className="flex flex-wrap gap-1.5 pt-1">
+                                      <div className="flex flex-wrap gap-1.5 pt-0.5" onClick={(e) => e.stopPropagation()}>
                                         {a.attachments.map((att: any) => (
                                           <button
                                             key={att.id}
                                             type="button"
                                             onClick={() => handleDownloadProtected(att.downloadUrl || att.fileUrl, att.fileName)}
-                                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/[0.04] hover:bg-indigo-500/15 border border-white/10 text-[10px] font-mono text-cyan-300 cursor-pointer"
+                                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/[0.03] hover:bg-indigo-500/15 border border-white/10 text-[10px] font-sans text-cyan-300 cursor-pointer max-w-full"
                                           >
-                                            <Paperclip size={10} />
-                                            <span className="max-w-[160px] truncate">{att.fileName}</span>
-                                            {att.fileSize && <span className="text-white/40">({att.fileSize})</span>}
+                                            <Paperclip size={10} className="shrink-0" />
+                                            <span dir="auto" className="max-w-[150px] truncate">{att.fileName}</span>
                                           </button>
                                         ))}
                                       </div>
                                     )}
+
+                                    <div className="grid grid-cols-2 gap-2 pt-1">
+                                      <div className="px-2.5 py-1.5 rounded-lg bg-white/[0.02] border border-white/[0.05] text-[10px] font-mono text-white/60">
+                                        Submissions: <strong className="text-white">{a.submissionsCount ?? 0}</strong>
+                                      </div>
+                                      <div className="px-2.5 py-1.5 rounded-lg bg-white/[0.02] border border-white/[0.05] text-[10px] font-mono text-white/60">
+                                        Graded: <strong className="text-emerald-400">{a.gradedCount ?? 0}</strong>
+                                      </div>
+                                    </div>
                                   </div>
-                                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-white/45 pt-2.5 border-t border-white/[0.05]">
-                                    <span>Due: <strong className="text-white/80">{a.dueDate || "TBD"}</strong></span>
-                                    <span>Max: {a.maxPoints || 100} pts</span>
-                                    <span>Submitted: {a.submissionsCount ?? 0} • Graded: {a.gradedCount ?? 0}</span>
+
+                                  <div className="pt-3 border-t border-white/[0.04] flex items-center justify-between gap-2">
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        handleOpenAssignmentDetails(a);
+                                      }}
+                                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/30 text-indigo-300 text-[11px] font-bold transition-all cursor-pointer"
+                                    >
+                                      <Award size={12} />
+                                      <span>Submissions & Grading</span>
+                                    </button>
+                                    <div className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
+                                      <button
+                                        type="button"
+                                        onClick={() => handleOpenEditAssignment(a)}
+                                        className="p-1.5 rounded-lg bg-white/[0.04] hover:bg-indigo-500/20 text-white/60 hover:text-indigo-300 cursor-pointer"
+                                        title="Edit Assignment"
+                                      >
+                                        <Edit3 size={12} />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => handleWsDeleteAssignment(a.id, activeCourse.id)}
+                                        className="p-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 cursor-pointer"
+                                        title="Delete Assignment"
+                                      >
+                                        <Trash2 size={12} />
+                                      </button>
+                                    </div>
                                   </div>
                                 </div>
                               ))}
@@ -3052,9 +3550,9 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
                         </div>
                       )}
 
-                      {/* SUB-TAB 7: PRIVATE STUDENT SUPPORT TICKETS (REPLACES COURSE DISCUSSIONS) */}
+                      {/* SUB-TAB 7: PRIVATE SUPPORT TICKETS */}
                       {selectedCourseSubTab === "discussions" &&
-                        renderTeacherTicketsPanel(courseTickets, activeCourse.title)}
+                        renderTeacherTicketsPanel(courseTickets, activeCourse.title, activeCourse.id)}
 
                       {/* SUB-TAB 8: FEEDBACK (STRICTLY READ-ONLY FOR STUDENT FEEDBACK — PHASE 7) */}
                       {selectedCourseSubTab === "feedback" && (
@@ -3156,19 +3654,19 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
                               className="p-4 rounded-2xl bg-[#08080c] border border-amber-500/25 hover:border-amber-400/50 transition-all flex flex-col justify-between gap-3 cursor-pointer group"
                             >
                               <div className="space-y-3">
-                                <div className="relative aspect-[16/10] w-full rounded-xl bg-zinc-950/90 border border-white/5 overflow-hidden p-2 flex items-center justify-center">
-                                  <img
-                                    src={req.image || "https://images.unsplash.com/photo-1555066931-4365d14bab8c?q=80&w=600&auto=format&fit=crop"}
-                                    alt={req.title}
-                                    className="max-w-full max-h-full w-full h-full object-contain transition-transform duration-300 group-hover:scale-[1.02]"
-                                  />
-                                  <span className="absolute top-2.5 left-2.5 text-[9px] font-mono px-2 py-0.5 rounded-full bg-black/80 text-amber-300 border border-amber-500/30 font-bold uppercase">
+                                <CourseCoverImage
+                                  src={req.image}
+                                  alt={req.title}
+                                  heightClass="h-40 sm:h-44"
+                                  roundedClass="rounded-xl"
+                                >
+                                  <span className="absolute top-2.5 left-2.5 z-10 text-[9px] font-mono px-2 py-0.5 rounded-full bg-black/80 text-amber-300 border border-amber-500/30 font-bold uppercase">
                                     {req.code || "PROPOSAL"}
                                   </span>
-                                  <span className="absolute top-2.5 right-2.5 text-[9px] font-mono px-2 py-0.5 rounded-full bg-amber-500/90 text-black font-bold">
+                                  <span className="absolute top-2.5 right-2.5 z-10 text-[9px] font-mono px-2 py-0.5 rounded-full bg-amber-500/90 text-black font-bold">
                                     Pending Review
                                   </span>
-                                </div>
+                                </CourseCoverImage>
 
                                 <div>
                                   <h5 className="text-sm font-bold text-white group-hover:text-amber-200 line-clamp-1">
@@ -3244,24 +3742,24 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
                               className="p-5 rounded-3xl bg-[#08080c] border border-white/[0.06] backdrop-blur-md flex flex-col justify-between gap-4 hover:border-indigo-500/40 transition-all text-left cursor-pointer group h-full"
                             >
                               <div className="space-y-3.5">
-                                <div className="relative aspect-[16/10] w-full rounded-2xl bg-zinc-950/90 border border-white/5 overflow-hidden p-2 flex items-center justify-center">
-                                  <img
-                                    src={course.image || "https://images.unsplash.com/photo-1555066931-4365d14bab8c?q=80&w=600&auto=format&fit=crop"}
-                                    alt={course.title}
-                                    className="max-w-full max-h-full w-full h-full object-contain transition-transform duration-300 group-hover:scale-[1.02]"
-                                  />
-                                  <span className="absolute top-2.5 left-2.5 text-[9px] font-mono uppercase px-2 py-0.5 rounded-full bg-black/80 text-indigo-300 border border-white/10 font-bold">
+                                <CourseCoverImage
+                                  src={course.image}
+                                  alt={course.title}
+                                  heightClass="h-44 sm:h-48"
+                                  roundedClass="rounded-2xl"
+                                >
+                                  <span className="absolute top-2.5 left-2.5 z-10 text-[9px] font-mono uppercase px-2 py-0.5 rounded-full bg-black/80 text-indigo-300 border border-white/10 font-bold">
                                     {course.code}
                                   </span>
-                                  <span className="absolute top-2.5 right-2.5 text-[9px] font-mono uppercase px-2 py-0.5 rounded-full bg-emerald-500/90 text-black font-bold">
+                                  <span className="absolute top-2.5 right-2.5 z-10 text-[9px] font-mono uppercase px-2 py-0.5 rounded-full bg-emerald-500/90 text-black font-bold">
                                     {course.status || "Approved"}
                                   </span>
                                   {course.pendingSyllabusRevision && (
-                                    <span className="absolute bottom-2.5 left-2.5 text-[9px] font-mono px-2 py-0.5 rounded-md bg-amber-500/90 text-black font-bold">
+                                    <span className="absolute bottom-2.5 left-2.5 z-10 text-[9px] font-mono px-2 py-0.5 rounded-md bg-amber-500/90 text-black font-bold">
                                       Syllabus Update Pending
                                     </span>
                                   )}
-                                </div>
+                                </CourseCoverImage>
 
                                 <div>
                                   <h4 className="text-sm font-bold text-white group-hover:text-indigo-300 transition-colors line-clamp-1">
@@ -3331,19 +3829,20 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
                               className="p-4 rounded-2xl bg-[#0c0709] border-2 border-rose-500/45 hover:border-rose-400/70 transition-all flex flex-col justify-between gap-3 cursor-pointer group"
                             >
                               <div className="space-y-3">
-                                <div className="relative aspect-[16/10] w-full rounded-xl bg-zinc-950/90 border border-rose-500/20 overflow-hidden p-2 flex items-center justify-center">
-                                  <img
-                                    src={rej.image || "https://images.unsplash.com/photo-1555066931-4365d14bab8c?q=80&w=600&auto=format&fit=crop"}
-                                    alt={rej.title}
-                                    className="max-w-full max-h-full w-full h-full object-contain"
-                                  />
-                                  <span className="absolute top-2.5 left-2.5 text-[9px] font-mono px-2 py-0.5 rounded-full bg-black/80 text-rose-300 border border-rose-500/35 font-bold uppercase">
+                                <CourseCoverImage
+                                  src={rej.image}
+                                  alt={rej.title}
+                                  heightClass="h-40 sm:h-44"
+                                  roundedClass="rounded-xl"
+                                  className="border-rose-500/20"
+                                >
+                                  <span className="absolute top-2.5 left-2.5 z-10 text-[9px] font-mono px-2 py-0.5 rounded-full bg-black/80 text-rose-300 border border-rose-500/35 font-bold uppercase">
                                     {rej.code || "REJECTED"}
                                   </span>
-                                  <span className="absolute top-2.5 right-2.5 text-[9px] font-mono px-2.5 py-0.5 rounded-full bg-rose-600 text-white font-bold uppercase">
+                                  <span className="absolute top-2.5 right-2.5 z-10 text-[9px] font-mono px-2.5 py-0.5 rounded-full bg-rose-600 text-white font-bold uppercase">
                                     Rejected
                                   </span>
-                                </div>
+                                </CourseCoverImage>
 
                                 <div className="space-y-2">
                                   <h5 className="text-sm font-bold text-white line-clamp-1">{rej.title}</h5>
@@ -3608,156 +4107,220 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
             </div>
           )}
 
-          {/* TAB 5: ASSIGNMENTS & GRADING */}
-          {activeTab === "assignments" && (
-            <div className="space-y-6">
-              <div className="flex items-center justify-between">
-                <div>
-                  <h3 className="text-base font-bold text-white">Assignments & Grading</h3>
-                  <p className="text-xs text-white/40 mt-0.5">Create coursework with file attachments, review student submissions, and assign grades</p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setModalAlert(null);
-                    setEditingAssignmentId(null);
-                    setAssignmentFiles([]);
-                    setExistingAssignmentAttachments([]);
-                    setRemoveAttachmentIds([]);
-                    setNewAssignmentData({
-                      courseId: courses[0]?.id || "",
-                      title: "",
-                      description: "",
-                      startDate: new Date().toISOString().split("T")[0],
-                      dueDate: new Date(Date.now() + 7 * 86400000).toISOString().split("T")[0],
-                      maxPoints: 100,
-                      submissionType: "File",
-                      status: "Published"
-                    });
-                    setShowCreateAssignmentModal(true);
-                  }}
-                  className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold transition-all shadow-md shadow-indigo-600/20 cursor-pointer"
-                >
-                  <Plus size={14} />
-                  <span>Create Assignment</span>
-                </button>
-              </div>
+          {/* TAB 5: ASSIGNMENTS & GRADING (UNIFIED CARD DESIGN MATCHING RESOURCES + CLICK TO INSPECT & GRADE) */}
+          {activeTab === "assignments" && (() => {
+            const filteredAssignments = assignments.filter((ass: any) => {
+              const matchesCourse =
+                assignmentCourseFilter === "all" || String(ass.courseId) === String(assignmentCourseFilter);
+              const q = assignmentSearchQuery.trim().toLowerCase();
+              const matchesSearch =
+                !q ||
+                String(ass.title || "").toLowerCase().includes(q) ||
+                String(ass.description || "").toLowerCase().includes(q) ||
+                String(ass.courseTitle || "").toLowerCase().includes(q);
+              return matchesCourse && matchesSearch;
+            });
 
-              {assignments.length === 0 ? (
-                <div className="p-12 text-center rounded-2xl bg-white/[0.02] border border-white/[0.06] text-white/40 text-xs font-mono">
-                  No assignments created yet.
+            return (
+              <div className="space-y-6">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <h3 className="text-base font-bold text-white">Assignments & Grading</h3>
+                    <p className="text-xs text-white/45 mt-0.5">
+                      Create coursework with file attachments, then click any assignment card to inspect student submissions and assign grades.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setModalAlert(null);
+                      setEditingAssignmentId(null);
+                      setAssignmentFiles([]);
+                      setExistingAssignmentAttachments([]);
+                      setRemoveAttachmentIds([]);
+                      setNewAssignmentData({
+                        courseId: courses[0]?.id || "",
+                        title: "",
+                        description: "",
+                        startDate: new Date().toISOString().split("T")[0],
+                        dueDate: new Date(Date.now() + 7 * 86400000).toISOString().split("T")[0],
+                        maxPoints: 100,
+                        submissionType: "File",
+                        status: "Published"
+                      });
+                      setShowCreateAssignmentModal(true);
+                    }}
+                    className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold transition-all shadow-md shadow-indigo-600/20 cursor-pointer shrink-0"
+                  >
+                    <Plus size={14} />
+                    <span>Create Assignment</span>
+                  </button>
                 </div>
-              ) : (
-                <div className="space-y-4">
-                  {assignments.map((ass: any) => (
-                    <div
-                      key={ass.id}
-                      className="p-5 rounded-2xl bg-white/[0.02] border border-white/[0.06] backdrop-blur-md space-y-4"
+
+                {/* Search & Course Filter Bar */}
+                <div className="p-3.5 rounded-2xl bg-[#08080c] border border-white/[0.06] flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+                  <div className="relative flex-1">
+                    <Search size={14} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-white/40 pointer-events-none" />
+                    <input
+                      type="text"
+                      dir="auto"
+                      value={assignmentSearchQuery}
+                      onChange={(e) => setAssignmentSearchQuery(e.target.value)}
+                      placeholder="Search assignments by title, description, or course..."
+                      className="w-full bg-white/[0.03] border border-white/10 rounded-xl pl-9 pr-3 py-2 text-xs text-white placeholder:text-white/35 focus:outline-none focus:border-indigo-500/50"
+                    />
+                  </div>
+                  {courses.length > 0 && (
+                    <select
+                      value={assignmentCourseFilter}
+                      onChange={(e) => setAssignmentCourseFilter(e.target.value)}
+                      className="bg-[#0d0e14] border border-white/10 rounded-xl px-3 py-2 text-xs text-white/85 focus:outline-none focus:border-indigo-500/50 sm:max-w-[240px]"
                     >
-                      <div className="flex items-start justify-between gap-3">
-                        <div className="space-y-1.5">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="text-[10px] font-mono uppercase px-2 py-0.5 rounded-full bg-indigo-500/10 text-indigo-400 font-bold">
-                              Due Date: {ass.dueDate}
+                      <option value="all" className="bg-[#0d0e14]">All Assigned Courses</option>
+                      {courses.map((c: any) => (
+                        <option key={c.id} value={c.id} className="bg-[#0d0e14]">
+                          {c.title}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                  <span className="text-[11px] font-mono text-white/45 px-2 shrink-0">
+                    Showing <strong className="text-white">{filteredAssignments.length}</strong> of {assignments.length}
+                  </span>
+                </div>
+
+                {assignments.length === 0 ? (
+                  <div className="p-12 text-center rounded-2xl border border-dashed border-white/10 bg-white/[0.01] text-white/45 text-xs space-y-2">
+                    <ClipboardList size={26} className="mx-auto text-white/25" />
+                    <p>No assignments created yet.</p>
+                  </div>
+                ) : filteredAssignments.length === 0 ? (
+                  <div className="p-12 text-center rounded-2xl border border-dashed border-white/10 bg-white/[0.01] text-white/45 text-xs space-y-3">
+                    <Search size={24} className="mx-auto text-white/25" />
+                    <p>No assignments match your search or course filter.</p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAssignmentSearchQuery("");
+                        setAssignmentCourseFilter("all");
+                      }}
+                      className="px-3.5 py-1.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-xs text-white cursor-pointer"
+                    >
+                      Clear Filters
+                    </button>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 items-stretch">
+                    {filteredAssignments.map((ass: any) => (
+                      <div
+                        key={ass.id}
+                        onClick={() => handleOpenAssignmentDetails(ass)}
+                        className="p-5 rounded-2xl bg-[#08080c] border border-white/[0.06] hover:border-indigo-500/40 transition-all flex flex-col justify-between gap-4 text-left cursor-pointer group"
+                      >
+                        <div className="space-y-2.5">
+                          <div className="flex items-start justify-between gap-3">
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <div className="h-9 w-9 rounded-xl border bg-indigo-500/15 text-indigo-300 border-indigo-500/30 flex items-center justify-center shrink-0">
+                                <ClipboardList size={16} />
+                              </div>
+                              <div className="min-w-0">
+                                <h4 dir="auto" className="text-xs font-bold text-white group-hover:text-indigo-300 transition-colors truncate">
+                                  {ass.title}
+                                </h4>
+                                <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono text-white/45 mt-0.5">
+                                  <span className="text-indigo-300 font-bold">Max {ass.maxPoints || 100} pts</span>
+                                  <span>&bull; Due {ass.dueDate || "TBD"}</span>
+                                </div>
+                              </div>
+                            </div>
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[9px] font-mono font-bold shrink-0 ${
+                                ass.status === "Draft"
+                                  ? "bg-amber-500/15 text-amber-300 border border-amber-500/30"
+                                  : ass.status === "Closed"
+                                    ? "bg-white/10 text-white/55 border border-white/15"
+                                    : "bg-emerald-500/15 text-emerald-400 border border-emerald-500/30"
+                              }`}
+                            >
+                              {ass.status || "Published"}
                             </span>
-                            <span className="text-[10px] text-white/40 font-mono">{ass.courseTitle}</span>
                           </div>
-                          <h4 className="text-sm font-bold text-white">{ass.title}</h4>
-                          <p className="text-xs text-white/70 leading-relaxed">{ass.description}</p>
+
+                          {ass.courseTitle && (
+                            <p className="text-[10px] text-indigo-300/80 font-mono truncate">{ass.courseTitle}</p>
+                          )}
+
+                          {ass.description && (
+                            <p dir="auto" className="text-[11px] text-white/60 leading-relaxed line-clamp-3">
+                              {ass.description}
+                            </p>
+                          )}
+
                           {Array.isArray(ass.attachments) && ass.attachments.length > 0 && (
-                            <div className="flex flex-wrap gap-1.5 pt-1">
+                            <div className="flex flex-wrap gap-1.5 pt-0.5" onClick={(e) => e.stopPropagation()}>
                               {ass.attachments.map((att: any) => (
                                 <button
                                   key={att.id}
                                   type="button"
                                   onClick={() => handleDownloadProtected(att.downloadUrl || att.fileUrl, att.fileName)}
-                                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/[0.04] hover:bg-indigo-500/15 border border-white/10 text-[10px] font-mono text-cyan-300 cursor-pointer"
+                                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/[0.03] hover:bg-indigo-500/15 border border-white/10 text-[10px] font-sans text-cyan-300 cursor-pointer max-w-full"
                                 >
-                                  <Paperclip size={10} />
-                                  <span>{att.fileName}</span>
-                                  {att.fileSize && <span className="text-white/40">({att.fileSize})</span>}
-                                  <Download size={10} />
+                                  <Paperclip size={10} className="shrink-0" />
+                                  <span dir="auto" className="max-w-[150px] truncate">{att.fileName}</span>
                                 </button>
                               ))}
                             </div>
                           )}
-                        </div>
-                        <div className="flex items-center gap-2 shrink-0">
-                          <span className="text-xs font-mono text-white/45">{ass.maxPoints} Pts</span>
-                          <button
-                            type="button"
-                            onClick={() => handleOpenEditAssignment(ass)}
-                            className="p-1.5 rounded-lg bg-white/[0.04] hover:bg-indigo-500/20 text-white/60 hover:text-indigo-300 border border-white/10 cursor-pointer"
-                            title="Edit Assignment"
-                          >
-                            <Edit3 size={13} />
-                          </button>
-                        </div>
-                      </div>
 
-                      {/* Submissions Section */}
-                      {ass.submissions && ass.submissions.length > 0 && (
-                        <div className="pt-3 border-t border-white/[0.04] space-y-2">
-                          <span className="text-xs font-bold text-white/70 block">
-                            Student Submissions ({ass.submissions.length}):
-                          </span>
-                          <div className="space-y-2">
-                            {ass.submissions.map((sub: any) => (
-                              <div
-                                key={sub.id}
-                                className="p-3 rounded-xl bg-white/[0.015] border border-white/[0.04] flex items-center justify-between text-xs"
-                              >
-                                <div>
-                                  <span className="font-bold text-white block">{sub.studentName}</span>
-                                  <span className="text-[10px] text-white/40 font-mono block">Submitted on: {sub.submittedAt}</span>
-                                  {sub.githubUrl && (
-                                    <a
-                                      href={sub.githubUrl}
-                                      target="_blank"
-                                      rel="noopener noreferrer"
-                                      className="text-cyan-400 hover:underline text-[10px] font-mono flex items-center gap-1 mt-0.5"
-                                    >
-                                      <span>View Repository</span>
-                                      <ExternalLink size={9} />
-                                    </a>
-                                  )}
-                                </div>
-
-                                <div className="flex items-center gap-3">
-                                  {sub.grade !== null && sub.grade !== undefined ? (
-                                    <span className="font-mono text-emerald-400 font-bold text-xs">
-                                      Grade: {sub.grade} / {ass.maxPoints}
-                                    </span>
-                                  ) : (
-                                    <span className="text-indigo-400 text-[10px] font-mono font-bold">Pending Review</span>
-                                  )}
-
-                                  <button
-                                    onClick={() =>
-                                      setGradingSubmission({
-                                        submissionId: sub.id,
-                                        studentName: sub.studentName,
-                                        assignmentTitle: ass.title,
-                                        grade: sub.grade || 0,
-                                        feedback: sub.feedback || ""
-                                      })
-                                    }
-                                    className="px-3 py-1 rounded-lg bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 text-xs font-bold border border-emerald-500/30 transition-all cursor-pointer"
-                                  >
-                                    Grade
-                                  </button>
-                                </div>
-                              </div>
-                            ))}
+                          <div className="grid grid-cols-2 gap-2 pt-1">
+                            <div className="px-2.5 py-1.5 rounded-lg bg-white/[0.02] border border-white/[0.05] text-[10px] font-mono text-white/60">
+                              Submitted: <strong className="text-white">{ass.submissionsCount ?? ass.submissions?.length ?? 0}</strong>
+                              {ass.enrolledCount ? <span className="text-white/35"> / {ass.enrolledCount}</span> : null}
+                            </div>
+                            <div className="px-2.5 py-1.5 rounded-lg bg-white/[0.02] border border-white/[0.05] text-[10px] font-mono text-white/60">
+                              Graded: <strong className="text-emerald-400">{ass.gradedCount ?? 0}</strong>
+                            </div>
                           </div>
                         </div>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
+
+                        <div className="pt-3 border-t border-white/[0.04] flex items-center justify-between gap-2">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleOpenAssignmentDetails(ass);
+                            }}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/30 text-indigo-300 text-[11px] font-bold transition-all cursor-pointer"
+                          >
+                            <Award size={12} />
+                            <span>View Submissions</span>
+                          </button>
+                          <div className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
+                            <button
+                              type="button"
+                              onClick={() => handleOpenEditAssignment(ass)}
+                              className="p-1.5 rounded-lg bg-white/[0.04] hover:bg-indigo-500/20 text-white/60 hover:text-indigo-300 cursor-pointer"
+                              title="Edit Assignment"
+                            >
+                              <Edit3 size={12} />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleWsDeleteAssignment(ass.id, ass.courseId)}
+                              className="p-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 cursor-pointer"
+                              title="Delete Assignment"
+                            >
+                              <Trash2 size={12} />
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
 
           {/* TAB 6: PRIVATE STUDENT SUPPORT TICKETS (REPLACES PUBLIC DISCUSSIONS) */}
           {activeTab === "discussions" && renderTeacherTicketsPanel(teacherTickets)}
@@ -3960,72 +4523,192 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
             </div>
           )}
 
-          {/* TAB 8: RESOURCES */}
-          {activeTab === "resources" && (
-            <div className="space-y-6">
-              <div>
-                <h3 className="text-base font-bold text-white">Course Resources & Files</h3>
-                <p className="text-xs text-white/40 mt-0.5">Curriculum documents, sample code, and presentation slides</p>
-              </div>
+          {/* TAB 8: RESOURCES (VISUAL & FUNCTIONAL PARITY WITH ADMIN RESOURCES + DIRECT LOCAL UPLOAD) */}
+          {activeTab === "resources" && (() => {
+            const courseScopedResources =
+              globalResourceCourseFilter && globalResourceCourseFilter !== "all"
+                ? resources.filter((r: any) => String(r.courseId || r.course_id || "") === String(globalResourceCourseFilter))
+                : resources;
+            const filteredGlobalResources = filterResourcesList(
+              courseScopedResources,
+              globalResourceSearch,
+              globalResourceTypeFilter
+            );
 
-              {resources.length === 0 ? (
-                <div className="p-12 text-center rounded-2xl bg-white/[0.02] border border-white/[0.06] text-white/40 text-xs font-mono">
-                  No learning resources uploaded yet.
+            return (
+              <div className="space-y-5">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <h3 className="text-base font-bold text-white">Course Resources & Files</h3>
+                    <p className="text-xs text-white/45 mt-0.5">
+                      Upload, search, filter, and manage curriculum files for your assigned courses.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleOpenGlobalResourceModal()}
+                    disabled={courses.length === 0}
+                    className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white text-xs font-bold transition-all shadow-md shadow-indigo-600/20 cursor-pointer shrink-0"
+                  >
+                    <Upload size={14} />
+                    <span>Upload Resource</span>
+                  </button>
                 </div>
-              ) : (
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                  {resources.map((res: any) => (
-                    <div
-                      key={res.id}
-                      className="p-5 rounded-2xl bg-white/[0.02] border border-white/[0.06] backdrop-blur-md flex flex-col justify-between gap-3 text-left"
+
+                <ResourceFilterBar
+                  search={globalResourceSearch}
+                  onSearchChange={setGlobalResourceSearch}
+                  selectedType={globalResourceTypeFilter}
+                  onTypeChange={setGlobalResourceTypeFilter}
+                  totalCount={resources.length}
+                  filteredCount={filteredGlobalResources.length}
+                  courseFilter={globalResourceCourseFilter}
+                  onCourseFilterChange={setGlobalResourceCourseFilter}
+                  courses={courses.map((c: any) => ({ id: String(c.id), title: c.title }))}
+                />
+
+                {resources.length === 0 ? (
+                  <div className="p-12 text-center rounded-3xl border border-dashed border-white/10 bg-white/[0.01] text-white/45 text-xs space-y-3">
+                    <FolderOpen size={26} className="mx-auto text-white/25" />
+                    <p>No learning resources uploaded yet for your courses.</p>
+                    {courses.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => handleOpenGlobalResourceModal()}
+                        className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Upload size={13} />
+                        <span>Upload First Resource</span>
+                      </button>
+                    )}
+                  </div>
+                ) : filteredGlobalResources.length === 0 ? (
+                  <div className="p-12 text-center rounded-3xl border border-dashed border-white/10 bg-white/[0.01] text-white/45 text-xs space-y-3">
+                    <Search size={24} className="mx-auto text-white/25" />
+                    <p>No resources match your search or selected file-type filter.</p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setGlobalResourceSearch("");
+                        setGlobalResourceTypeFilter("all");
+                        setGlobalResourceCourseFilter("all");
+                      }}
+                      className="px-3.5 py-1.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-xs text-white cursor-pointer"
                     >
-                      <div className="space-y-2">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-[9px] font-mono uppercase px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 font-bold">
-                            {res.fileType || "file"}{res.fileSize ? ` · ${res.fileSize}` : ""}
-                          </span>
-                          {res.visibility && (
-                            <span className="text-[9px] font-mono uppercase px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-300 font-bold">
-                              {res.visibility}
-                            </span>
-                          )}
+                      Clear Filters
+                    </button>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 items-stretch">
+                    {filteredGlobalResources.map((res: any) => {
+                      const badge = getResourceIconBadge(res);
+                      const BadgeIcon = badge.Icon;
+                      return (
+                        <div
+                          key={res.id}
+                          className="p-5 rounded-2xl bg-[#08080c] border border-white/[0.06] hover:border-white/15 transition-all flex flex-col justify-between gap-4 text-left"
+                        >
+                          <div className="space-y-2.5">
+                            <div className="flex items-start justify-between gap-3">
+                              <div className="flex items-center gap-2.5 min-w-0">
+                                <div className={`h-9 w-9 rounded-xl border flex items-center justify-center shrink-0 ${badge.colorClass}`}>
+                                  <BadgeIcon size={16} />
+                                </div>
+                                <div className="min-w-0">
+                                  <h4 dir="auto" className="text-xs font-bold text-white truncate">
+                                    {res.title}
+                                  </h4>
+                                  <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono text-white/45 mt-0.5">
+                                    <span className="uppercase text-indigo-300 font-bold">{badge.label}</span>
+                                    {res.fileSize && <span>&bull; {res.fileSize}</span>}
+                                  </div>
+                                </div>
+                              </div>
+                              <span
+                                className={`px-2 py-0.5 rounded-full text-[9px] font-mono font-bold shrink-0 ${
+                                  res.visibility === "Hidden"
+                                    ? "bg-amber-500/15 text-amber-300 border border-amber-500/30"
+                                    : "bg-emerald-500/15 text-emerald-400 border border-emerald-500/30"
+                                }`}
+                              >
+                                {res.visibility || "Visible"}
+                              </span>
+                            </div>
+
+                            {res.courseTitle && (
+                              <p className="text-[10px] text-indigo-300/80 font-mono truncate">{res.courseTitle}</p>
+                            )}
+
+                            {res.fileName && (
+                              <div
+                                dir="auto"
+                                title={res.fileName}
+                                className="text-[11px] font-sans text-white/75 truncate bg-white/[0.02] border border-white/[0.05] rounded-lg px-2.5 py-1.5"
+                              >
+                                {res.fileName}
+                              </div>
+                            )}
+
+                            {res.description && (
+                              <p dir="auto" className="text-[11px] text-white/60 leading-relaxed line-clamp-3">
+                                {res.description}
+                              </p>
+                            )}
+                          </div>
+
+                          <div className="pt-3 border-t border-white/[0.04] flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2">
+                              {(res.hasUploadedFile || (res.downloadUrl && !/^https?:\/\//i.test(res.downloadUrl)) || res.fileUrl) && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleDownloadProtected(res.downloadUrl || res.fileUrl, res.fileName || res.title)}
+                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-indigo-300 text-[11px] font-bold transition-all cursor-pointer"
+                                >
+                                  <Download size={12} />
+                                  <span>Download</span>
+                                </button>
+                              )}
+                              {res.externalUrl && (
+                                <a
+                                  href={res.externalUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-cyan-300 text-[11px] font-bold"
+                                >
+                                  <ExternalLink size={11} />
+                                  <span>Link</span>
+                                </a>
+                              )}
+                            </div>
+
+                            <div className="flex items-center gap-1.5">
+                              <span className="text-[9px] font-mono text-white/35">{res.uploadedAt || res.uploadDate || ""}</span>
+                              <button
+                                type="button"
+                                onClick={() => handleOpenGlobalResourceModal(res)}
+                                className="p-1.5 rounded-lg bg-white/[0.04] hover:bg-indigo-500/20 text-white/60 hover:text-indigo-300 transition-colors cursor-pointer"
+                                title="Edit Resource"
+                              >
+                                <Edit3 size={12} />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteGlobalResource(res)}
+                                className="p-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 transition-colors cursor-pointer"
+                                title="Delete Resource"
+                              >
+                                <Trash2 size={12} />
+                              </button>
+                            </div>
+                          </div>
                         </div>
-                        <h4 className="text-xs font-bold text-white">{res.title}</h4>
-                        <p className="text-[10px] text-white/45 font-mono">{res.courseTitle}</p>
-                        {res.description && <p className="text-[11px] text-white/55 line-clamp-2">{res.description}</p>}
-                      </div>
-                      <div className="flex items-center justify-between gap-2 text-[10px] text-white/40 font-mono pt-2.5 border-t border-white/[0.05]">
-                        <span>{res.uploadedAt || res.uploadDate || ""}</span>
-                        <div className="flex items-center gap-2.5">
-                          {(res.hasUploadedFile || (res.downloadUrl && !/^https?:\/\//i.test(res.downloadUrl)) || res.fileUrl) && (
-                            <button
-                              type="button"
-                              onClick={() => handleDownloadProtected(res.downloadUrl || res.fileUrl, res.fileName || res.title)}
-                              className="text-emerald-400 hover:text-emerald-300 inline-flex items-center gap-1 font-bold cursor-pointer"
-                            >
-                              <Download size={11} />
-                              <span>Download</span>
-                            </button>
-                          )}
-                          {res.externalUrl && (
-                            <a
-                              href={res.externalUrl}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="text-indigo-400 hover:text-indigo-300 inline-flex items-center gap-1 font-bold"
-                            >
-                              <span>Open</span>
-                              <ExternalLink size={10} />
-                            </a>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
 
           {/* ========================================================================= */}
           {/* TAB 9: SETTINGS - 100% IDENTICAL TO STUDENT DASHBOARD SETTINGS SECTION    */}
@@ -5152,6 +5835,635 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
                     className="px-5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-black font-bold text-xs cursor-pointer"
                   >
                     Save Grade
+                  </button>
+                </div>
+              </form>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* ASSIGNMENT DETAILS, STUDENT SUBMISSIONS & GRADING MODAL */}
+      <AnimatePresence>
+        {selectedAssignmentModal && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-md">
+            <motion.div
+              initial={{ opacity: 0, scale: 0.96, y: 8 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.96, y: 8 }}
+              className="w-full max-w-5xl max-h-[90vh] bg-[#090a0f] border border-white/10 rounded-3xl shadow-2xl flex flex-col overflow-hidden text-left font-sans"
+            >
+              {/* Modal Header */}
+              <div className="px-6 py-4 border-b border-white/[0.08] flex items-start justify-between gap-4 bg-white/[0.01]">
+                <div className="space-y-1 min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-indigo-500/15 text-indigo-300 border border-indigo-500/30">
+                      {assignmentSubmissionsData?.assignment?.courseTitle || selectedAssignmentModal.courseTitle || "Course Assignment"}
+                    </span>
+                    <span className="text-[10px] font-mono text-white/50">
+                      Due: <strong className="text-white">{assignmentSubmissionsData?.assignment?.dueDate || selectedAssignmentModal.dueDate || "TBD"}</strong>
+                    </span>
+                    <span className="text-[10px] font-mono text-white/50">
+                      Max Score: <strong className="text-emerald-400">{assignmentSubmissionsData?.assignment?.maxPoints || selectedAssignmentModal.maxPoints || 100} pts</strong>
+                    </span>
+                  </div>
+                  <h3 dir="auto" className="text-base font-bold text-white truncate">
+                    {assignmentSubmissionsData?.assignment?.title || selectedAssignmentModal.title}
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedAssignmentModal(null);
+                    setAssignmentSubmissionsData(null);
+                    setSelectedStudentRow(null);
+                    setSubmissionGradeError(null);
+                  }}
+                  className="p-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] text-white/60 hover:text-white cursor-pointer"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+
+              {/* Modal Body */}
+              <div className="flex-1 overflow-y-auto p-6 space-y-5">
+                {isLoadingAssignmentSubmissions ? (
+                  <div className="py-16 flex flex-col items-center justify-center gap-3 text-white/50 text-xs font-mono">
+                    <RefreshCw size={22} className="animate-spin text-indigo-400" />
+                    <span>Loading enrolled students & submissions...</span>
+                  </div>
+                ) : !assignmentSubmissionsData ? (
+                  <div className="py-12 text-center text-xs text-rose-400">
+                    Unable to load assignment submission data.
+                  </div>
+                ) : (
+                  <>
+                    {/* Instructions & Teacher Attachments */}
+                    <div className="p-4 rounded-2xl bg-white/[0.02] border border-white/[0.06] space-y-3">
+                      {assignmentSubmissionsData.assignment?.description && (
+                        <p dir="auto" className="text-xs text-white/75 leading-relaxed whitespace-pre-wrap">
+                          {assignmentSubmissionsData.assignment.description}
+                        </p>
+                      )}
+                      {Array.isArray(assignmentSubmissionsData.assignment?.attachments) &&
+                        assignmentSubmissionsData.assignment.attachments.length > 0 && (
+                          <div className="flex flex-wrap items-center gap-2 pt-1">
+                            <span className="text-[10px] font-mono uppercase text-white/45">Reference Files:</span>
+                            {assignmentSubmissionsData.assignment.attachments.map((att: any) => (
+                              <button
+                                key={att.id}
+                                type="button"
+                                onClick={() => handleDownloadProtected(att.downloadUrl || att.fileUrl, att.fileName)}
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/[0.05] hover:bg-indigo-500/15 border border-white/10 text-[11px] font-sans text-cyan-300 cursor-pointer"
+                              >
+                                <Paperclip size={11} />
+                                <span dir="auto">{att.fileName}</span>
+                                <Download size={11} />
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                    </div>
+
+                    {/* Summary Metrics */}
+                    <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+                      <div className="p-3 rounded-xl bg-white/[0.02] border border-white/[0.06]">
+                        <span className="text-[10px] font-mono uppercase text-white/45 block">Enrolled</span>
+                        <span className="text-base font-extrabold text-white">{assignmentSubmissionsData.summary?.totalEnrolled ?? 0}</span>
+                      </div>
+                      <div className="p-3 rounded-xl bg-white/[0.02] border border-white/[0.06]">
+                        <span className="text-[10px] font-mono uppercase text-white/45 block">Submitted</span>
+                        <span className="text-base font-extrabold text-indigo-300">{assignmentSubmissionsData.summary?.submittedCount ?? 0}</span>
+                      </div>
+                      <div className="p-3 rounded-xl bg-white/[0.02] border border-white/[0.06]">
+                        <span className="text-[10px] font-mono uppercase text-white/45 block">Late</span>
+                        <span className="text-base font-extrabold text-amber-300">{assignmentSubmissionsData.summary?.lateCount ?? 0}</span>
+                      </div>
+                      <div className="p-3 rounded-xl bg-white/[0.02] border border-white/[0.06]">
+                        <span className="text-[10px] font-mono uppercase text-white/45 block">Graded</span>
+                        <span className="text-base font-extrabold text-emerald-400">{assignmentSubmissionsData.summary?.gradedCount ?? 0}</span>
+                      </div>
+                      <div className="p-3 rounded-xl bg-white/[0.02] border border-white/[0.06]">
+                        <span className="text-[10px] font-mono uppercase text-white/45 block">Not Submitted</span>
+                        <span className="text-base font-extrabold text-white/60">{assignmentSubmissionsData.summary?.notSubmittedCount ?? 0}</span>
+                      </div>
+                    </div>
+
+                    {/* Split View: Student Roster (Left) & Submission Inspector + Grading Form (Right) */}
+                    <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+                      {/* Enrolled Student Roster */}
+                      <div className="lg:col-span-5 space-y-2 max-h-[380px] overflow-y-auto pr-1">
+                        {(assignmentSubmissionsData.submissions || []).length === 0 ? (
+                          <div className="p-8 text-center rounded-2xl bg-white/[0.02] border border-white/[0.06] text-xs text-white/45">
+                            No students are currently enrolled in this course.
+                          </div>
+                        ) : (
+                          (assignmentSubmissionsData.submissions || []).map((row: any) => {
+                            const isSelected = selectedStudentRow && String(selectedStudentRow.studentId) === String(row.studentId);
+                            const statusBadge =
+                              row.status === "Graded"
+                                ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/30"
+                                : row.status === "Late submission"
+                                  ? "bg-amber-500/15 text-amber-300 border-amber-500/30"
+                                  : row.status === "Submitted"
+                                    ? "bg-indigo-500/15 text-indigo-300 border-indigo-500/30"
+                                    : "bg-white/5 text-white/45 border-white/10";
+                            return (
+                              <button
+                                key={row.studentId}
+                                type="button"
+                                onClick={() => handleSelectStudentSubmissionRow(row)}
+                                className={`w-full text-left p-3.5 rounded-2xl border transition-all cursor-pointer space-y-1.5 ${
+                                  isSelected
+                                    ? "bg-indigo-500/10 border-indigo-500/45"
+                                    : "bg-white/[0.02] border-white/[0.06] hover:border-white/20"
+                                }`}
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <span dir="auto" className="text-xs font-bold text-white truncate">
+                                    {row.studentName}
+                                  </span>
+                                  <span className={`px-2 py-0.5 rounded-full text-[9px] font-mono font-bold border shrink-0 ${statusBadge}`}>
+                                    {row.status}
+                                  </span>
+                                </div>
+                                <div className="flex items-center justify-between gap-2 text-[10px] font-mono text-white/45">
+                                  <span className="truncate">{row.studentEmail}</span>
+                                  {row.grade !== null && row.grade !== undefined ? (
+                                    <span className="text-emerald-400 font-bold shrink-0">
+                                      {row.grade} / {assignmentSubmissionsData.assignment?.maxPoints || 100}
+                                    </span>
+                                  ) : row.submittedAt ? (
+                                    <span className="shrink-0">{String(row.submittedAt).slice(0, 10)}</span>
+                                  ) : null}
+                                </div>
+                              </button>
+                            );
+                          })
+                        )}
+                      </div>
+
+                      {/* Submission Inspector & Grading Panel */}
+                      <div className="lg:col-span-7 p-5 rounded-2xl bg-white/[0.02] border border-white/[0.06] space-y-4">
+                        {!selectedStudentRow ? (
+                          <div className="h-full min-h-[260px] flex flex-col items-center justify-center text-center text-white/45 text-xs space-y-2">
+                            <Users size={24} className="text-white/25" />
+                            <p>Select a student from the list to inspect their submission and record a grade.</p>
+                          </div>
+                        ) : !selectedStudentRow.submissionId ? (
+                          <div className="space-y-3">
+                            <div className="pb-3 border-b border-white/[0.06]">
+                              <h4 dir="auto" className="text-sm font-bold text-white">{selectedStudentRow.studentName}</h4>
+                              <p className="text-[11px] font-mono text-white/45">{selectedStudentRow.studentEmail}</p>
+                            </div>
+                            <div className="py-10 text-center space-y-2 text-white/45 text-xs">
+                              <Clock size={22} className="mx-auto text-white/25" />
+                              <p className="font-bold text-white/70">Not Submitted Yet</p>
+                              <p className="text-[11px] max-w-xs mx-auto">
+                                This student has not uploaded a submission for this assignment yet. Grading will unlock once they submit their work.
+                              </p>
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="space-y-4">
+                            <div className="pb-3 border-b border-white/[0.06] flex flex-wrap items-start justify-between gap-2">
+                              <div>
+                                <h4 dir="auto" className="text-sm font-bold text-white">{selectedStudentRow.studentName}</h4>
+                                <p className="text-[11px] font-mono text-white/45">
+                                  Submitted: {selectedStudentRow.submittedAt ? String(selectedStudentRow.submittedAt).replace("T", " ").slice(0, 16) : "—"}
+                                </p>
+                              </div>
+                              <span
+                                className={`px-2.5 py-1 rounded-full text-[10px] font-mono font-bold border ${
+                                  selectedStudentRow.status === "Graded"
+                                    ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/30"
+                                    : selectedStudentRow.status === "Late submission"
+                                      ? "bg-amber-500/15 text-amber-300 border-amber-500/30"
+                                      : "bg-indigo-500/15 text-indigo-300 border-indigo-500/30"
+                                }`}
+                              >
+                                {selectedStudentRow.status}
+                              </span>
+                            </div>
+
+                            {/* Submitted Content */}
+                            <div className="space-y-2.5">
+                              {selectedStudentRow.notes && (
+                                <div className="p-3 rounded-xl bg-black/35 border border-white/[0.06] space-y-1">
+                                  <span className="text-[10px] font-mono uppercase text-white/45 block">Student Notes / Answer</span>
+                                  <p dir="auto" className="text-xs text-white/85 whitespace-pre-wrap leading-relaxed">
+                                    {selectedStudentRow.notes}
+                                  </p>
+                                </div>
+                              )}
+
+                              {selectedStudentRow.githubUrl && (
+                                <div className="flex items-center justify-between gap-2 p-3 rounded-xl bg-black/35 border border-white/[0.06] text-xs">
+                                  <span className="text-white/50 font-mono text-[11px]">Submission Link:</span>
+                                  <a
+                                    href={selectedStudentRow.githubUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="text-cyan-400 hover:underline inline-flex items-center gap-1 truncate max-w-[300px]"
+                                  >
+                                    <span className="truncate">{selectedStudentRow.githubUrl}</span>
+                                    <ExternalLink size={11} className="shrink-0" />
+                                  </a>
+                                </div>
+                              )}
+
+                              {selectedStudentRow.submittedFileUrl && (
+                                <div className="flex items-center justify-between gap-3 p-3 rounded-xl bg-black/35 border border-white/[0.06]">
+                                  <div className="min-w-0">
+                                    <span className="text-[10px] font-mono uppercase text-white/45 block">Uploaded Submission File</span>
+                                    <span dir="auto" className="text-xs text-white/90 font-sans truncate block">
+                                      {selectedStudentRow.submittedFileName || "student-submission"}
+                                    </span>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleDownloadProtected(
+                                        selectedStudentRow.submittedFileUrl,
+                                        selectedStudentRow.submittedFileName || "submission"
+                                      )
+                                    }
+                                    className="px-3 py-1.5 rounded-xl bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/30 text-indigo-300 text-xs font-bold inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+                                  >
+                                    <Download size={12} />
+                                    <span>Download</span>
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+
+                            {/* Grading Form */}
+                            <form onSubmit={handleSaveSubmissionGrade} className="pt-3 border-t border-white/[0.06] space-y-3 text-xs">
+                              {submissionGradeError && (
+                                <div className="p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/25 text-rose-300 text-xs flex items-center gap-2">
+                                  <AlertCircle size={14} className="shrink-0" />
+                                  <span>{submissionGradeError}</span>
+                                </div>
+                              )}
+
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                <div>
+                                  <label className="text-[11px] text-white/70 font-bold block mb-1">
+                                    Score (0 – {assignmentSubmissionsData.assignment?.maxPoints || 100})
+                                  </label>
+                                  <input
+                                    type="number"
+                                    step="0.5"
+                                    min={0}
+                                    max={assignmentSubmissionsData.assignment?.maxPoints || 100}
+                                    required
+                                    value={submissionGradeInput}
+                                    onChange={(e) => setSubmissionGradeInput(e.target.value)}
+                                    placeholder={`0 to ${assignmentSubmissionsData.assignment?.maxPoints || 100}`}
+                                    className="w-full bg-black/40 border border-white/10 rounded-xl px-3 py-2 text-white font-mono text-sm focus:outline-none focus:border-emerald-500"
+                                  />
+                                </div>
+                                <div className="flex flex-col justify-end text-[11px] font-mono text-white/45 pb-2">
+                                  {selectedStudentRow.gradedAt
+                                    ? `Last graded: ${String(selectedStudentRow.gradedAt).replace("T", " ").slice(0, 16)}`
+                                    : "Not yet graded"}
+                                </div>
+                              </div>
+
+                              <div>
+                                <label className="text-[11px] text-white/70 font-bold block mb-1">
+                                  Feedback / Comment (Optional)
+                                </label>
+                                <textarea
+                                  rows={3}
+                                  dir="auto"
+                                  value={submissionFeedbackInput}
+                                  onChange={(e) => setSubmissionFeedbackInput(e.target.value)}
+                                  placeholder="Provide constructive feedback for the student..."
+                                  className="w-full bg-black/40 border border-white/10 rounded-xl px-3 py-2 text-white leading-relaxed focus:outline-none focus:border-emerald-500"
+                                />
+                              </div>
+
+                              <div className="flex justify-end">
+                                <button
+                                  type="submit"
+                                  disabled={isSavingSubmissionGrade}
+                                  className="px-5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-black font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer"
+                                >
+                                  <CheckCircle2 size={14} />
+                                  <span>{isSavingSubmissionGrade ? "Saving Grade..." : "Save Grade & Feedback"}</span>
+                                </button>
+                              </div>
+                            </form>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </>
+                )}
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* STANDALONE TEACHER RESOURCE UPLOAD / EDIT MODAL */}
+      <AnimatePresence>
+        {showGlobalResourceModal && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm">
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.95 }}
+              className="w-full max-w-lg bg-[#090a0d] border border-white/10 rounded-2xl p-6 space-y-4 shadow-2xl text-left font-sans"
+            >
+              <div className="flex items-center justify-between border-b border-white/[0.08] pb-3">
+                <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                  <Upload size={16} className="text-indigo-400" />
+                  <span>{editingGlobalResource ? "Edit Course Resource" : "Upload Course Resource"}</span>
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setShowGlobalResourceModal(false)}
+                  className="text-white/40 hover:text-white cursor-pointer"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+
+              <form onSubmit={handleSaveGlobalResource} className="space-y-3 text-xs">
+                {globalResourceError && (
+                  <div className="p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/25 text-rose-300 text-xs">
+                    {globalResourceError}
+                  </div>
+                )}
+
+                <div>
+                  <label className="text-[11px] font-mono text-white/55 block mb-1">Assigned Course *</label>
+                  <select
+                    required
+                    disabled={Boolean(editingGlobalResource)}
+                    value={globalResourceForm.courseId}
+                    onChange={(e) => setGlobalResourceForm((prev) => ({ ...prev, courseId: e.target.value }))}
+                    className="w-full bg-[#0d0e14] border border-white/10 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-indigo-500 disabled:opacity-60"
+                  >
+                    {courses.map((c: any) => (
+                      <option key={c.id} value={c.id} className="bg-[#0d0e14]">
+                        {c.title}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="text-[11px] font-mono text-white/55 block mb-1">Resource Title *</label>
+                  <input
+                    type="text"
+                    dir="auto"
+                    required
+                    value={globalResourceForm.title}
+                    onChange={(e) => setGlobalResourceForm((prev) => ({ ...prev, title: e.target.value }))}
+                    placeholder="e.g. Week 3 Slides or برنامه امتحانات"
+                    className="w-full bg-white/[0.03] border border-white/10 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-indigo-500"
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="text-[11px] font-mono text-white/55 block mb-1">File Category</label>
+                    <select
+                      value={globalResourceForm.fileType}
+                      onChange={(e) => setGlobalResourceForm((prev) => ({ ...prev, fileType: e.target.value }))}
+                      className="w-full bg-[#0d0e14] border border-white/10 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-indigo-500"
+                    >
+                      <option value="pdf">PDF Document</option>
+                      <option value="doc">Word / Document</option>
+                      <option value="slides">PowerPoint / Slides</option>
+                      <option value="excel">Excel / Spreadsheet</option>
+                      <option value="image">Diagram / Image</option>
+                      <option value="video">Video Lecture</option>
+                      <option value="audio">Audio Recording</option>
+                      <option value="archive">ZIP / Archive</option>
+                      <option value="code">Code / Exercise</option>
+                      <option value="link">External Link</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-mono text-white/55 block mb-1">Visibility</label>
+                    <select
+                      value={globalResourceForm.visibility}
+                      onChange={(e) => setGlobalResourceForm((prev) => ({ ...prev, visibility: e.target.value }))}
+                      className="w-full bg-[#0d0e14] border border-white/10 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-indigo-500"
+                    >
+                      <option value="Visible">Visible to Enrolled Students</option>
+                      <option value="Hidden">Hidden (Instructor Only)</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="text-[11px] font-mono text-white/55 block mb-1">
+                    {editingGlobalResource ? "Replace File (Optional)" : "Upload File from Computer"}
+                  </label>
+                  <label className="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-white/[0.03] hover:bg-white/[0.06] border border-dashed border-indigo-500/40 text-xs text-white/80 cursor-pointer">
+                    <span dir="auto" className="truncate">
+                      {globalResourceFile
+                        ? globalResourceFile.name
+                        : "Choose file (PDF, Word, PPT, Excel, Image, Video, Audio, ZIP...)"}
+                    </span>
+                    <Upload size={14} className="text-indigo-400 shrink-0" />
+                    <input
+                      type="file"
+                      className="hidden"
+                      accept=".pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.zip,.rar,.7z,.tar,.gz,.txt,.md,.csv,.jpg,.jpeg,.png,.webp,.gif,.svg,.mp4,.webm,.mov,.mp3,.wav,.ogg,.m4a,.js,.ts,.py,.html,.css,.json"
+                      onChange={(e) => setGlobalResourceFile(e.target.files?.[0] || null)}
+                    />
+                  </label>
+                </div>
+
+                <div>
+                  <label className="text-[11px] font-mono text-white/55 block mb-1">Or External URL (Optional)</label>
+                  <input
+                    type="url"
+                    value={globalResourceForm.externalUrl}
+                    onChange={(e) => setGlobalResourceForm((prev) => ({ ...prev, externalUrl: e.target.value }))}
+                    placeholder="https://..."
+                    className="w-full bg-white/[0.03] border border-white/10 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-indigo-500"
+                  />
+                </div>
+
+                <div>
+                  <label className="text-[11px] font-mono text-white/55 block mb-1">Description (Optional)</label>
+                  <textarea
+                    rows={2}
+                    dir="auto"
+                    value={globalResourceForm.description}
+                    onChange={(e) => setGlobalResourceForm((prev) => ({ ...prev, description: e.target.value }))}
+                    placeholder="Short description or learning notes..."
+                    className="w-full bg-white/[0.03] border border-white/10 rounded-xl px-3 py-2 text-white resize-none focus:outline-none focus:border-indigo-500"
+                  />
+                </div>
+
+                <div className="flex justify-end gap-2 pt-3 border-t border-white/[0.06]">
+                  <button
+                    type="button"
+                    onClick={() => setShowGlobalResourceModal(false)}
+                    className="px-4 py-2 rounded-xl text-xs text-white/60 hover:text-white cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isSavingGlobalResource}
+                    className="px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white font-bold text-xs cursor-pointer"
+                  >
+                    {isSavingGlobalResource
+                      ? "Saving..."
+                      : editingGlobalResource
+                        ? "Update Resource"
+                        : "Upload Resource"}
+                  </button>
+                </div>
+              </form>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* TEACHER CREATE SUPPORT TICKET MODAL */}
+      <AnimatePresence>
+        {showCreateTicketModal && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm">
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.95 }}
+              className="w-full max-w-lg bg-[#090a0d] border border-white/10 rounded-2xl p-6 space-y-4 shadow-2xl text-left font-sans"
+            >
+              <div className="flex items-center justify-between border-b border-white/[0.08] pb-3">
+                <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                  <Ticket size={16} className="text-indigo-400" />
+                  <span>Create Support Ticket to Academy Admin</span>
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setShowCreateTicketModal(false)}
+                  className="text-white/40 hover:text-white cursor-pointer"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+
+              <form onSubmit={handleCreateTeacherTicket} className="space-y-3 text-xs">
+                {createTicketError && (
+                  <div className="p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/25 text-rose-300 text-xs">
+                    {createTicketError}
+                  </div>
+                )}
+
+                <div>
+                  <label className="text-[11px] font-mono text-white/55 block mb-1">Subject *</label>
+                  <input
+                    type="text"
+                    dir="auto"
+                    required
+                    value={newTicketForm.subject}
+                    onChange={(e) => setNewTicketForm((prev) => ({ ...prev, subject: e.target.value }))}
+                    placeholder="Brief summary of your issue or request..."
+                    className="w-full bg-white/[0.03] border border-white/10 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-indigo-500"
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="text-[11px] font-mono text-white/55 block mb-1">Category</label>
+                    <select
+                      value={newTicketForm.category}
+                      onChange={(e) => setNewTicketForm((prev) => ({ ...prev, category: e.target.value }))}
+                      className="w-full bg-[#0d0e14] border border-white/10 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-indigo-500"
+                    >
+                      <option value="General Support">General Support</option>
+                      <option value="Technical Issue">Technical Issue</option>
+                      <option value="Course Approval">Course Approval</option>
+                      <option value="Scheduling">Scheduling & Sessions</option>
+                      <option value="Student Issue">Student / Enrollment Issue</option>
+                      <option value="Account / Billing">Account & Payout</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-mono text-white/55 block mb-1">Priority</label>
+                    <select
+                      value={newTicketForm.priority}
+                      onChange={(e) => setNewTicketForm((prev) => ({ ...prev, priority: e.target.value }))}
+                      className="w-full bg-[#0d0e14] border border-white/10 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-indigo-500"
+                    >
+                      <option value="Low">Low</option>
+                      <option value="Normal">Normal</option>
+                      <option value="High">High</option>
+                      <option value="Urgent">Urgent</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="text-[11px] font-mono text-white/55 block mb-1">Related Course (Optional)</label>
+                  <select
+                    value={newTicketForm.courseId}
+                    onChange={(e) => setNewTicketForm((prev) => ({ ...prev, courseId: e.target.value }))}
+                    className="w-full bg-[#0d0e14] border border-white/10 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-indigo-500"
+                  >
+                    <option value="">Not linked to a specific course</option>
+                    {[...courses, ...proposedCourses].map((c: any) => (
+                      <option key={c.id} value={c.id} className="bg-[#0d0e14]">
+                        {c.title}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="text-[11px] font-mono text-white/55 block mb-1">Message / Details *</label>
+                  <textarea
+                    rows={4}
+                    dir="auto"
+                    required
+                    value={newTicketForm.message}
+                    onChange={(e) => setNewTicketForm((prev) => ({ ...prev, message: e.target.value }))}
+                    placeholder="Describe your question or issue in detail. Only you and Academy Administrators can view this ticket."
+                    className="w-full bg-white/[0.03] border border-white/10 rounded-xl px-3 py-2 text-white leading-relaxed focus:outline-none focus:border-indigo-500"
+                  />
+                </div>
+
+                <div>
+                  <label className="text-[11px] font-mono text-white/55 block mb-1">Attachment (Optional)</label>
+                  <label className="flex items-center justify-between gap-2 px-3.5 py-2 rounded-xl bg-white/[0.03] hover:bg-white/[0.06] border border-dashed border-white/15 text-xs text-white/75 cursor-pointer">
+                    <span dir="auto" className="truncate">
+                      {newTicketFile ? newTicketFile.name : "Attach a screenshot or document (Optional)"}
+                    </span>
+                    <Paperclip size={14} className="text-indigo-400 shrink-0" />
+                    <input
+                      type="file"
+                      className="hidden"
+                      onChange={(e) => setNewTicketFile(e.target.files?.[0] || null)}
+                    />
+                  </label>
+                </div>
+
+                <div className="flex justify-end gap-2 pt-3 border-t border-white/[0.06]">
+                  <button
+                    type="button"
+                    onClick={() => setShowCreateTicketModal(false)}
+                    className="px-4 py-2 rounded-xl text-xs text-white/60 hover:text-white cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isCreatingTicket}
+                    className="px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Send size={13} />
+                    <span>{isCreatingTicket ? "Submitting..." : "Submit Support Ticket"}</span>
                   </button>
                 </div>
               </form>

@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useMemo } from "react";
 import { motion, AnimatePresence, useMotionValue, useSpring, useScroll, useTransform } from "motion/react";
+import { CourseCoverImage } from "./common/CourseCoverImage";
 import {
   Sparkles,
   ArrowRight,
@@ -898,14 +899,15 @@ export default function LandingView({
                   >
                     <div>
                       {/* Top Row: Course Image + Actions */}
-                      <div className="relative aspect-[16/9] w-full rounded-2xl overflow-hidden mb-6 border border-white/[0.04] bg-neutral-900 shadow-md">
-                        <img
-                          src={cls.courseImage}
-                          alt={courseTitle}
-                          referrerPolicy="no-referrer"
-                          className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-700 brightness-90 contrast-[1.05]"
-                        />
-                        <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/20 to-transparent" />
+                      <CourseCoverImage
+                        src={cls.courseImage}
+                        alt={courseTitle}
+                        heightClass="h-48 sm:h-56"
+                        roundedClass="rounded-2xl"
+                        className="mb-6 border border-white/[0.06] shadow-md"
+                        imgClassName="group-hover:scale-[1.02] transition-transform duration-500"
+                      >
+                        <div className="absolute inset-0 bg-gradient-to-t from-black/65 via-transparent to-transparent pointer-events-none" />
                         
                         {/* Status Badge */}
                         <div className="absolute top-3 left-3">
@@ -949,7 +951,7 @@ export default function LandingView({
                             </button>
                           )}
                         </div>
-                      </div>
+                      </CourseCoverImage>
 
                       {/* Title & Short Description under course title as requested */}
                       <div className="space-y-2 text-left mb-5">

@@ -1669,8 +1669,10 @@ export default function HomepageManagementTab({ showCustomToast }: HomepageManag
                     className="p-4 flex items-center justify-between cursor-pointer select-none"
                   >
                     <div className="flex items-center gap-3.5 min-w-0">
-                      <div className="w-14 h-10 rounded-lg overflow-hidden border border-white/10 shrink-0 bg-zinc-900">
-                        <img src={cls.courseImage} alt={cls.courseName} className="w-full h-full object-cover" />
+                      <div className="relative w-16 h-11 rounded-lg overflow-hidden border border-white/10 shrink-0 bg-[#0d0d14]">
+                        <div className="absolute inset-0 flex items-center justify-center p-0.5">
+                          <img src={cls.courseImage} alt={cls.courseName} referrerPolicy="no-referrer" className="w-full h-full object-contain object-center" />
+                        </div>
                       </div>
                       <div className="min-w-0">
                         <div className="flex items-center gap-2">

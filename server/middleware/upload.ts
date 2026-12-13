@@ -3,6 +3,7 @@ import path from "path";
 import fs from "fs";
 import crypto from "crypto";
 import { Request, Response, NextFunction, RequestHandler } from "express";
+import { normalizeUploadedFilename } from "../utils/filenameUtils";
 
 export const UPLOAD_ROOT = path.resolve(process.cwd(), process.env.UPLOAD_DIR || "uploads");
 
@@ -68,6 +69,7 @@ function createStorage(subfolder: string) {
       cb(null, dest);
     },
     filename: (_req, file, cb) => {
+      file.originalname = normalizeUploadedFilename(file.originalname);
       const ext = path.extname(file.originalname).toLowerCase().replace(/[^a-z0-9.]/g, "");
       const randomHex = crypto.randomBytes(16).toString("hex");
       cb(null, `${randomHex}${ext}`);
@@ -77,6 +79,7 @@ function createStorage(subfolder: string) {
 
 function createStrictFilter(allowedMap: Record<string, string[]>, label: string) {
   return (_req: any, file: Express.Multer.File, cb: multer.FileFilterCallback) => {
+    file.originalname = normalizeUploadedFilename(file.originalname);
     const ext = path.extname(file.originalname || "").toLowerCase();
     const mime = String(file.mimetype || "").toLowerCase().split(";")[0].trim();
 
@@ -152,7 +155,25 @@ export const uploadTicketAttachment = multer({
 export function handleUpload(multerMiddleware: RequestHandler): RequestHandler {
   return (req: Request, res: Response, next: NextFunction) => {
     multerMiddleware(req, res, (err: any) => {
-      if (!err) return next();
+      if (!err) {
+        if (req.file) {
+          req.file.originalname = normalizeUploadedFilename(req.file.originalname);
+        }
+        if (Array.isArray(req.files)) {
+          for (const f of req.files) {
+            f.originalname = normalizeUploadedFilename(f.originalname);
+          }
+        } else if (req.files && typeof req.files === "object") {
+          for (const list of Object.values(req.files)) {
+            if (Array.isArray(list)) {
+              for (const f of list) {
+                f.originalname = normalizeUploadedFilename(f.originalname);
+              }
+            }
+          }
+        }
+        return next();
+      }
       if (err instanceof multer.MulterError) {
         if (err.code === "LIMIT_FILE_SIZE") {
           return res.status(400).json({

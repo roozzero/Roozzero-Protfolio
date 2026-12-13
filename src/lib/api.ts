@@ -90,6 +90,61 @@ async function request<T>(endpoint: string, options: RequestInit = {}): Promise<
   return data;
 }
 
+/**
+ * Authenticated protected file download with full RFC 5987 UTF-8 filename extraction
+ * (preserves Persian and Unicode filenames).
+ */
+export async function downloadProtectedFile(downloadUrl: string, fallbackName = "download"): Promise<void> {
+  if (!downloadUrl) return;
+  if (/^https?:\/\//i.test(downloadUrl)) {
+    window.open(downloadUrl, "_blank", "noopener,noreferrer");
+    return;
+  }
+
+  const headers = new Headers();
+  const token = getAuthToken();
+  if (token) {
+    headers.set("Authorization", `Bearer ${token}`);
+  }
+
+  const res = await fetch(downloadUrl, {
+    method: "GET",
+    headers,
+    credentials: "include"
+  });
+
+  if (!res.ok) {
+    const errData = await res.json().catch(() => ({}));
+    throw new Error(errData?.error?.message || `Download failed (${res.status})`);
+  }
+
+  let fileName = fallbackName;
+  const cd = res.headers.get("Content-Disposition") || "";
+  const utf8Match = cd.match(/filename\*\s*=\s*UTF-8''([^;]+)/i);
+  if (utf8Match?.[1]) {
+    try {
+      fileName = decodeURIComponent(utf8Match[1].trim());
+    } catch {
+      fileName = fallbackName;
+    }
+  } else {
+    const asciiMatch = cd.match(/filename\s*=\s*"?([^";]+)"?/i);
+    if (asciiMatch?.[1]) {
+      fileName = asciiMatch[1].trim();
+    }
+  }
+
+  const blob = await res.blob();
+  const blobUrl = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = blobUrl;
+  a.download = fileName || "download";
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(blobUrl), 5000);
+}
+
 // -------------------------------------------------------------
 // Authentication API
 // -------------------------------------------------------------
@@ -388,6 +443,12 @@ export const teacherApi = {
     return request<{ success: boolean; data: any[] }>("/teacher/assignments");
   },
 
+  async getAssignmentSubmissions(assignmentId: string) {
+    return request<{ success: boolean; data: { assignment: any; submissions: any[] } }>(
+      `/teacher/assignments/${encodeURIComponent(assignmentId)}/submissions`
+    );
+  },
+
   async getDiscussions() {
     return request<{ success: boolean; data: any[] }>("/teacher/discussions");
   },
@@ -399,8 +460,13 @@ export const teacherApi = {
     });
   },
 
-  async getResources() {
-    return request<{ success: boolean; data: any[] }>("/teacher/resources");
+  async getResources(params?: { search?: string; fileType?: string; courseId?: string }) {
+    const q = new URLSearchParams();
+    if (params?.search) q.set("search", params.search);
+    if (params?.fileType && params.fileType !== "all") q.set("fileType", params.fileType);
+    if (params?.courseId && params.courseId !== "all") q.set("courseId", params.courseId);
+    const qs = q.toString() ? `?${q.toString()}` : "";
+    return request<{ success: boolean; data: any[] }>(`/teacher/resources${qs}`);
   },
 
   async createSession(courseId: string, data: any) {
@@ -478,10 +544,19 @@ export const teacherApi = {
     });
   },
 
-  async getTickets(params?: { courseId?: string; status?: string }) {
+  async createTicket(payload: FormData | { subject: string; message: string; category?: string; priority?: string; courseId?: string }) {
+    const isFormData = payload instanceof FormData;
+    return request<{ success: boolean; data: any; message?: string }>("/teacher/tickets", {
+      method: "POST",
+      body: isFormData ? payload : JSON.stringify(payload)
+    });
+  },
+
+  async getTickets(params?: { courseId?: string; status?: string; ticketType?: string }) {
     const q = new URLSearchParams();
     if (params?.courseId && params.courseId !== "all") q.set("courseId", params.courseId);
     if (params?.status && params.status !== "all") q.set("status", params.status);
+    if (params?.ticketType && params.ticketType !== "all") q.set("ticketType", params.ticketType);
     const qs = q.toString() ? `?${q.toString()}` : "";
     return request<{ success: boolean; data: any[] }>(`/teacher/tickets${qs}`);
   },
@@ -1152,6 +1227,43 @@ export const adminApi = {
   async deleteExam(id: string) {
     return request<{ success: boolean; message: string }>(`/admin/exams/${id}`, {
       method: "DELETE"
+    });
+  },
+
+  async getResources(params?: { search?: string; fileType?: string; courseId?: string }) {
+    const q = new URLSearchParams();
+    if (params?.search) q.set("search", params.search);
+    if (params?.fileType && params.fileType !== "all") q.set("fileType", params.fileType);
+    if (params?.courseId && params.courseId !== "all") q.set("courseId", params.courseId);
+    const qs = q.toString() ? `?${q.toString()}` : "";
+    return request<{ success: boolean; data: any[] }>(`/admin/resources${qs}`);
+  },
+
+  async getTickets(params?: { ticketType?: string; status?: string; search?: string }) {
+    const q = new URLSearchParams();
+    if (params?.ticketType && params.ticketType !== "all") q.set("ticketType", params.ticketType);
+    if (params?.status && params.status !== "all") q.set("status", params.status);
+    if (params?.search) q.set("search", params.search);
+    const qs = q.toString() ? `?${q.toString()}` : "";
+    return request<{ success: boolean; data: any[] }>(`/admin/tickets${qs}`);
+  },
+
+  async getTicketById(id: string) {
+    return request<{ success: boolean; data: any }>(`/admin/tickets/${encodeURIComponent(id)}`);
+  },
+
+  async replyTicket(id: string, payload: FormData | { message: string }) {
+    const isFormData = payload instanceof FormData;
+    return request<{ success: boolean; data: any }>(`/admin/tickets/${encodeURIComponent(id)}/reply`, {
+      method: "POST",
+      body: isFormData ? payload : JSON.stringify(payload)
+    });
+  },
+
+  async updateTicketStatus(id: string, status: "Open" | "Waiting for Teacher" | "Waiting for Student" | "Resolved" | "Closed") {
+    return request<{ success: boolean; data: { id: string; status: string }; message?: string }>(`/admin/tickets/${encodeURIComponent(id)}/status`, {
+      method: "PATCH",
+      body: JSON.stringify({ status })
     });
   }
 };

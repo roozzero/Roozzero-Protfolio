@@ -9,11 +9,18 @@ import {
 } from "lucide-react";
 import { CourseRequest, Enrollment, AdminUser } from "./AdminDashboard/types";
 import { Course, Student } from "../types/teacher";
-import { adminApi, teacherApi } from "../lib/api";
+import { adminApi, teacherApi, downloadProtectedFile } from "../lib/api";
 import { getSessionAvailability } from "../lib/sessionWindow";
 import ImageCropperModal from "./common/ImageCropperModal";
 import CourseSyllabusModal, { SyllabusItem } from "./common/CourseSyllabusModal";
 import DeleteConfirmModal from "./common/DeleteConfirmModal";
+import { CourseCoverImage } from "./common/CourseCoverImage";
+import {
+  ResourceFilterBar,
+  ResourceFileCategory,
+  filterResourcesList,
+  getResourceIconBadge
+} from "./common/ResourceFilterBar";
 
 interface AcademicTabProps {
   courses: any[];
@@ -93,6 +100,8 @@ export default function AcademicTab({
   const [courseWorkspaceTab, setCourseWorkspaceTab] = useState<
     "overview" | "students" | "syllabus" | "sessions" | "resources" | "assignments" | "discussions" | "feedback"
   >("overview");
+  const [resourceSearch, setResourceSearch] = useState("");
+  const [resourceTypeFilter, setResourceTypeFilter] = useState<ResourceFileCategory>("all");
 
   // Load course full details when selected
   const loadSelectedCourseDetail = async (courseId: string) => {
@@ -132,26 +141,8 @@ export default function AcademicTab({
 
   const handleDownloadProtected = async (url: string, fallbackName: string) => {
     if (!url) return;
-    if (/^https?:\/\//i.test(url)) {
-      window.open(url, "_blank", "noopener,noreferrer");
-      return;
-    }
     try {
-      const token = localStorage.getItem("roozzero_token") || localStorage.getItem("roozzero_auth_token") || "";
-      const resp = await fetch(url, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
-      if (!resp.ok) {
-        const errBody = await resp.json().catch(() => ({}));
-        throw new Error(errBody?.message || "Failed to download file.");
-      }
-      const blob = await resp.blob();
-      const blobUrl = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = blobUrl;
-      a.download = fallbackName;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(blobUrl);
+      await downloadProtectedFile(url, fallbackName);
     } catch (err: any) {
       showCustomToast?.(err?.message || "Failed to download file.", "warning");
     }
@@ -1361,114 +1352,111 @@ export default function AcademicTab({
             })}
           </div>
 
-          {/* TAB 1: OVERVIEW & INSTRUCTOR (Equal-Height Two-Column Layout) */}
+          {/* TAB 1: COURSE INFO (Aligned with Teacher Course Info layout + Admin controls) */}
           {courseWorkspaceTab === "overview" && (
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-stretch animate-fade-in">
-              <div className="lg:col-span-2 flex flex-col h-full">
-                <div className="flex-1 flex flex-col justify-between p-6 rounded-3xl bg-[#08080c] border border-white/[0.06] space-y-5">
-                  <div className="space-y-4">
-                    <h3 className="text-sm font-bold text-white flex items-center gap-2 border-b border-white/[0.04] pb-3">
-                      <BookOpen size={16} className="text-indigo-400" />
-                      <span>Course Curriculum Description</span>
-                    </h3>
-                    <p dir="auto" className="text-xs text-white/75 leading-relaxed whitespace-pre-wrap font-sans">
-                      {courseDetailData?.description || currentCourse.description || "No detailed syllabus description specified for this course yet."}
-                    </p>
-                  </div>
+              {/* Left Column: Course Cover Image + Key-Value Metadata + Publishing Control */}
+              <div className="bg-[#08080c] border border-white/[0.06] rounded-3xl p-5 flex flex-col justify-between gap-4">
+                <div className="space-y-4">
+                  <CourseCoverImage
+                    src={currentCourse.image || currentCourse.courseImage}
+                    alt={currentCourse.title || currentCourse.courseName}
+                    heightClass="h-48 sm:h-52"
+                    roundedClass="rounded-2xl"
+                  />
 
-                  {/* Polished Course Details & Pricing Summary Block */}
-                  <div className="p-4 rounded-2xl bg-white/[0.02] border border-white/[0.06] space-y-3">
-                    <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-white/[0.05]">
-                      <div className="flex items-center gap-2">
-                        <span className="text-[10px] font-mono uppercase tracking-wider text-white/45">Course Tuition / Fee</span>
-                      </div>
-                      <span className="px-3 py-1 rounded-xl bg-indigo-500/15 border border-indigo-500/30 text-indigo-300 font-mono font-extrabold text-xs">
-                        {currentCourse.price || "Free"}
+                  <div className="space-y-2 text-xs">
+                    <div className="flex justify-between gap-2 text-white/60">
+                      <span>Category</span>
+                      <span className="text-white font-semibold truncate">{currentCourse.categoryName || "General"}</span>
+                    </div>
+                    <div className="flex justify-between gap-2 text-white/60">
+                      <span>Code</span>
+                      <span className="text-indigo-300 font-mono font-semibold">{currentCourse.code}</span>
+                    </div>
+                    <div className="flex justify-between gap-2 text-white/60">
+                      <span>Price</span>
+                      <span className="text-emerald-400 font-mono font-bold">{currentCourse.price || "Free"}</span>
+                    </div>
+                    <div className="flex justify-between gap-2 text-white/60">
+                      <span>Start Date</span>
+                      <span className="text-white font-mono">{currentCourse.startDate || currentCourse.start_date || "TBD"}</span>
+                    </div>
+                    <div className="flex justify-between gap-2 text-white/60">
+                      <span>End Date</span>
+                      <span className="text-white font-mono">{currentCourse.endDate || currentCourse.end_date || "TBD"}</span>
+                    </div>
+                    <div className="flex justify-between gap-2 text-white/60">
+                      <span>Students</span>
+                      <span className="text-emerald-400 font-mono font-bold">
+                        {courseDetailData?.students?.length ?? currentCourse.studentsCount ?? 0}
                       </span>
                     </div>
-
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 text-xs">
-                      <div>
-                        <span className="text-[10px] text-white/40 block font-mono uppercase">Total Class Sessions</span>
-                        <span className="font-bold text-white font-mono mt-0.5 block">
-                          {currentCourse.sessionsCount || 12} Sessions
-                        </span>
-                      </div>
-                      <div>
-                        <span className="text-[10px] text-white/40 block font-mono uppercase">Enrolled Students</span>
-                        <span className="font-bold text-emerald-400 font-mono mt-0.5 block">
-                          {courseDetailData?.students?.length ?? currentCourse.studentsCount ?? 0} Students
-                        </span>
-                      </div>
-                      <div>
-                        <span className="text-[10px] text-white/40 block font-mono uppercase">Start Date</span>
-                        <span className="font-bold text-white font-mono mt-0.5 block">
-                          {currentCourse.startDate || currentCourse.start_date || "Not Set"}
-                        </span>
-                      </div>
-                      <div>
-                        <span className="text-[10px] text-white/40 block font-mono uppercase">End Date</span>
-                        <span className="font-bold text-white font-mono mt-0.5 block">
-                          {currentCourse.endDate || currentCourse.end_date || "Not Set"}
-                        </span>
-                      </div>
+                    <div className="flex justify-between gap-2 text-white/60 pt-2 border-t border-white/[0.05]">
+                      <span>Instructor</span>
+                      <span dir="auto" className="text-white font-semibold truncate max-w-[180px]" title={currentCourse.teacherEmail || ""}>
+                        {currentCourse.teacherName || currentCourse.instructor || "Unassigned"}
+                      </span>
                     </div>
                   </div>
                 </div>
+
+                <div className="pt-3 border-t border-white/[0.05] flex items-center justify-between gap-2">
+                  <span className="text-[11px] text-white/55">Landing Page Publishing</span>
+                  <button
+                    type="button"
+                    onClick={(e) => handleTogglePublish(currentCourse, e)}
+                    className={`px-3 py-1.5 rounded-xl text-[11px] font-bold border transition-all cursor-pointer ${
+                      currentCourse.isPublished || currentCourse.status === "Published"
+                        ? "bg-emerald-500/10 text-emerald-400 border-emerald-500/30 hover:bg-emerald-500/20"
+                        : "bg-white/5 text-zinc-400 border-white/10 hover:text-white"
+                    }`}
+                  >
+                    {currentCourse.isPublished || currentCourse.status === "Published" ? "Published (Live)" : "Draft (Hidden)"}
+                  </button>
+                </div>
               </div>
 
-              {/* Right Column: Instructor & Publishing Card (Stretches to Equal Height) */}
-              <div className="flex flex-col h-full">
-                <div className="flex-1 flex flex-col justify-between p-6 rounded-3xl bg-[#08080c] border border-white/[0.06] space-y-5">
-                  <div className="space-y-4">
-                    <h3 className="text-sm font-bold text-white flex items-center gap-2 border-b border-white/[0.04] pb-3">
-                      <Award size={16} className="text-indigo-400" />
-                      <span>Assigned Instructor & Status</span>
-                    </h3>
+              {/* Right Column: Description + 4-Tile KPI Summary Grid */}
+              <div className="lg:col-span-2 bg-[#08080c] border border-white/[0.06] rounded-3xl p-6 flex flex-col justify-between gap-5">
+                <div className="space-y-3">
+                  <h3 className="text-sm font-bold text-white flex items-center gap-2 border-b border-white/[0.04] pb-3">
+                    <BookOpen size={15} className="text-indigo-400" />
+                    <span>Course Description</span>
+                  </h3>
+                  <p dir="auto" className="text-xs text-white/75 leading-relaxed whitespace-pre-wrap font-sans">
+                    {courseDetailData?.description || currentCourse.description || "No detailed description provided yet."}
+                  </p>
+                </div>
 
-                    <div className="flex items-center gap-3 p-3.5 rounded-2xl bg-white/[0.02] border border-white/[0.05]">
-                      <div className="h-12 w-12 rounded-2xl bg-indigo-500/20 border border-indigo-500/30 flex items-center justify-center text-indigo-300 font-bold text-sm shrink-0">
-                        {((currentCourse.teacherName || currentCourse.instructor || "UN")).substring(0, 2).toUpperCase()}
-                      </div>
-                      <div className="min-w-0">
-                        <h4 dir="auto" className="text-sm font-bold text-white truncate">
-                          {currentCourse.teacherName || currentCourse.instructor || "Unassigned"}
-                        </h4>
-                        <p className="text-xs text-white/40 font-mono truncate">
-                          {currentCourse.teacherEmail || "Assigned Faculty"}
-                        </p>
+                <div className="space-y-4">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-4 border-t border-white/[0.05]">
+                    <div className="p-3.5 rounded-2xl bg-white/[0.02] border border-white/[0.05]">
+                      <div className="text-[10px] font-mono text-white/40 uppercase">Modules</div>
+                      <div className="text-lg font-black text-white mt-0.5">
+                        {Array.isArray(currentCourse.syllabus || currentCourse.syllabusJson)
+                          ? (currentCourse.syllabus || currentCourse.syllabusJson).length
+                          : 0}
                       </div>
                     </div>
-
-                    <div className="p-3.5 rounded-2xl bg-white/[0.02] border border-white/[0.05] space-y-2 text-xs">
-                      <div className="flex items-center justify-between">
-                        <span className="text-white/45 font-mono text-[10px] uppercase">Category</span>
-                        <span className="text-white font-bold">{currentCourse.categoryName || "General"}</span>
-                      </div>
-                      <div className="flex items-center justify-between">
-                        <span className="text-white/45 font-mono text-[10px] uppercase">Course Code</span>
-                        <span className="text-indigo-300 font-mono font-bold">{currentCourse.code}</span>
-                      </div>
-                      <div className="flex items-center justify-between">
-                        <span className="text-white/45 font-mono text-[10px] uppercase">Scheduled Sessions</span>
-                        <span className="text-white font-mono font-bold">{currentCourseSessions.length} Scheduled</span>
+                    <div className="p-3.5 rounded-2xl bg-white/[0.02] border border-white/[0.05]">
+                      <div className="text-[10px] font-mono text-white/40 uppercase">Sessions</div>
+                      <div className="text-lg font-black text-white mt-0.5">
+                        {currentCourseSessions.length || currentCourse.sessionsCount || 0}
                       </div>
                     </div>
-                  </div>
-
-                  <div className="pt-4 border-t border-white/[0.04] flex items-center justify-between">
-                    <span className="text-xs text-white/60">Landing Page Publishing</span>
-                    <button
-                      type="button"
-                      onClick={(e) => handleTogglePublish(currentCourse, e)}
-                      className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
-                        currentCourse.isPublished || currentCourse.status === "Published"
-                          ? "bg-emerald-500/10 text-emerald-400 border-emerald-500/30 hover:bg-emerald-500/20"
-                          : "bg-white/5 text-zinc-400 border-white/10 hover:text-white"
-                      }`}
-                    >
-                      {currentCourse.isPublished || currentCourse.status === "Published" ? "Published (Live)" : "Draft (Hidden)"}
-                    </button>
+                    <div className="p-3.5 rounded-2xl bg-white/[0.02] border border-white/[0.05]">
+                      <div className="text-[10px] font-mono text-white/40 uppercase">Resources</div>
+                      <div className="text-lg font-black text-white mt-0.5">
+                        {currentCourseResources.length}
+                      </div>
+                    </div>
+                    <div className="p-3.5 rounded-2xl bg-white/[0.02] border border-white/[0.05]">
+                      <div className="text-[10px] font-mono text-white/40 uppercase">Assignments</div>
+                      <div className="text-lg font-black text-white mt-0.5">
+                        {currentCourseAssignments.length}
+                      </div>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -1897,136 +1885,178 @@ export default function AcademicTab({
             </div>
           )}
           {/* TAB 5: COURSE RESOURCES */}
-          {courseWorkspaceTab === "resources" && (
-            <div className="space-y-4 animate-fade-in">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                <div>
-                  <h3 className="text-sm font-bold text-white">Course Learning Resources</h3>
-                  <p className="text-[10px] text-white/40">
-                    Manage lecture files, slides, source code archives, and external links for {currentCourse.title}.
-                  </p>
+          {courseWorkspaceTab === "resources" && (() => {
+            const filteredCourseResources = filterResourcesList(
+              currentCourseResources,
+              resourceSearch,
+              resourceTypeFilter
+            );
+            return (
+              <div className="space-y-4 animate-fade-in">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div>
+                    <h3 className="text-sm font-bold text-white">Course Learning Resources</h3>
+                    <p className="text-[10px] text-white/40">
+                      Manage lecture files, slides, source code archives, and external links for {currentCourse.title}.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleOpenAddResource}
+                    className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold transition-all flex items-center gap-1.5 shadow-md shadow-indigo-600/20 cursor-pointer self-start sm:self-center"
+                  >
+                    <Plus size={14} />
+                    <span>Add Resource</span>
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={handleOpenAddResource}
-                  className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold transition-all flex items-center gap-1.5 shadow-md shadow-indigo-600/20 cursor-pointer self-start sm:self-center"
-                >
-                  <Plus size={14} />
-                  <span>Add Resource</span>
-                </button>
-              </div>
 
-              {isLoadingDetail && !courseDetailData ? (
-                <div className="p-12 text-center rounded-3xl border border-white/10 bg-white/[0.01] text-zinc-400 space-y-2">
-                  <RefreshCw size={22} className="mx-auto text-indigo-400 animate-spin" />
-                  <p className="text-xs">Loading course resources...</p>
-                </div>
-              ) : currentCourseResources.length === 0 ? (
-                <div className="p-12 text-center rounded-3xl border border-dashed border-white/10 bg-white/[0.01] text-zinc-400 space-y-2">
-                  <FileText size={24} className="mx-auto text-zinc-600" />
-                  <p className="text-xs">No resources uploaded for this course yet. Click &ldquo;Add Resource&rdquo; to attach files or links.</p>
-                </div>
-              ) : (
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 items-stretch">
-                  {currentCourseResources.map((resItem: any) => (
-                    <div
-                      key={resItem.id}
-                      className="p-5 rounded-2xl bg-[#08080c] border border-white/[0.06] flex flex-col justify-between gap-4 hover:border-white/15 transition-all"
+                {currentCourseResources.length > 0 && (
+                  <ResourceFilterBar
+                    searchQuery={resourceSearch}
+                    onSearchChange={setResourceSearch}
+                    selectedType={resourceTypeFilter}
+                    onTypeChange={setResourceTypeFilter}
+                    totalCount={currentCourseResources.length}
+                    filteredCount={filteredCourseResources.length}
+                  />
+                )}
+
+                {isLoadingDetail && !courseDetailData ? (
+                  <div className="p-12 text-center rounded-3xl border border-white/10 bg-white/[0.01] text-zinc-400 space-y-2">
+                    <RefreshCw size={22} className="mx-auto text-indigo-400 animate-spin" />
+                    <p className="text-xs">Loading course resources...</p>
+                  </div>
+                ) : currentCourseResources.length === 0 ? (
+                  <div className="p-12 text-center rounded-3xl border border-dashed border-white/10 bg-white/[0.01] text-zinc-400 space-y-2">
+                    <FileText size={24} className="mx-auto text-zinc-600" />
+                    <p className="text-xs">No resources uploaded for this course yet. Click &ldquo;Add Resource&rdquo; to attach files or links.</p>
+                  </div>
+                ) : filteredCourseResources.length === 0 ? (
+                  <div className="p-12 text-center rounded-3xl border border-dashed border-white/10 bg-white/[0.01] text-zinc-400 space-y-3">
+                    <Search size={24} className="mx-auto text-zinc-600" />
+                    <p className="text-xs">No resources match your search or file-type filter.</p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setResourceSearch("");
+                        setResourceTypeFilter("all");
+                      }}
+                      className="px-3.5 py-1.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/10 text-xs text-white cursor-pointer"
                     >
-                      <div className="space-y-2.5">
-                        <div className="flex items-start justify-between gap-3">
-                          <div className="flex items-center gap-2.5 min-w-0">
-                            <div className="h-9 w-9 rounded-xl bg-indigo-500/15 border border-indigo-500/30 flex items-center justify-center text-indigo-300 shrink-0">
-                              {resItem.externalUrl && !resItem.filePath ? <Link2 size={16} /> : <FileText size={16} />}
-                            </div>
-                            <div className="min-w-0">
-                              <h4 dir="auto" className="text-xs font-bold text-white truncate">
-                                {resItem.title}
-                              </h4>
-                              <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono text-white/45 mt-0.5">
-                                <span className="uppercase text-indigo-300 font-bold">{resItem.fileType || "file"}</span>
-                                {resItem.category && <span>&bull; {resItem.category}</span>}
-                                {resItem.fileSize && <span>&bull; {resItem.fileSize}</span>}
+                      Clear Filters
+                    </button>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 items-stretch">
+                    {filteredCourseResources.map((resItem: any) => {
+                      const badge = getResourceIconBadge(resItem);
+                      const BadgeIcon = badge.Icon;
+                      const isExternalOnly = Boolean(resItem.externalUrl && !resItem.hasUploadedFile && !resItem.filePath);
+                      return (
+                        <div
+                          key={resItem.id}
+                          className="p-5 rounded-2xl bg-[#08080c] border border-white/[0.06] flex flex-col justify-between gap-4 hover:border-white/15 transition-all"
+                        >
+                          <div className="space-y-2.5">
+                            <div className="flex items-start justify-between gap-3">
+                              <div className="flex items-center gap-2.5 min-w-0">
+                                <div className={`h-9 w-9 rounded-xl border flex items-center justify-center shrink-0 ${badge.colorClass}`}>
+                                  <BadgeIcon size={16} />
+                                </div>
+                                <div className="min-w-0">
+                                  <h4 dir="auto" className="text-xs font-bold text-white truncate">
+                                    {resItem.title}
+                                  </h4>
+                                  <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono text-white/45 mt-0.5">
+                                    <span className="uppercase text-indigo-300 font-bold">{badge.label}</span>
+                                    {resItem.category && <span>&bull; {resItem.category}</span>}
+                                    {resItem.fileSize && <span>&bull; {resItem.fileSize}</span>}
+                                  </div>
+                                </div>
                               </div>
+
+                              <span
+                                className={`px-2 py-0.5 rounded-full text-[9px] font-mono font-bold shrink-0 ${
+                                  resItem.visibility === "Hidden"
+                                    ? "bg-amber-500/15 text-amber-300 border border-amber-500/30"
+                                    : "bg-emerald-500/15 text-emerald-400 border border-emerald-500/30"
+                                }`}
+                              >
+                                {resItem.visibility || "Visible"}
+                              </span>
+                            </div>
+
+                            {resItem.fileName && (
+                              <div
+                                dir="auto"
+                                title={resItem.fileName}
+                                className="text-[11px] font-sans text-white/70 truncate bg-white/[0.02] border border-white/[0.05] rounded-lg px-2.5 py-1.5"
+                              >
+                                {resItem.fileName}
+                              </div>
+                            )}
+
+                            {resItem.description && (
+                              <p dir="auto" className="text-[11px] text-white/65 leading-relaxed line-clamp-3">
+                                {resItem.description}
+                              </p>
+                            )}
+                          </div>
+
+                          <div className="pt-3 border-t border-white/[0.04] flex items-center justify-between gap-2">
+                            {resItem.downloadUrl || resItem.externalUrl ? (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleDownloadProtected(
+                                    resItem.downloadUrl || resItem.externalUrl,
+                                    resItem.fileName || resItem.title
+                                  )
+                                }
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-indigo-300 text-[11px] font-bold transition-all cursor-pointer"
+                              >
+                                {isExternalOnly ? <ExternalLink size={12} /> : <Download size={12} />}
+                                <span>{isExternalOnly ? "Open Link" : "Download File"}</span>
+                              </button>
+                            ) : (
+                              <span className="text-[10px] font-mono text-white/30">No file attached</span>
+                            )}
+
+                            <div className="flex items-center gap-1.5">
+                              <span className="text-[9px] font-mono text-white/30 hidden sm:inline">{resItem.uploadedAt || ""}</span>
+                              <button
+                                type="button"
+                                onClick={() => handleOpenEditResource(resItem)}
+                                className="p-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-white/60 hover:text-white cursor-pointer"
+                                title="Edit Resource"
+                              >
+                                <Edit2 size={12} />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setDeleteModalState({
+                                    isOpen: true,
+                                    type: "resource",
+                                    id: resItem.id,
+                                    name: resItem.title
+                                  })
+                                }
+                                className="p-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 cursor-pointer"
+                                title="Delete Resource"
+                              >
+                                <Trash2 size={12} />
+                              </button>
                             </div>
                           </div>
-
-                          <span
-                            className={`px-2 py-0.5 rounded-full text-[9px] font-mono font-bold shrink-0 ${
-                              resItem.visibility === "Hidden"
-                                ? "bg-amber-500/15 text-amber-300 border border-amber-500/30"
-                                : "bg-emerald-500/15 text-emerald-400 border border-emerald-500/30"
-                            }`}
-                          >
-                            {resItem.visibility || "Visible"}
-                          </span>
                         </div>
-
-                        {resItem.fileName && (
-                          <div className="text-[10px] font-mono text-white/50 truncate bg-white/[0.02] border border-white/[0.05] rounded-lg px-2.5 py-1">
-                            {resItem.fileName}
-                          </div>
-                        )}
-
-                        {resItem.description && (
-                          <p dir="auto" className="text-[11px] text-white/65 leading-relaxed">
-                            {resItem.description}
-                          </p>
-                        )}
-                      </div>
-
-                      <div className="pt-3 border-t border-white/[0.04] flex items-center justify-between gap-2">
-                        {resItem.downloadUrl || resItem.externalUrl ? (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              handleDownloadProtected(
-                                resItem.downloadUrl || resItem.externalUrl,
-                                resItem.fileName || resItem.title
-                              )
-                            }
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-indigo-300 text-[11px] font-bold transition-all cursor-pointer"
-                          >
-                            {resItem.externalUrl && !resItem.filePath ? <ExternalLink size={12} /> : <Download size={12} />}
-                            <span>{resItem.externalUrl && !resItem.filePath ? "Open Link" : "Download File"}</span>
-                          </button>
-                        ) : (
-                          <span className="text-[10px] font-mono text-white/30">No file attached</span>
-                        )}
-
-                        <div className="flex items-center gap-1.5">
-                          <span className="text-[9px] font-mono text-white/30 hidden sm:inline">{resItem.uploadedAt || ""}</span>
-                          <button
-                            type="button"
-                            onClick={() => handleOpenEditResource(resItem)}
-                            className="p-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-white/60 hover:text-white cursor-pointer"
-                            title="Edit Resource"
-                          >
-                            <Edit2 size={12} />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setDeleteModalState({
-                                isOpen: true,
-                                type: "resource",
-                                id: resItem.id,
-                                name: resItem.title
-                              })
-                            }
-                            className="p-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 cursor-pointer"
-                            title="Delete Resource"
-                          >
-                            <Trash2 size={12} />
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
 
           {/* TAB 6: COURSE ASSIGNMENTS */}
           {courseWorkspaceTab === "assignments" && (
@@ -2619,16 +2649,15 @@ export default function AcademicTab({
                         className="bg-[#08080c] border border-white/[0.06] rounded-3xl p-5 hover:border-white/15 transition-all flex flex-col justify-between group relative h-full"
                       >
                         <div className="space-y-3.5">
-                          {/* Course Cover Image Banner (object-contain to show full uncropped original artwork) */}
-                          <div className="relative aspect-[16/10] w-full rounded-2xl bg-zinc-950/90 border border-white/5 overflow-hidden flex items-center justify-center p-2">
-                            <img 
-                              src={course.image || course.courseImage || "https://images.unsplash.com/photo-1555066931-4365d14bab8c?q=80&w=600&auto=format&fit=crop"} 
-                              alt={course.title || course.courseName}
-                              className="max-w-full max-h-full w-full h-full object-contain transition-transform duration-300"
-                            />
-
+                          {/* Course Cover Image Banner (full uncropped centered artwork) */}
+                          <CourseCoverImage
+                            src={course.image || course.courseImage}
+                            alt={course.title || course.courseName}
+                            heightClass="h-44 sm:h-48"
+                            roundedClass="rounded-2xl"
+                          >
                             {/* Code Badge */}
-                            <span className="absolute top-3 left-3 bg-black/80 backdrop-blur-md px-2.5 py-0.5 rounded-full text-[9px] font-mono text-indigo-300 font-bold border border-white/10">
+                            <span className="absolute top-3 left-3 z-10 bg-black/80 backdrop-blur-md px-2.5 py-0.5 rounded-full text-[9px] font-mono text-indigo-300 font-bold border border-white/10">
                               {course.code}
                             </span>
 
@@ -2665,7 +2694,7 @@ export default function AcademicTab({
                                 </span>
                               )}
                             </div>
-                          </div>
+                          </CourseCoverImage>
 
                           {/* Course Information & Pricing Container (Subtle Balanced Dark Surface) */}
                           <div className="p-3.5 rounded-2xl bg-white/[0.02] border border-white/[0.06] space-y-3">

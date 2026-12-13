@@ -169,7 +169,7 @@ export default function AdminDashboard({ onLogout, onGoHome }: AdminDashboardPro
         teacherApi.getSessions().catch(() => ({ success: false, data: [] })),
         teacherApi.getAssignments().catch(() => ({ success: false, data: [] })),
         teacherApi.getDiscussions().catch(() => ({ success: false, data: [] })),
-        teacherApi.getResources().catch(() => ({ success: false, data: [] })),
+        adminApi.getResources().catch(() => ({ success: false, data: [] })),
         adminApi.getExams().catch(() => ({ success: false, data: [] }))
       ]);
 
@@ -1012,6 +1012,7 @@ export default function AdminDashboard({ onLogout, onGoHome }: AdminDashboardPro
                   certificates={certificates}
                   discussions={discussions}
                   resources={resources}
+                  courses={courses.map((c: any) => ({ id: c.id, title: c.title || c.courseName }))}
                   defaultSection="resources"
                   hideSubNavigation={true}
                   onAddExam={(exam) => setExams(prev => [exam, ...prev])}
@@ -1021,7 +1022,22 @@ export default function AdminDashboard({ onLogout, onGoHome }: AdminDashboardPro
                   onAddDiscussionReply={(tid, content) => {}}
                   onCloseDiscussionThread={(tid) => {}}
                   onAddResource={(res) => setResources(prev => [res, ...prev])}
-                  onDeleteResource={(id) => setResources(prev => prev.filter(r => r.id !== id))}
+                  onDeleteResource={async (id, courseId) => {
+                    try {
+                      const targetCourseId = courseId || resources.find((r: any) => r.id === id)?.courseId;
+                      if (targetCourseId) {
+                        await adminApi.deleteCourseResource(targetCourseId, id);
+                      }
+                      setResources(prev => prev.filter(r => r.id !== id));
+                      dispatchAlert("Resource removed successfully.");
+                    } catch (err: any) {
+                      dispatchAlert(err?.message || "Failed to delete resource.");
+                    }
+                  }}
+                  onReloadResources={async () => {
+                    const res = await adminApi.getResources().catch(() => ({ success: false, data: [] }));
+                    if (res.success && Array.isArray(res.data)) setResources(res.data);
+                  }}
                 />
               )}
 
@@ -1032,6 +1048,7 @@ export default function AdminDashboard({ onLogout, onGoHome }: AdminDashboardPro
                   certificates={certificates}
                   discussions={discussions}
                   resources={resources}
+                  courses={courses.map((c: any) => ({ id: c.id, title: c.title || c.courseName }))}
                   activeSubTab={activeSubTab}
                   onAddExam={async (exam) => {
                     try {

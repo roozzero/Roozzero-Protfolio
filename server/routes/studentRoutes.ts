@@ -5,6 +5,7 @@ import { query } from "../db/pool";
 import { requireAuth, requireRole } from "../middleware/auth";
 import { uploadSubmission, uploadProfile, uploadTicketAttachment, handleUpload, cleanupUploadedFiles, formatBytesLabel } from "../middleware/upload";
 import { evaluateSessionAvailability } from "../utils/sessionWindow";
+import { repairMojibakeFilename, classifyResourceFileType } from "../utils/filenameUtils";
 
 const router = Router();
 
@@ -557,15 +558,15 @@ router.get("/assignments", async (req: Request, res: Response) => {
       SELECT a.id, a.course_id, a.title, a.description, a.instructions, a.start_date, a.publish_date, a.due_date, a.max_points, a.submission_type, a.status,
              a.attachment_url, a.attachment_name,
              c.title as course_title,
-             sub.id as submission_id, sub.submitted_at, sub.github_url, sub.status as submission_status, sub.grade, sub.feedback,
-             sub.submitted_file_name, sub.submitted_file_path, sub.corrected_file_name, sub.corrected_file_path
-      FROM assignments a
-      INNER JOIN enrollments e ON a.course_id = e.course_id
-      INNER JOIN courses c ON a.course_id = c.id
-      LEFT JOIN assignment_submissions sub ON a.id = sub.assignment_id AND sub.student_id = ?
-      WHERE e.student_id = ? AND e.status IN ('Active', 'Completed') AND a.status = 'Published' AND a.deleted_at IS NULL
-      ORDER BY a.due_date ASC
-    `, [studentId, studentId]);
+              sub.id as submission_id, sub.submitted_at, sub.github_url, sub.notes, sub.status as submission_status, sub.grade, sub.feedback,
+              sub.submitted_file_name, sub.submitted_file_path, sub.corrected_file_name, sub.corrected_file_path
+       FROM assignments a
+       INNER JOIN enrollments e ON a.course_id = e.course_id
+       INNER JOIN courses c ON a.course_id = c.id
+       LEFT JOIN assignment_submissions sub ON a.id = sub.assignment_id AND sub.student_id = ?
+       WHERE e.student_id = ? AND e.status IN ('Active', 'Completed') AND a.status = 'Published' AND a.deleted_at IS NULL
+       ORDER BY a.due_date ASC
+     `, [studentId, studentId]);
 
     const assignmentIds = assignments.map((a: any) => a.id);
     const filesByAssignment: Record<string, any[]> = {};
@@ -584,7 +585,7 @@ router.get("/assignments", async (req: Request, res: Response) => {
           if (!filesByAssignment[aid]) filesByAssignment[aid] = [];
           filesByAssignment[aid].push({
             id: f.id,
-            fileName: f.file_name,
+            fileName: repairMojibakeFilename(f.file_name || ""),
             fileType: f.file_type || "file",
             mimeType: f.mime_type || null,
             fileSize: f.file_size || "",
@@ -611,19 +612,22 @@ router.get("/assignments", async (req: Request, res: Response) => {
       submissionType: a.submission_type || "File & Link",
       status: a.status,
       attachmentUrl: a.attachment_url || null,
-      attachmentName: a.attachment_name || null,
+      attachmentName: a.attachment_name ? repairMojibakeFilename(a.attachment_name) : null,
       attachments: filesByAssignment[String(a.id)] || [],
       mySubmission: a.submission_id ? {
         id: a.submission_id,
         submittedAt: a.submitted_at,
         githubUrl: a.github_url,
+        notes: a.notes || "",
         status: a.submission_status,
         grade: a.grade,
         feedback: a.feedback,
-        fileName: a.submitted_file_name,
+        fileName: a.submitted_file_name ? repairMojibakeFilename(a.submitted_file_name) : null,
         filePath: a.submitted_file_path,
-        correctedFileName: a.corrected_file_name,
-        correctedFilePath: a.corrected_file_path
+        submittedFileUrl: a.submitted_file_path ? `/api/files/submissions/${a.submission_id}` : null,
+        correctedFileName: a.corrected_file_name ? repairMojibakeFilename(a.corrected_file_name) : null,
+        correctedFilePath: a.corrected_file_path,
+        correctedFileUrl: a.corrected_file_path ? `/api/files/submissions/${a.submission_id}?type=corrected` : null
       } : null
     }));
 
@@ -690,7 +694,7 @@ async function verifyStudentSubmissionEligibility(req: Request, res: Response, n
   }
 }
 
-router.post("/assignments/:id/submit", verifyStudentSubmissionEligibility, uploadSubmission.single("file"), async (req: Request, res: Response) => {
+router.post("/assignments/:id/submit", verifyStudentSubmissionEligibility, handleUpload(uploadSubmission.single("file")), async (req: Request, res: Response) => {
   try {
     const assignmentId = req.params.id;
     const studentId = req.user!.id; // Authoritative identity from session
@@ -787,7 +791,8 @@ router.get("/resources", async (req: Request, res: Response) => {
   try {
     const studentId = req.user!.id;
     const [rows]: [any[], any] = await query(`
-      SELECT r.id, r.title, r.description, r.course_id, r.file_type, r.file_size, r.uploaded_at, r.file_path, r.external_url, r.file_url,
+      SELECT r.id, r.title, r.description, r.course_id, r.file_name, r.stored_name, r.file_type, r.mime_type, r.category,
+             r.file_size, r.uploaded_at, r.file_path, r.external_url, r.file_url,
              c.title as course_title
       FROM resources r
       INNER JOIN enrollments e ON r.course_id = e.course_id
@@ -798,17 +803,31 @@ router.get("/resources", async (req: Request, res: Response) => {
 
     const formatted = rows.map(r => {
       const extUrl = r.external_url || (r.file_url && /^https?:\/\//i.test(r.file_url) ? r.file_url : null);
+      const hasUploadedFile = Boolean(r.file_path && !/^https?:\/\//i.test(r.file_path));
+      const repairedFileName = repairMojibakeFilename(r.file_name || "");
+      const fileCategory = classifyResourceFileType({
+        mimeType: r.mime_type,
+        fileName: repairedFileName,
+        storedName: r.stored_name || r.file_path,
+        fileType: r.file_type,
+        externalUrl: extUrl
+      });
       return {
         id: r.id,
         title: r.title,
         description: r.description || "",
         courseId: r.course_id,
         courseTitle: r.course_title,
+        fileName: repairedFileName,
         fileType: r.file_type || "file",
+        mimeType: r.mime_type || null,
+        category: r.category || "General",
+        fileCategory,
         fileSize: r.file_size || "",
         uploadedAt: r.uploaded_at ? (r.uploaded_at instanceof Date ? r.uploaded_at.toISOString().split("T")[0] : String(r.uploaded_at).split("T")[0]) : "",
         externalUrl: extUrl,
-        downloadUrl: extUrl || `/api/files/resources/${r.id}`
+        hasUploadedFile,
+        downloadUrl: hasUploadedFile ? `/api/files/resources/${r.id}` : (extUrl || "")
       };
     });
 
@@ -1287,7 +1306,7 @@ router.get("/tickets", async (req: Request, res: Response) => {
       INNER JOIN courses c ON t.course_id = c.id
       INNER JOIN enrollments e ON e.course_id = t.course_id AND e.student_id = t.student_id AND e.status IN ('Active', 'Completed')
       LEFT JOIN users u ON t.teacher_id = u.id
-      WHERE t.student_id = ? AND t.deleted_at IS NULL
+      WHERE t.student_id = ? AND COALESCE(t.ticket_type, 'student_course') = 'student_course' AND t.deleted_at IS NULL
     `;
     const params: any[] = [studentId];
     if (courseIdFilter && courseIdFilter !== "all") {
@@ -1319,7 +1338,7 @@ router.get("/tickets", async (req: Request, res: Response) => {
           senderName: m.sender_name,
           senderRole: m.sender_role,
           message: m.message,
-          attachmentName: m.attachment_name || null,
+          attachmentName: m.attachment_name ? repairMojibakeFilename(m.attachment_name) : null,
           attachmentMime: m.attachment_mime || null,
           attachmentSize: m.attachment_size || null,
           attachmentUrl: m.attachment_path ? `/api/files/tickets/${m.id}` : null,
@@ -1522,7 +1541,7 @@ router.get("/tickets/:id", async (req: Request, res: Response) => {
           senderName: m.sender_name,
           senderRole: m.sender_role,
           message: m.message,
-          attachmentName: m.attachment_name || null,
+          attachmentName: m.attachment_name ? repairMojibakeFilename(m.attachment_name) : null,
           attachmentMime: m.attachment_mime || null,
           attachmentSize: m.attachment_size || null,
           attachmentUrl: m.attachment_path ? `/api/files/tickets/${m.id}` : null,

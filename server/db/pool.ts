@@ -33,8 +33,11 @@ function translateMysqlToSqliteStatements(rawSql: string): string[] {
     return [];
   }
 
-  // Handle ALTER TABLE statements (including multi-column ADD COLUMN in 002_courses_extension.sql)
+  // Handle ALTER TABLE statements (including multi-column ADD COLUMN in 002_courses_extension.sql and RENAME TO)
   if (upper.startsWith("ALTER TABLE")) {
+    if (/^ALTER\s+TABLE\s+`?\w+`?\s+RENAME\s+TO\s+`?\w+`?\s*$/i.test(trimmed)) {
+      return [trimmed];
+    }
     const tableMatch = trimmed.match(/^ALTER\s+TABLE\s+`?(\w+)`?/i);
     if (!tableMatch) return [];
     const tableName = tableMatch[1];

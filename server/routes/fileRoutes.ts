@@ -4,6 +4,7 @@ import fs from "fs";
 import { query } from "../db/pool";
 import { requireAuth } from "../middleware/auth";
 import { UPLOAD_ROOT } from "../middleware/upload";
+import { buildContentDispositionHeader, repairMojibakeFilename } from "../utils/filenameUtils";
 
 const router = Router();
 
@@ -14,6 +15,14 @@ function resolveSafeUploadPath(rawPath: string): string | null {
   if (!absolutePath.startsWith(UPLOAD_ROOT + path.sep)) return null;
   if (!fs.existsSync(absolutePath)) return null;
   return absolutePath;
+}
+
+function sendProtectedDownload(res: Response, absolutePath: string, rawFileName?: string | null) {
+  const displayName = repairMojibakeFilename(rawFileName || "") || path.basename(absolutePath);
+  res.setHeader("Content-Disposition", buildContentDispositionHeader(displayName, "attachment"));
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("Access-Control-Expose-Headers", "Content-Disposition");
+  return res.sendFile(absolutePath);
 }
 
 // -------------------------------------------------------------
@@ -65,7 +74,7 @@ router.get("/submissions/:id", requireAuth, async (req: Request, res: Response) 
       return res.status(404).json({ success: false, error: { code: "FILE_MISSING", message: "Physical file could not be found." } });
     }
 
-    return res.download(absolutePath, targetFileName || path.basename(absolutePath));
+    return sendProtectedDownload(res, absolutePath, targetFileName);
   } catch (err: any) {
     console.error("[Download Submission Error]:", err);
     return res.status(500).json({ success: false, error: { code: "SERVER_ERROR", message: err.message } });
@@ -126,7 +135,7 @@ router.get("/resources/:id", requireAuth, async (req: Request, res: Response) =>
       return res.status(404).json({ success: false, error: { code: "FILE_MISSING", message: "Resource file is not found on disk." } });
     }
 
-    return res.download(absolutePath, resource.file_name || path.basename(absolutePath));
+    return sendProtectedDownload(res, absolutePath, resource.file_name);
   } catch (err: any) {
     console.error("[Download Resource Error]:", err);
     return res.status(500).json({ success: false, error: { code: "SERVER_ERROR", message: err.message } });
@@ -177,7 +186,7 @@ router.get("/assignments/:fileId", requireAuth, async (req: Request, res: Respon
       return res.status(404).json({ success: false, error: { code: "FILE_MISSING", message: "Attachment file is missing from storage." } });
     }
 
-    return res.download(absolutePath, fileRow.file_name || path.basename(absolutePath));
+    return sendProtectedDownload(res, absolutePath, fileRow.file_name);
   } catch (err: any) {
     console.error("[Download Assignment File Error]:", err);
     return res.status(500).json({ success: false, error: { code: "SERVER_ERROR", message: err.message } });
@@ -194,10 +203,10 @@ router.get("/tickets/:messageId", requireAuth, async (req: Request, res: Respons
     const role = req.user!.roleName;
 
     const [rows]: [any[], any] = await query(
-      `SELECT m.*, t.student_id, t.teacher_id, c.teacher_id as course_teacher_id
+      `SELECT m.*, t.student_id, t.teacher_id, t.creator_id, t.ticket_type, c.teacher_id as course_teacher_id
        FROM course_ticket_messages m
        INNER JOIN course_tickets t ON m.ticket_id = t.id
-       INNER JOIN courses c ON t.course_id = c.id
+       LEFT JOIN courses c ON t.course_id = c.id
        WHERE m.id = ? AND t.deleted_at IS NULL
        LIMIT 1`,
       [messageId]
@@ -208,10 +217,14 @@ router.get("/tickets/:messageId", requireAuth, async (req: Request, res: Respons
 
     const row = rows[0];
     const isAdmin = role === "Administrator" || role === "admin";
-    const isStudent = row.student_id === userId;
-    const isTeacher = row.teacher_id === userId || row.course_teacher_id === userId;
+    const isStudent = row.student_id && row.student_id === userId;
+    const isCreator = row.creator_id && row.creator_id === userId;
+    const isTeacher =
+      row.ticket_type === "teacher_support"
+        ? row.teacher_id === userId || row.creator_id === userId
+        : row.teacher_id === userId || row.course_teacher_id === userId;
 
-    if (!isAdmin && !isStudent && !isTeacher) {
+    if (!isAdmin && !isStudent && !isTeacher && !isCreator) {
       return res.status(403).json({
         success: false,
         error: { code: "FORBIDDEN", message: "You are not authorized to access this ticket attachment." }
@@ -227,7 +240,7 @@ router.get("/tickets/:messageId", requireAuth, async (req: Request, res: Respons
       return res.status(404).json({ success: false, error: { code: "FILE_MISSING", message: "Attachment file is missing from storage." } });
     }
 
-    return res.download(absolutePath, row.attachment_name || path.basename(absolutePath));
+    return sendProtectedDownload(res, absolutePath, row.attachment_name);
   } catch (err: any) {
     console.error("[Download Ticket Attachment Error]:", err);
     return res.status(500).json({ success: false, error: { code: "SERVER_ERROR", message: err.message } });

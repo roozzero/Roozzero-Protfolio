@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from "react";
 import { motion, AnimatePresence } from "motion/react";
 import { studentApi, authApi } from "../lib/api";
 import { getSessionAvailability } from "../lib/sessionWindow";
+import { CourseCoverImage } from "./common/CourseCoverImage";
 import { 
   Send, Instagram, Github, Linkedin, Sparkles, ArrowRight, User, 
   Folder, CheckSquare, Inbox, Calendar as CalendarIcon, BarChart2, 
@@ -1094,21 +1095,32 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
       return;
     }
     const resp = await fetch(url, {
+      credentials: "include",
       headers: token ? { Authorization: `Bearer ${token}` } : {}
     });
     if (!resp.ok) {
       const errData = await resp.json().catch(() => ({}));
-      throw new Error(errData?.message || "Failed to download file.");
+      throw new Error(errData?.error?.message || errData?.message || "Failed to download file.");
+    }
+    let resolvedFilename = fallbackFilename || "download";
+    const disposition = resp.headers.get("content-disposition") || "";
+    const utf8Match = disposition.match(/filename\*\s*=\s*UTF-8''([^;\r\n]+)/i);
+    if (utf8Match?.[1]) {
+      try {
+        resolvedFilename = decodeURIComponent(utf8Match[1].trim());
+      } catch {
+        // Fallback to provided filename
+      }
     }
     const blob = await resp.blob();
     const blobUrl = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = blobUrl;
-    link.download = fallbackFilename;
+    link.download = resolvedFilename;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
-    URL.revokeObjectURL(blobUrl);
+    setTimeout(() => URL.revokeObjectURL(blobUrl), 5000);
   };
 
   const handleDownloadResource = async (resource: CourseResource) => {
@@ -3277,7 +3289,7 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
   };
 
   return (
-    <div className={`min-h-screen w-full bg-[#030304] text-white flex relative overflow-hidden font-sans ${getActiveMode() === "light" ? "theme-light text-slate-900" : ""}`}>
+    <div className={`student-panel-vazirmatn min-h-screen w-full bg-[#030304] text-white flex relative overflow-hidden font-sans ${getActiveMode() === "light" ? "theme-light text-slate-900" : ""}`}>
       {/* Background glowing elements */}
       {ambientGlow && (
         <>
@@ -6322,18 +6334,18 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                         whileHover={{ y: -5, scale: 1.015 }}
                         className="bg-[#08080c] border border-white/[0.06] rounded-3xl overflow-hidden shadow-[0_15px_35px_rgba(0,0,0,0.6)] hover:shadow-[0_20px_40px_rgba(99,102,241,0.05)] hover:border-white/[0.1] transition-all flex flex-col justify-between text-left group w-full min-w-0"
                       >
-                        {/* Thumbnail - full uncropped display */}
-                        <div className="relative h-44 w-full overflow-hidden shrink-0 bg-[#0d0d14] flex items-center justify-center p-2">
-                          <img 
-                            src={course.thumbnail} 
-                            alt={course.title} 
-                            className="max-h-full max-w-full w-full h-full object-contain transition-transform duration-500"
-                            referrerPolicy="no-referrer"
-                          />
-                          <div className="absolute inset-0 bg-gradient-to-t from-[#08080c]/70 via-transparent to-transparent pointer-events-none" />
+                        {/* Thumbnail - full uncropped centered display */}
+                        <CourseCoverImage
+                          src={course.thumbnail}
+                          alt={course.title}
+                          heightClass="h-44 sm:h-48"
+                          roundedClass="rounded-none"
+                          className="border-0 border-b border-white/[0.05]"
+                        >
+                          <div className="absolute inset-0 bg-gradient-to-t from-[#08080c]/60 via-transparent to-transparent pointer-events-none" />
                           
                           {/* Badge overlay */}
-                          <div className="absolute top-3 left-3 flex items-center gap-1.5">
+                          <div className="absolute top-3 left-3 flex items-center gap-1.5 z-10">
                             {renderStatusBadge(course.status as any)}
                             {course.categoryName && (
                               <span className="px-2.5 py-1 rounded-full text-[9px] font-bold uppercase tracking-wider bg-black/70 text-indigo-300 border border-white/10 backdrop-blur-md">
@@ -6341,7 +6353,7 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                               </span>
                             )}
                           </div>
-                        </div>
+                        </CourseCoverImage>
 
                         {/* Content Area */}
                         <div className="p-6 flex-1 flex flex-col justify-between space-y-5">
@@ -6455,18 +6467,15 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                             key={req.enrollmentId || req.id}
                             className="bg-[#08080c] border border-white/[0.06] rounded-3xl overflow-hidden flex flex-col justify-between text-left w-full"
                           >
-                            <div className="relative h-36 w-full bg-[#0d0d14] flex items-center justify-center p-2">
-                              {req.thumbnail ? (
-                                <img
-                                  src={req.thumbnail}
-                                  alt={req.title}
-                                  className="max-h-full max-w-full w-full h-full object-contain opacity-80"
-                                  referrerPolicy="no-referrer"
-                                />
-                              ) : (
-                                <BookOpen size={28} className="text-white/20" />
-                              )}
-                              <div className="absolute top-3 left-3">
+                            <CourseCoverImage
+                              src={req.thumbnail}
+                              alt={req.title}
+                              heightClass="h-40"
+                              roundedClass="rounded-none"
+                              className="border-0 border-b border-white/[0.05]"
+                              imgClassName="opacity-85"
+                            >
+                              <div className="absolute top-3 left-3 z-10">
                                 <span
                                   className={`px-2.5 py-1 rounded-full text-[9px] font-bold uppercase tracking-wider border ${
                                     isRejected
@@ -6477,7 +6486,7 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                                   {isRejected ? "Rejected" : "Pending Approval"}
                                 </span>
                               </div>
-                            </div>
+                            </CourseCoverImage>
                             <div className="p-5 space-y-3">
                               <div>
                                 <span className="text-[10px] text-indigo-400 font-bold uppercase tracking-wider block">
@@ -7299,21 +7308,14 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                                   <div className="absolute -right-4 -top-4 w-24 h-24 bg-indigo-500/[0.02] rounded-full blur-xl group-hover:bg-indigo-500/[0.05] transition-all" />
 
                                   {/* Thumbnail section */}
-                                  <div className="relative aspect-video w-full rounded-2xl border border-white/5 overflow-hidden bg-white/[0.02] shrink-0">
-                                    {course.thumbnail ? (
-                                      <img
-                                        src={course.thumbnail}
-                                        alt={course.title}
-                                        referrerPolicy="no-referrer"
-                                        className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
-                                      />
-                                    ) : (
-                                      <div className="w-full h-full bg-gradient-to-br from-[#0c0c14] to-[#040406] flex items-center justify-center text-white/15">
-                                        <BookOpen size={48} className="stroke-[1]" />
-                                      </div>
-                                    )}
+                                  <CourseCoverImage
+                                    src={course.thumbnail}
+                                    alt={course.title}
+                                    heightClass="h-44 sm:h-48"
+                                    roundedClass="rounded-2xl"
+                                  >
                                     {/* Grade badge overlay */}
-                                    <div className="absolute top-3 right-3">
+                                    <div className="absolute top-3 right-3 z-10">
                                       <span className={`inline-flex px-3 py-1 rounded-full text-xs font-black tracking-wider uppercase shadow-lg border ${
                                         finalGrade === "A" 
                                           ? "bg-emerald-500/10 text-emerald-400 border-emerald-500/20 shadow-emerald-500/2" 
@@ -7325,10 +7327,10 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                                       </span>
                                     </div>
                                     {/* Academy name badge on top left */}
-                                    <div className="absolute top-3 left-3 bg-black/60 backdrop-blur-sm px-2 py-0.5 rounded-md border border-white/5">
+                                    <div className="absolute top-3 left-3 z-10 bg-black/60 backdrop-blur-sm px-2 py-0.5 rounded-md border border-white/5">
                                       <span className="text-[8px] font-mono tracking-widest text-white/60 uppercase font-bold">RoZ Completed</span>
                                     </div>
-                                  </div>
+                                  </CourseCoverImage>
 
                                   {/* Info Area */}
                                   <div className="space-y-4 flex-grow flex flex-col justify-between">

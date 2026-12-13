@@ -4,6 +4,7 @@ import bcrypt from "bcryptjs";
 import dotenv from "dotenv";
 import { getDbPool } from "./pool";
 import { DEFAULT_CMS_CONFIG, DEFAULT_HOMEPAGE_CLASSES } from "../../src/constants/defaultCms";
+import { repairMojibakeFilename } from "../utils/filenameUtils";
 
 dotenv.config();
 
@@ -15,6 +16,22 @@ export async function runMigrationsAndSeeds() {
   }
 
   try {
+    // Recover SQLite course_tickets if a prior interrupted rename left course_tickets_v2 behind
+    try {
+      const [v2Exists]: [any[], any] = await pool.query(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'course_tickets_v2'"
+      );
+      const [mainExists]: [any[], any] = await pool.query(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'course_tickets'"
+      );
+      if (Array.isArray(v2Exists) && v2Exists.length > 0 && (!Array.isArray(mainExists) || mainExists.length === 0)) {
+        await pool.query("ALTER TABLE course_tickets_v2 RENAME TO course_tickets");
+        console.log("[Migration] Recovered course_tickets from course_tickets_v2.");
+      }
+    } catch {
+      // Non-SQLite (MySQL) ignores sqlite_master check
+    }
+
     console.log("[Migration] Checking and running schema migrations...");
     const migrationsDir = path.join(process.cwd(), "database", "migrations");
     if (fs.existsSync(migrationsDir)) {
@@ -58,6 +75,96 @@ export async function runMigrationsAndSeeds() {
       await pool.query("ALTER TABLE `login_history` MODIFY COLUMN `user_id` VARCHAR(50) DEFAULT NULL");
     } catch {
       // Ignore if table does not exist yet or already altered
+    }
+
+    // SQLite-safe nullable course_id & student_id migration for teacher-to-admin tickets (MySQL uses ALTER TABLE MODIFY COLUMN in 008)
+    try {
+      const [pragmaRows]: [any[], any] = await pool.query("PRAGMA table_info(course_tickets)");
+      if (Array.isArray(pragmaRows) && pragmaRows.length > 0) {
+        const courseIdCol = pragmaRows.find((c: any) => c.name === "course_id");
+        const studentIdCol = pragmaRows.find((c: any) => c.name === "student_id");
+        if (courseIdCol?.notnull === 1 || studentIdCol?.notnull === 1) {
+          await pool.query("PRAGMA foreign_keys = OFF");
+          await pool.query("DROP TABLE IF EXISTS course_tickets_v2");
+          await pool.query(`
+            CREATE TABLE IF NOT EXISTS course_tickets_v2 (
+              id VARCHAR(50) NOT NULL PRIMARY KEY,
+              ticket_number VARCHAR(40) NOT NULL UNIQUE,
+              course_id VARCHAR(50) DEFAULT NULL,
+              student_id VARCHAR(50) DEFAULT NULL,
+              teacher_id VARCHAR(50) DEFAULT NULL,
+              subject VARCHAR(255) NOT NULL,
+              status VARCHAR(30) NOT NULL DEFAULT 'Open',
+              student_unread_count INT NOT NULL DEFAULT 0,
+              teacher_unread_count INT NOT NULL DEFAULT 1,
+              admin_unread_count INT NOT NULL DEFAULT 0,
+              ticket_type VARCHAR(30) NOT NULL DEFAULT 'student_course',
+              creator_id VARCHAR(50) DEFAULT NULL,
+              creator_role VARCHAR(30) NOT NULL DEFAULT 'Student',
+              category VARCHAR(80) DEFAULT 'General',
+              priority VARCHAR(30) DEFAULT 'Normal',
+              last_message_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+              created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+              updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+              deleted_at TIMESTAMP NULL DEFAULT NULL
+            )
+          `);
+          await pool.query(`
+            INSERT INTO course_tickets_v2 (
+              id, ticket_number, course_id, student_id, teacher_id, subject, status,
+              student_unread_count, teacher_unread_count, admin_unread_count,
+              ticket_type, creator_id, creator_role, category, priority,
+              last_message_at, created_at, updated_at, deleted_at
+            )
+            SELECT
+              id, ticket_number, course_id, student_id, teacher_id, subject, status,
+              COALESCE(student_unread_count, 0), COALESCE(teacher_unread_count, 0), COALESCE(admin_unread_count, 0),
+              COALESCE(ticket_type, 'student_course'), COALESCE(creator_id, student_id), COALESCE(creator_role, 'Student'),
+              COALESCE(category, 'General'), COALESCE(priority, 'Normal'),
+              last_message_at, created_at, updated_at, deleted_at
+            FROM course_tickets
+          `);
+          await pool.query("DROP TABLE course_tickets");
+          await pool.query("ALTER TABLE course_tickets_v2 RENAME TO course_tickets");
+          await pool.query("PRAGMA foreign_keys = ON");
+          console.log("[Migration] Upgraded course_tickets to allow nullable course_id/student_id for teacher support tickets.");
+        }
+      }
+    } catch {
+      // Non-SQLite (MySQL) uses ALTER TABLE MODIFY COLUMN from migration 008
+    }
+
+    // Safe, reversible UTF-8 mojibake filename repair pass (never modifies physical file_path/stored_name or valid UTF-8/ASCII)
+    const repairTargets: Array<{ table: string; idCol: string; nameCol: string }> = [
+      { table: "resources", idCol: "id", nameCol: "file_name" },
+      { table: "assignment_files", idCol: "id", nameCol: "file_name" },
+      { table: "assignment_submissions", idCol: "id", nameCol: "submitted_file_name" },
+      { table: "assignment_submissions", idCol: "id", nameCol: "corrected_file_name" },
+      { table: "course_ticket_messages", idCol: "id", nameCol: "attachment_name" }
+    ];
+    for (const target of repairTargets) {
+      try {
+        const [rows]: [any[], any] = await pool.query(
+          `SELECT \`${target.idCol}\` as row_id, \`${target.nameCol}\` as raw_name FROM \`${target.table}\` WHERE \`${target.nameCol}\` IS NOT NULL AND \`${target.nameCol}\` != ''`
+        );
+        let repairedCount = 0;
+        for (const r of rows || []) {
+          const original = String(r.raw_name || "");
+          const repaired = repairMojibakeFilename(original);
+          if (repaired && repaired !== original) {
+            await pool.query(
+              `UPDATE \`${target.table}\` SET \`${target.nameCol}\` = ? WHERE \`${target.idCol}\` = ?`,
+              [repaired, r.row_id]
+            );
+            repairedCount++;
+          }
+        }
+        if (repairedCount > 0) {
+          console.log(`[Migration] Safely repaired ${repairedCount} mojibake filename(s) in ${target.table}.${target.nameCol}.`);
+        }
+      } catch {
+        // Table or column may not exist yet
+      }
     }
 
     // Ensure submission_history.changed_by is nullable and uses ON DELETE SET NULL so permanent user deletion preserves grading history

@@ -1,4 +1,4 @@
-@import url('https://fonts.googleapis.com/css2?family=Montserrat:wght=200;300;400;500;600;700&family=Cormorant+Garamond:ital,wght@0,300;0,400;0,500;0,600;0,700;1,400&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Montserrat:wght@200;300;400;500;600;700&family=Cormorant+Garamond:ital,wght@0,300;0,400;0,500;0,600;0,700;1,400&family=Vazirmatn:wght@100;200;300;400;500;600;700;800;900&display=swap');
 @import "tailwindcss";
 
 html, body, #root {
@@ -137,3 +137,24 @@ html, body, #root {
 .theme-light .sticky {
   background-color: rgba(248, 250, 252, 0.8) !important;
 }
+
+/* Student Panel: Consistent Vazirmatn Typography across all elements */
+.student-panel-vazirmatn,
+.student-panel-vazirmatn *,
+.student-panel-vazirmatn .font-sans,
+.student-panel-vazirmatn .font-serif,
+.student-panel-vazirmatn input,
+.student-panel-vazirmatn textarea,
+.student-panel-vazirmatn select,
+.student-panel-vazirmatn button,
+.student-panel-vazirmatn table,
+.student-panel-vazirmatn th,
+.student-panel-vazirmatn td {
+  font-family: "Vazirmatn", ui-sans-serif, system-ui, -apple-system, sans-serif !important;
+}
+
+.student-panel-vazirmatn code,
+.student-panel-vazirmatn pre {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Vazirmatn", monospace !important;
+}
+
