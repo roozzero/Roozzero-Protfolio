@@ -3,7 +3,8 @@ import bcrypt from "bcryptjs";
 import crypto from "crypto";
 import { query, getDbPool } from "../db/pool";
 import { requireAuth, requireRole } from "../middleware/auth";
-import { uploadProfile, uploadMedia, uploadResourceFile, uploadAssignmentFile } from "../middleware/upload";
+import { uploadProfile, uploadMedia, uploadResourceFile, uploadAssignmentFile, handleUpload, cleanupUploadedFiles, formatBytesLabel } from "../middleware/upload";
+import { evaluateSessionAvailability } from "../utils/sessionWindow";
 
 const router = Router();
 
@@ -30,11 +31,13 @@ router.get("/dashboard", async (req: Request, res: Response) => {
 
     const [courseStats]: [any[], any] = await query("SELECT COUNT(*) as totalCourses FROM courses WHERE deleted_at IS NULL");
     const [enrollmentStats]: [any[], any] = await query(`
-      SELECT COUNT(*) as activeEnrollments
+      SELECT
+        SUM(CASE WHEN e.status IN ('Active', 'Completed') THEN 1 ELSE 0 END) as activeEnrollments,
+        SUM(CASE WHEN e.status = 'Pending' THEN 1 ELSE 0 END) as pendingEnrollments
       FROM enrollments e
       INNER JOIN users u ON e.student_id = u.id
       INNER JOIN courses c ON e.course_id = c.id
-      WHERE e.status = 'Active' AND u.deleted_at IS NULL AND c.deleted_at IS NULL
+      WHERE u.deleted_at IS NULL AND c.deleted_at IS NULL
     `);
     const [unreadMessages]: [any[], any] = await query("SELECT COUNT(*) as unreadCount FROM contact_messages WHERE is_read = 0");
     const [certificatesCount]: [any[], any] = await query("SELECT COUNT(*) as totalCertificates FROM certificates");
@@ -55,6 +58,7 @@ router.get("/dashboard", async (req: Request, res: Response) => {
       activeStudents: Number(userStats[0]?.activeStudents || 0),
       totalCourses: Number(courseStats[0]?.totalCourses || 0),
       activeEnrollments: Number(enrollmentStats[0]?.activeEnrollments || 0),
+      pendingEnrollments: Number(enrollmentStats[0]?.pendingEnrollments || 0),
       unreadMessages: Number(unreadMessages[0]?.unreadCount || 0),
       totalCertificates: Number(certificatesCount[0]?.totalCertificates || 0)
     };
@@ -1402,16 +1406,180 @@ router.get("/enrollments", async (req: Request, res: Response) => {
              e.joined_date as enrollmentDate, e.joined_date as joinedDate,
              COALESCE(e.progress, 0) as progress,
              COALESCE(e.avg_grade, 0) as avgGrade,
-             'Paid' as paymentStatus,
-             e.status as courseStatus
+             COALESCE(e.payment_status, 'Paid') as paymentStatus,
+             e.status as status,
+             e.status as courseStatus,
+             e.notes as notes,
+             e.rejection_reason as rejectionReason,
+             e.reviewed_by as reviewedBy,
+             e.reviewed_at as reviewedAt
       FROM enrollments e
       INNER JOIN users u ON e.student_id = u.id
       INNER JOIN courses c ON e.course_id = c.id
       LEFT JOIN course_seasons cs ON e.season_id = cs.id
       WHERE u.deleted_at IS NULL AND c.deleted_at IS NULL
-      ORDER BY e.joined_date DESC
+      ORDER BY CASE WHEN e.status = 'Pending' THEN 0 ELSE 1 END, e.joined_date DESC, e.id DESC
     `);
-    return res.json({ success: true, data: rows });
+    const formatted = rows.map((r: any) => ({
+      ...r,
+      enrollmentDate: r.enrollmentDate
+        ? (r.enrollmentDate instanceof Date ? r.enrollmentDate.toISOString().split("T")[0] : String(r.enrollmentDate).split("T")[0])
+        : "",
+      joinedDate: r.joinedDate
+        ? (r.joinedDate instanceof Date ? r.joinedDate.toISOString().split("T")[0] : String(r.joinedDate).split("T")[0])
+        : ""
+    }));
+    return res.json({ success: true, data: formatted });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: { code: "SERVER_ERROR", message: err.message } });
+  }
+});
+
+// -------------------------------------------------------------
+// PATCH /api/admin/enrollments/:id/approve (Approve Pending student enrollment request)
+// -------------------------------------------------------------
+router.patch("/enrollments/:id/approve", async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const adminId = req.user!.id;
+
+    const [existing]: [any[], any] = await query(
+      `SELECT e.*, u.name as student_name, u.email as student_email, c.title as course_title
+       FROM enrollments e
+       INNER JOIN users u ON e.student_id = u.id
+       INNER JOIN courses c ON e.course_id = c.id
+       WHERE e.id = ? LIMIT 1`,
+      [id]
+    );
+    if (existing.length === 0) {
+      return res.status(404).json({ success: false, error: { code: "NOT_FOUND", message: "Enrollment request not found." } });
+    }
+
+    const row = existing[0];
+    await query(
+      `UPDATE enrollments
+       SET status = 'Active', rejection_reason = NULL, reviewed_by = ?, reviewed_at = NOW()
+       WHERE id = ?`,
+      [adminId, id]
+    );
+
+    // Ensure user has Student role if currently basic User
+    await query("UPDATE users SET role_id = 3 WHERE id = ? AND role_id = 4", [row.student_id]);
+
+    // Recalculate approved enrolled count on course
+    await query(`
+      UPDATE courses
+      SET students_count = (
+        SELECT COUNT(*) FROM enrollments e INNER JOIN users u ON e.student_id = u.id
+        WHERE e.course_id = ? AND e.status IN ('Active', 'Completed') AND u.deleted_at IS NULL
+      )
+      WHERE id = ?
+    `, [row.course_id, row.course_id]);
+
+    // Audit log
+    await query(
+      "INSERT INTO activity_logs (user_id, action, details) VALUES (?, 'ApproveEnrollment', ?)",
+      [adminId, `Approved enrollment #${id} for ${row.student_name} (${row.student_email}) in "${row.course_title}"`]
+    ).catch(() => {});
+
+    // Notify student
+    await query(
+      `INSERT INTO notifications (user_id, recipient_id, type, title, message, link, is_read, read_status)
+       VALUES (?, ?, 'EnrollmentApproved', ?, ?, '#dashboard', 0, 0)`,
+      [
+        row.student_id,
+        row.student_id,
+        `Enrollment Approved: ${row.course_title}`,
+        `Congratulations! Your enrollment request for ${row.course_title} has been approved. You now have full access to the course.`
+      ]
+    ).catch(() => {});
+
+    return res.json({
+      success: true,
+      data: {
+        id: row.id,
+        studentId: row.student_id,
+        courseId: row.course_id,
+        status: "Active",
+        courseStatus: "Active"
+      },
+      message: "Student enrollment approved."
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: { code: "SERVER_ERROR", message: err.message } });
+  }
+});
+
+// -------------------------------------------------------------
+// PATCH /api/admin/enrollments/:id/reject (Reject Pending student enrollment request)
+// -------------------------------------------------------------
+router.patch("/enrollments/:id/reject", async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const adminId = req.user!.id;
+    const reason = req.body?.reason || req.body?.rejectionReason || "";
+    const cleanReason = String(reason).trim() || null;
+
+    const [existing]: [any[], any] = await query(
+      `SELECT e.*, u.name as student_name, u.email as student_email, c.title as course_title
+       FROM enrollments e
+       INNER JOIN users u ON e.student_id = u.id
+       INNER JOIN courses c ON e.course_id = c.id
+       WHERE e.id = ? LIMIT 1`,
+      [id]
+    );
+    if (existing.length === 0) {
+      return res.status(404).json({ success: false, error: { code: "NOT_FOUND", message: "Enrollment request not found." } });
+    }
+
+    const row = existing[0];
+    await query(
+      `UPDATE enrollments
+       SET status = 'Rejected', rejection_reason = ?, reviewed_by = ?, reviewed_at = NOW()
+       WHERE id = ?`,
+      [cleanReason, adminId, id]
+    );
+
+    // Recalculate approved enrolled count on course
+    await query(`
+      UPDATE courses
+      SET students_count = (
+        SELECT COUNT(*) FROM enrollments e INNER JOIN users u ON e.student_id = u.id
+        WHERE e.course_id = ? AND e.status IN ('Active', 'Completed') AND u.deleted_at IS NULL
+      )
+      WHERE id = ?
+    `, [row.course_id, row.course_id]);
+
+    // Audit log
+    await query(
+      "INSERT INTO activity_logs (user_id, action, details) VALUES (?, 'RejectEnrollment', ?)",
+      [adminId, `Rejected enrollment #${id} for ${row.student_name} (${row.student_email}) in "${row.course_title}"${cleanReason ? ` — Reason: ${cleanReason}` : ""}`]
+    ).catch(() => {});
+
+    // Notify student
+    await query(
+      `INSERT INTO notifications (user_id, recipient_id, type, title, message, link, is_read, read_status)
+       VALUES (?, ?, 'EnrollmentRejected', ?, ?, '#dashboard', 0, 0)`,
+      [
+        row.student_id,
+        row.student_id,
+        `Enrollment Request Update: ${row.course_title}`,
+        `Your enrollment request for ${row.course_title} was declined.${cleanReason ? ` Reason: ${cleanReason}` : ""}`
+      ]
+    ).catch(() => {});
+
+    return res.json({
+      success: true,
+      data: {
+        id: row.id,
+        studentId: row.student_id,
+        courseId: row.course_id,
+        status: "Rejected",
+        courseStatus: "Rejected",
+        rejectionReason: cleanReason
+      },
+      message: "Student enrollment request rejected."
+    });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: { code: "SERVER_ERROR", message: err.message } });
   }
@@ -1423,7 +1591,7 @@ router.get("/enrollments", async (req: Request, res: Response) => {
 router.put("/enrollments/:id", async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    const { status, progress, avgGrade } = req.body;
+    const { status, progress, avgGrade, rejectionReason } = req.body;
 
     const [existing]: [any[], any] = await query("SELECT * FROM enrollments WHERE id = ?", [id]);
     if (existing.length === 0) {
@@ -1432,7 +1600,7 @@ router.put("/enrollments/:id", async (req: Request, res: Response) => {
 
     const row = existing[0];
     const nextStatus = status !== undefined ? String(status) : row.status;
-    const allowedStatuses = ["Active", "Pending", "Completed", "Dropped", "Inactive"];
+    const allowedStatuses = ["Active", "Pending", "Completed", "Dropped", "Inactive", "Rejected"];
     const normalizedStatus = nextStatus === "Enrolled" ? "Active" : nextStatus;
     if (!allowedStatuses.includes(normalizedStatus)) {
       return res.status(400).json({ success: false, error: { code: "INVALID_STATUS", message: "Invalid enrollment status." } });
@@ -1440,11 +1608,25 @@ router.put("/enrollments/:id", async (req: Request, res: Response) => {
 
     const nextProgress = progress !== undefined ? Math.max(0, Math.min(100, Number(progress) || 0)) : (normalizedStatus === "Completed" ? 100 : Number(row.progress || 0));
     const nextGrade = avgGrade !== undefined ? Math.max(0, Math.min(100, Number(avgGrade) || 0)) : Number(row.avg_grade || 0);
+    const nextReason = normalizedStatus === "Rejected"
+      ? (rejectionReason !== undefined ? String(rejectionReason).trim() || null : row.rejection_reason)
+      : (normalizedStatus === "Active" ? null : row.rejection_reason);
 
     await query(
-      `UPDATE enrollments SET status = ?, progress = ?, avg_grade = ? WHERE id = ?`,
-      [normalizedStatus, nextProgress, nextGrade, id]
+      `UPDATE enrollments
+       SET status = ?, progress = ?, avg_grade = ?, rejection_reason = ?, reviewed_by = ?, reviewed_at = NOW()
+       WHERE id = ?`,
+      [normalizedStatus, nextProgress, nextGrade, nextReason, req.user!.id, id]
     );
+
+    await query(`
+      UPDATE courses
+      SET students_count = (
+        SELECT COUNT(*) FROM enrollments e INNER JOIN users u ON e.student_id = u.id
+        WHERE e.course_id = ? AND e.status IN ('Active', 'Completed') AND u.deleted_at IS NULL
+      )
+      WHERE id = ?
+    `, [row.course_id, row.course_id]);
 
     return res.json({
       success: true,
@@ -1453,9 +1635,56 @@ router.put("/enrollments/:id", async (req: Request, res: Response) => {
         status: normalizedStatus,
         courseStatus: normalizedStatus,
         progress: nextProgress,
-        avgGrade: nextGrade
+        avgGrade: nextGrade,
+        rejectionReason: nextReason
       },
       message: "Enrollment record updated."
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: { code: "SERVER_ERROR", message: err.message } });
+  }
+});
+
+// -------------------------------------------------------------
+// GET /api/admin/sessions/:id/join (Server-validated scheduled window join for Admin)
+// -------------------------------------------------------------
+router.get("/sessions/:id/join", async (req: Request, res: Response) => {
+  try {
+    const sessionId = req.params.id;
+    const [rows]: [any[], any] = await query(
+      "SELECT * FROM sessions WHERE id = ? AND deleted_at IS NULL LIMIT 1",
+      [sessionId]
+    );
+    if (rows.length === 0) {
+      return res.status(404).json({ success: false, error: { code: "NOT_FOUND", message: "Class session not found." } });
+    }
+    const sess = rows[0];
+    const availability = evaluateSessionAvailability({
+      date: sess.date,
+      time: sess.time,
+      duration: sess.duration,
+      status: sess.status,
+      timezone: sess.timezone
+    });
+
+    if (!availability.canJoin) {
+      return res.status(403).json({
+        success: false,
+        error: { code: "SESSION_NOT_AVAILABLE", message: availability.message },
+        availability
+      });
+    }
+
+    if (!sess.link) {
+      return res.status(400).json({
+        success: false,
+        error: { code: "NO_MEETING_LINK", message: "No live meeting link has been configured for this session." }
+      });
+    }
+
+    return res.json({
+      success: true,
+      data: { sessionId: sess.id, link: sess.link, availability }
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: { code: "SERVER_ERROR", message: err.message } });
@@ -2502,9 +2731,9 @@ async function fetchCourseResources(courseId: string) {
 async function fetchCourseAssignments(courseId: string) {
   const [rows]: [any[], any] = await query(`
     SELECT a.id, a.course_id as courseId, a.teacher_id as teacherId,
-           a.title, a.description, a.instructions,
+           a.title, a.description, a.instructions, a.start_date as startDate,
            a.publish_date as publishDate, a.due_date as dueDate,
-           a.max_points as maxPoints, a.status,
+           a.max_points as maxPoints, a.submission_type as submissionType, a.status,
            a.attachment_url as attachmentUrl, a.attachment_name as attachmentName,
            a.created_at as createdAt, a.updated_at as updatedAt,
            COALESCE(u.name, 'Administrator') as authorName,
@@ -2517,6 +2746,36 @@ async function fetchCourseAssignments(courseId: string) {
     ORDER BY a.due_date ASC, a.created_at DESC
   `, [courseId]);
 
+  const assignmentIds = (rows || []).map((a: any) => a.id);
+  const filesByAssignment: Record<string, any[]> = {};
+  if (assignmentIds.length > 0) {
+    const ph = assignmentIds.map(() => "?").join(",");
+    try {
+      const [fileRows]: [any[], any] = await query(
+        `SELECT id, assignment_id, file_name, file_type, mime_type, file_size, created_at
+         FROM assignment_files
+         WHERE assignment_id IN (${ph})
+         ORDER BY created_at ASC`,
+        assignmentIds
+      );
+      for (const f of fileRows || []) {
+        const aid = String(f.assignment_id);
+        if (!filesByAssignment[aid]) filesByAssignment[aid] = [];
+        filesByAssignment[aid].push({
+          id: f.id,
+          fileName: f.file_name,
+          fileType: f.file_type || "file",
+          mimeType: f.mime_type || null,
+          fileSize: f.file_size || "",
+          uploadedAt: f.created_at || null,
+          downloadUrl: `/api/files/assignments/${f.id}`
+        });
+      }
+    } catch {
+      // Ignore
+    }
+  }
+
   return (rows || []).map((a: any) => ({
     id: a.id,
     courseId: a.courseId,
@@ -2526,12 +2785,14 @@ async function fetchCourseAssignments(courseId: string) {
     description: a.description || "",
     instructions: a.instructions || "",
     publishDate: a.publishDate ? (a.publishDate instanceof Date ? a.publishDate.toISOString().split("T")[0] : String(a.publishDate).split("T")[0]) : "",
-    startDate: a.publishDate ? (a.publishDate instanceof Date ? a.publishDate.toISOString().split("T")[0] : String(a.publishDate).split("T")[0]) : "",
+    startDate: (a.startDate || a.publishDate) ? (String(a.startDate || a.publishDate).split("T")[0]) : "",
     dueDate: a.dueDate ? (a.dueDate instanceof Date ? a.dueDate.toISOString().split("T")[0] : String(a.dueDate).split("T")[0]) : "",
     maxPoints: Number(a.maxPoints ?? 100),
+    submissionType: a.submissionType || "File & Link",
     status: a.status || "Published",
     attachmentUrl: a.attachmentUrl || "",
     attachmentName: a.attachmentName || "",
+    attachments: filesByAssignment[String(a.id)] || [],
     submissionsCount: Number(a.submissions_count ?? 0),
     gradedCount: Number(a.graded_count ?? 0),
     avgGrade: a.avg_grade !== null && a.avg_grade !== undefined ? Math.round(Number(a.avg_grade) * 10) / 10 : null,
@@ -2652,7 +2913,7 @@ router.get("/courses/:id", async (req: Request, res: Response) => {
 
     // Course Sessions
     const [courseSessions]: [any[], any] = await query(`
-      SELECT s.id, s.course_id as courseId, c.title as courseTitle, s.title, s.date, s.time, s.duration, s.link, s.status,
+      SELECT s.id, s.course_id as courseId, c.title as courseTitle, s.title, s.description, s.date, s.time, s.duration, s.timezone, s.link, s.status,
              COALESCE(u.name, 'Instructor') as teacherName
       FROM sessions s
       LEFT JOIN courses c ON s.course_id = c.id
@@ -2711,10 +2972,22 @@ router.get("/courses/:id", async (req: Request, res: Response) => {
         startDate: course.start_date ? (course.start_date instanceof Date ? course.start_date.toISOString().split("T")[0] : String(course.start_date).split("T")[0]) : "",
         endDate: course.end_date ? (course.end_date instanceof Date ? course.end_date.toISOString().split("T")[0] : String(course.end_date).split("T")[0]) : "",
         students,
-        sessions: (courseSessions || []).map((s: any) => ({
-          ...s,
-          date: s.date ? (s.date instanceof Date ? s.date.toISOString().split("T")[0] : String(s.date).split("T")[0]) : ""
-        })),
+        sessions: (courseSessions || []).map((s: any) => {
+          const dateStr = s.date ? (s.date instanceof Date ? s.date.toISOString().split("T")[0] : String(s.date).split("T")[0]) : "";
+          const availability = evaluateSessionAvailability({
+            date: dateStr,
+            time: s.time,
+            duration: s.duration,
+            status: s.status,
+            timezone: s.timezone
+          });
+          return {
+            ...s,
+            date: dateStr,
+            timezone: availability.timezone,
+            availability
+          };
+        }),
         resources,
         assignments,
         discussions,
@@ -3727,19 +4000,21 @@ router.get("/courses/:id/resources", async (req: Request, res: Response) => {
   }
 });
 
-router.post("/courses/:id/resources", uploadResourceFile.single("file"), async (req: Request, res: Response) => {
+router.post("/courses/:id/resources", handleUpload(uploadResourceFile.single("file")), async (req: Request, res: Response) => {
+  const file = req.file;
   try {
     const { id } = req.params;
     const [cRows]: [any[], any] = await query("SELECT id, title, teacher_id FROM courses WHERE id = ? AND deleted_at IS NULL", [id]);
     if (cRows.length === 0) {
+      cleanupUploadedFiles(file);
       return res.status(404).json({ success: false, error: { code: "COURSE_NOT_FOUND", message: "Course not found." } });
     }
 
     const course = cRows[0];
-    const { title, description, externalUrl, resourceUrl, fileType, visibility } = req.body;
-    const file = req.file;
+    const { title, description, externalUrl, resourceUrl, fileType, category, visibility } = req.body;
 
     if (!title || !String(title).trim()) {
+      cleanupUploadedFiles(file);
       return res.status(400).json({ success: false, error: { code: "MISSING_TITLE", message: "Resource title is required." } });
     }
 
@@ -3758,18 +4033,19 @@ router.post("/courses/:id/resources", uploadResourceFile.single("file"), async (
       : file
         ? (file.originalname.split(".").pop()?.toLowerCase() || file.mimetype.split("/")[1] || "file")
         : "link";
-    const resolvedSize = file ? `${Math.max(1, Math.round(file.size / 1024))} KB` : "External Link";
+    const resolvedSize = file ? formatBytesLabel(file.size) : "External Link";
     const resolvedFilePath = file ? `/uploads/resources/${file.filename}` : (resolvedExternalUrl || null);
     const resolvedFileName = file ? file.originalname : (resolvedExternalUrl ? "External Resource" : null);
     const resolvedVisibility = visibility === "Hidden" ? "Hidden" : "Visible";
+    const resolvedCategory = category ? String(category).trim() : "General";
 
     await query(`
       INSERT INTO resources (
         id, title, description, course_id, teacher_id,
         file_name, stored_name, file_path, file_url, external_url,
-        file_type, file_size, visibility, uploaded_at
+        file_type, mime_type, category, file_size, visibility, uploaded_at
       )
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURDATE())
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURDATE())
     `, [
       resId,
       String(title).trim(),
@@ -3782,6 +4058,8 @@ router.post("/courses/:id/resources", uploadResourceFile.single("file"), async (
       resolvedFilePath,
       resolvedExternalUrl || null,
       resolvedType,
+      file ? file.mimetype : null,
+      resolvedCategory,
       resolvedSize,
       resolvedVisibility
     ]);
@@ -3800,12 +4078,13 @@ router.post("/courses/:id/resources", uploadResourceFile.single("file"), async (
       message: "Resource added to course successfully."
     });
   } catch (err: any) {
+    cleanupUploadedFiles(file);
     console.error("[Add Course Resource Error]:", err);
     return res.status(500).json({ success: false, error: { code: "SERVER_ERROR", message: err.message } });
   }
 });
 
-router.put("/courses/:id/resources/:resourceId", uploadResourceFile.single("file"), async (req: Request, res: Response) => {
+router.put("/courses/:id/resources/:resourceId", handleUpload(uploadResourceFile.single("file")), async (req: Request, res: Response) => {
   try {
     const { id, resourceId } = req.params;
     const [existingRows]: [any[], any] = await query(

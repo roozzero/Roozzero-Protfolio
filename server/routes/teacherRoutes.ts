@@ -3,7 +3,9 @@ import crypto from "crypto";
 import bcrypt from "bcryptjs";
 import { query, getDbPool } from "../db/pool";
 import { requireAuth, requireRole } from "../middleware/auth";
-import { uploadResourceFile, uploadCorrectedFile, uploadProfile, uploadMedia } from "../middleware/upload";
+import path from "path";
+import { uploadResourceFile, uploadAssignmentFile, uploadCorrectedFile, uploadProfile, uploadMedia, uploadTicketAttachment, handleUpload, cleanupUploadedFiles, formatBytesLabel } from "../middleware/upload";
+import { evaluateSessionAvailability } from "../utils/sessionWindow";
 
 const router = Router();
 
@@ -845,21 +847,22 @@ router.get("/courses/:id/workspace", async (req: Request, res: Response) => {
              e.progress, e.attendance_percentage as attendance, e.avg_grade as avgGrade, e.joined_date as joinedDate
       FROM enrollments e
       INNER JOIN users u ON e.student_id = u.id
-      WHERE e.course_id = ? AND u.deleted_at IS NULL
+      WHERE e.course_id = ? AND e.status IN ('Active', 'Completed') AND u.deleted_at IS NULL
       ORDER BY e.joined_date DESC
     `, [courseId]);
 
     const [sessionRows]: [any[], any] = await query(`
-      SELECT id, course_id as courseId, title, date, time, duration, link, status
+      SELECT id, course_id as courseId, title, description, date, time, duration, timezone, link, status
       FROM sessions
       WHERE course_id = ? AND deleted_at IS NULL
-      ORDER BY date ASC
+      ORDER BY date ASC, time ASC
     `, [courseId]);
 
     const [resourceRows]: [any[], any] = await query(`
       SELECT r.id, r.title, r.description, r.course_id as courseId, r.file_name as fileName,
              r.file_path as filePath, r.file_url as fileUrl, r.external_url as externalUrl,
-             r.file_type as fileType, r.file_size as fileSize, r.visibility, r.uploaded_at as uploadedAt,
+             r.file_type as fileType, r.mime_type as mimeType, r.category, r.file_size as fileSize,
+             r.visibility, r.uploaded_at as uploadedAt,
              COALESCE(u.name, 'Instructor') as uploadedByName
       FROM resources r
       LEFT JOIN users u ON r.teacher_id = u.id
@@ -868,8 +871,9 @@ router.get("/courses/:id/workspace", async (req: Request, res: Response) => {
     `, [courseId]);
 
     const [assignmentRows]: [any[], any] = await query(`
-      SELECT a.id, a.course_id as courseId, a.title, a.description, a.instructions,
-             a.publish_date as publishDate, a.due_date as dueDate, a.max_points as maxPoints, a.status,
+      SELECT a.id, a.course_id as courseId, a.title, a.description, a.instructions, a.start_date as startDate,
+             a.publish_date as publishDate, a.due_date as dueDate, a.max_points as maxPoints,
+             a.submission_type as submissionType, a.status,
              a.attachment_url as attachmentUrl, a.attachment_name as attachmentName,
              (SELECT COUNT(*) FROM assignment_submissions s WHERE s.assignment_id = a.id) as submissionsCount,
              (SELECT COUNT(*) FROM assignment_submissions s WHERE s.assignment_id = a.id AND s.status = 'Graded') as gradedCount
@@ -877,6 +881,94 @@ router.get("/courses/:id/workspace", async (req: Request, res: Response) => {
       WHERE a.course_id = ? AND a.deleted_at IS NULL
       ORDER BY a.due_date ASC, a.created_at DESC
     `, [courseId]);
+
+    const assignmentIds = (assignmentRows || []).map((a: any) => a.id);
+    const assignmentFilesMap: Record<string, any[]> = {};
+    if (assignmentIds.length > 0) {
+      const ph = assignmentIds.map(() => "?").join(",");
+      try {
+        const [afRows]: [any[], any] = await query(
+          `SELECT id, assignment_id, file_name, file_type, mime_type, file_size, created_at
+           FROM assignment_files
+           WHERE assignment_id IN (${ph})
+           ORDER BY created_at ASC`,
+          assignmentIds
+        );
+        for (const af of afRows || []) {
+          const aid = String(af.assignment_id);
+          if (!assignmentFilesMap[aid]) assignmentFilesMap[aid] = [];
+          assignmentFilesMap[aid].push({
+            id: af.id,
+            fileName: af.file_name,
+            fileType: af.file_type || "file",
+            mimeType: af.mime_type || null,
+            fileSize: af.file_size || "",
+            uploadedAt: af.created_at || null,
+            downloadUrl: `/api/files/assignments/${af.id}`
+          });
+        }
+      } catch {
+        // Ignore
+      }
+    }
+
+    // Course private support tickets
+    let courseTickets: any[] = [];
+    try {
+      const [ticketRows]: [any[], any] = await query(`
+        SELECT t.*, u.name as student_name, u.email as student_email
+        FROM course_tickets t
+        INNER JOIN users u ON t.student_id = u.id
+        WHERE t.course_id = ? AND t.deleted_at IS NULL
+        ORDER BY t.last_message_at DESC, t.created_at DESC
+      `, [courseId]);
+      const tIds = (ticketRows || []).map((t: any) => t.id);
+      const tMsgMap: Record<string, any[]> = {};
+      if (tIds.length > 0) {
+        const ph = tIds.map(() => "?").join(",");
+        const [tmRows]: [any[], any] = await query(
+          `SELECT id, ticket_id, sender_id, sender_name, sender_role, message,
+                  attachment_name, attachment_path, attachment_mime, attachment_size, created_at
+           FROM course_ticket_messages
+           WHERE ticket_id IN (${ph})
+           ORDER BY created_at ASC`,
+          tIds
+        );
+        for (const m of tmRows || []) {
+          const tid = String(m.ticket_id);
+          if (!tMsgMap[tid]) tMsgMap[tid] = [];
+          tMsgMap[tid].push({
+            id: m.id,
+            senderId: m.sender_id,
+            senderName: m.sender_name,
+            senderRole: m.sender_role,
+            message: m.message,
+            attachmentName: m.attachment_name || null,
+            attachmentMime: m.attachment_mime || null,
+            attachmentSize: m.attachment_size || null,
+            attachmentUrl: m.attachment_path ? `/api/files/tickets/${m.id}` : null,
+            createdAt: m.created_at
+          });
+        }
+      }
+      courseTickets = (ticketRows || []).map((t: any) => ({
+        id: t.id,
+        ticketNumber: t.ticket_number,
+        courseId: t.course_id,
+        courseTitle: course.title,
+        studentId: t.student_id,
+        studentName: t.student_name || "Student",
+        studentEmail: t.student_email || "",
+        subject: t.subject,
+        status: t.status,
+        unreadCount: Number(t.teacher_unread_count || 0),
+        lastMessageAt: t.last_message_at || t.created_at,
+        createdAt: t.created_at,
+        messages: tMsgMap[String(t.id)] || []
+      }));
+    } catch {
+      courseTickets = [];
+    }
 
     const [discThreads]: [any[], any] = await query(`
       SELECT d.id, d.course_id as courseId, d.student_id as authorId,
@@ -981,10 +1073,23 @@ router.get("/courses/:id/workspace", async (req: Request, res: Response) => {
           avgGrade: Number(s.avgGrade || 0),
           joinedDate: s.joinedDate ? (s.joinedDate instanceof Date ? s.joinedDate.toISOString().split("T")[0] : String(s.joinedDate).split("T")[0]) : ""
         })),
-        sessions: (sessionRows || []).map((s: any) => ({
-          ...s,
-          date: s.date ? (s.date instanceof Date ? s.date.toISOString().split("T")[0] : String(s.date).split("T")[0]) : ""
-        })),
+        sessions: (sessionRows || []).map((s: any) => {
+          const dateStr = s.date ? (s.date instanceof Date ? s.date.toISOString().split("T")[0] : String(s.date).split("T")[0]) : "";
+          const availability = evaluateSessionAvailability({
+            date: dateStr,
+            time: s.time,
+            duration: s.duration,
+            status: s.status,
+            timezone: s.timezone
+          });
+          return {
+            ...s,
+            description: s.description || "",
+            date: dateStr,
+            timezone: availability.timezone,
+            availability
+          };
+        }),
         resources: (resourceRows || []).map((r: any) => {
           const extUrl = r.externalUrl || (r.fileUrl && /^https?:\/\//i.test(r.fileUrl) ? r.fileUrl : null) || (r.filePath && /^https?:\/\//i.test(r.filePath) ? r.filePath : null);
           const hasUploadedFile = Boolean(r.filePath && !/^https?:\/\//i.test(r.filePath));
@@ -994,10 +1099,13 @@ router.get("/courses/:id/workspace", async (req: Request, res: Response) => {
             title: r.title,
             description: r.description || "",
             fileType: r.fileType || (extUrl ? "link" : "file"),
+            mimeType: r.mimeType || null,
+            category: r.category || "General",
             fileSize: r.fileSize || (extUrl ? "External Link" : ""),
             fileName: r.fileName || "",
             externalUrl: extUrl || "",
-            downloadUrl: extUrl ? extUrl : (hasUploadedFile ? `/api/files/resources/${r.id}` : ""),
+            downloadUrl: hasUploadedFile ? `/api/files/resources/${r.id}` : (extUrl || ""),
+            hasUploadedFile,
             visibility: r.visibility || "Visible",
             uploadedByName: r.uploadedByName || "Instructor",
             uploadedAt: r.uploadedAt ? (r.uploadedAt instanceof Date ? r.uploadedAt.toISOString().split("T")[0] : String(r.uploadedAt).split("T")[0]) : ""
@@ -1009,15 +1117,19 @@ router.get("/courses/:id/workspace", async (req: Request, res: Response) => {
           title: a.title,
           description: a.description || "",
           instructions: a.instructions || "",
+          startDate: (a.startDate || a.publishDate) ? String(a.startDate || a.publishDate).split("T")[0] : "",
           publishDate: a.publishDate ? (a.publishDate instanceof Date ? a.publishDate.toISOString().split("T")[0] : String(a.publishDate).split("T")[0]) : "",
           dueDate: a.dueDate ? (a.dueDate instanceof Date ? a.dueDate.toISOString().split("T")[0] : String(a.dueDate).split("T")[0]) : "",
           maxPoints: Number(a.maxPoints || 100),
+          submissionType: a.submissionType || "File & Link",
           status: a.status || "Published",
           attachmentUrl: a.attachmentUrl || "",
           attachmentName: a.attachmentName || "",
+          attachments: assignmentFilesMap[String(a.id)] || [],
           submissionsCount: Number(a.submissionsCount || 0),
           gradedCount: Number(a.gradedCount || 0)
         })),
+        tickets: courseTickets,
         discussions,
         feedback: {
           studentFeedback: formattedFeedback.filter((f: any) => f.feedbackType === "student"),
@@ -1123,31 +1235,104 @@ router.get("/sessions", async (req: Request, res: Response) => {
     const isSuperAdmin = req.user!.roleName === "Administrator" || req.user!.roleName === "admin";
 
     const [rows]: [any[], any] = await query(`
-      SELECT s.id, s.course_id as courseId, c.title as courseTitle, s.title, s.date, s.time, s.duration, s.link, s.status,
+      SELECT s.id, s.course_id as courseId, c.title as courseTitle, s.title, s.description, s.date, s.time, s.duration, s.timezone, s.link, s.status,
              COALESCE(u.name, 'Instructor') as teacherName,
-             (SELECT COUNT(*) FROM enrollments e WHERE e.course_id = s.course_id) as studentCount
+             (SELECT COUNT(*) FROM enrollments e WHERE e.course_id = s.course_id AND e.status IN ('Active', 'Completed')) as studentCount
       FROM sessions s
       INNER JOIN courses c ON s.course_id = c.id
       LEFT JOIN users u ON COALESCE(s.teacher_id, c.teacher_id) = u.id
       WHERE (${isSuperAdmin ? "1=1" : "c.teacher_id = ?"}) AND s.deleted_at IS NULL AND c.deleted_at IS NULL
-      ORDER BY s.date ASC
+      ORDER BY s.date ASC, s.time ASC
     `, isSuperAdmin ? [] : [teacherId]);
 
-    const formatted = rows.map(sess => ({
-      id: sess.id,
-      courseId: sess.courseId,
-      courseTitle: sess.courseTitle,
-      teacherName: sess.teacherName || "Instructor",
-      title: sess.title,
-      date: sess.date ? (sess.date instanceof Date ? sess.date.toISOString().split("T")[0] : String(sess.date).split("T")[0]) : "",
-      time: sess.time,
-      duration: sess.duration || "2 hours",
-      link: sess.link || "",
-      status: sess.status || "Scheduled",
-      studentCount: sess.studentCount || 0
-    }));
+    const formatted = rows.map(sess => {
+      const dateStr = sess.date ? (sess.date instanceof Date ? sess.date.toISOString().split("T")[0] : String(sess.date).split("T")[0]) : "";
+      const availability = evaluateSessionAvailability({
+        date: dateStr,
+        time: sess.time,
+        duration: sess.duration,
+        status: sess.status,
+        timezone: sess.timezone
+      });
+      return {
+        id: sess.id,
+        courseId: sess.courseId,
+        courseTitle: sess.courseTitle,
+        teacherName: sess.teacherName || "Instructor",
+        title: sess.title,
+        description: sess.description || "",
+        date: dateStr,
+        time: sess.time,
+        duration: sess.duration || "2 hours",
+        timezone: availability.timezone,
+        link: sess.link || "",
+        status: sess.status || "Scheduled",
+        availability,
+        studentCount: sess.studentCount || 0
+      };
+    });
 
     return res.json({ success: true, data: formatted });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: { code: "SERVER_ERROR", message: err.message } });
+  }
+});
+
+// -------------------------------------------------------------
+// GET /api/teacher/sessions/:id/join (Server-validated scheduled window join)
+// -------------------------------------------------------------
+router.get("/sessions/:id/join", async (req: Request, res: Response) => {
+  try {
+    const sessionId = req.params.id;
+    const teacherId = req.user!.id;
+    const isSuperAdmin = req.user!.roleName === "Administrator" || req.user!.roleName === "admin";
+
+    const [rows]: [any[], any] = await query(
+      `SELECT s.*, c.teacher_id as course_teacher_id
+       FROM sessions s
+       INNER JOIN courses c ON s.course_id = c.id
+       WHERE s.id = ? AND s.deleted_at IS NULL
+       LIMIT 1`,
+      [sessionId]
+    );
+    if (rows.length === 0) {
+      return res.status(404).json({ success: false, error: { code: "NOT_FOUND", message: "Class session not found." } });
+    }
+    const sess = rows[0];
+    if (!isSuperAdmin && sess.course_teacher_id !== teacherId && sess.teacher_id !== teacherId) {
+      return res.status(403).json({
+        success: false,
+        error: { code: "FORBIDDEN", message: "You are not authorized to join this class session." }
+      });
+    }
+
+    const availability = evaluateSessionAvailability({
+      date: sess.date,
+      time: sess.time,
+      duration: sess.duration,
+      status: sess.status,
+      timezone: sess.timezone
+    });
+
+    if (!availability.canJoin) {
+      return res.status(403).json({
+        success: false,
+        error: { code: "SESSION_NOT_AVAILABLE", message: availability.message },
+        availability
+      });
+    }
+
+    if (!sess.link) {
+      return res.status(400).json({
+        success: false,
+        error: { code: "NO_MEETING_LINK", message: "No live meeting link has been configured for this session." }
+      });
+    }
+
+    return res.json({
+      success: true,
+      data: { sessionId: sess.id, link: sess.link, availability }
+    });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: { code: "SERVER_ERROR", message: err.message } });
   }
@@ -1161,7 +1346,7 @@ router.post("/courses/:id/sessions", async (req: Request, res: Response) => {
     const courseId = req.params.id;
     const teacherId = req.user!.id;
     const isSuperAdmin = req.user!.roleName === "Administrator" || req.user!.roleName === "admin";
-    const { title, date, time, duration, link, status } = req.body;
+    const { title, description, date, time, duration, timezone, link, status } = req.body;
 
     if (!title || !String(title).trim() || !date || !time) {
       return res.status(400).json({
@@ -1202,10 +1387,22 @@ router.post("/courses/:id/sessions", async (req: Request, res: Response) => {
 
     const effectiveTeacherId = courseRows[0].teacher_id || teacherId;
     const sessionId = `sess-${crypto.randomBytes(6).toString("hex")}`;
+    const resolvedDuration = duration || "2 hours";
+    const resolvedStatus = status || "Scheduled";
+    const resolvedTimezone = timezone || process.env.ACADEMY_TIMEZONE || "Asia/Tehran";
+
     await query(`
-      INSERT INTO sessions (id, course_id, teacher_id, title, date, time, duration, link, status)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `, [sessionId, courseId, effectiveTeacherId, String(title).trim(), date, time, duration || "2 hours", link || null, status || "Scheduled"]);
+      INSERT INTO sessions (id, course_id, teacher_id, title, description, date, time, duration, timezone, link, status)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `, [sessionId, courseId, effectiveTeacherId, String(title).trim(), description ? String(description).trim() : null, date, time, resolvedDuration, resolvedTimezone, link || null, resolvedStatus]);
+
+    const availability = evaluateSessionAvailability({
+      date,
+      time,
+      duration: resolvedDuration,
+      status: resolvedStatus,
+      timezone: resolvedTimezone
+    });
 
     return res.status(201).json({
       success: true,
@@ -1213,11 +1410,14 @@ router.post("/courses/:id/sessions", async (req: Request, res: Response) => {
         id: sessionId,
         courseId,
         title: String(title).trim(),
+        description: description ? String(description).trim() : "",
         date,
         time,
-        duration: duration || "2 hours",
+        duration: resolvedDuration,
+        timezone: availability.timezone,
         link: link || "",
-        status: status || "Scheduled"
+        status: resolvedStatus,
+        availability
       }
     });
   } catch (err: any) {
@@ -1233,11 +1433,11 @@ router.put("/sessions/:id", async (req: Request, res: Response) => {
     const sessionId = req.params.id;
     const teacherId = req.user!.id;
     const isSuperAdmin = req.user!.roleName === "Administrator" || req.user!.roleName === "admin";
-    const { title, date, time, duration, link, status } = req.body;
+    const { title, description, date, time, duration, timezone, link, status } = req.body;
 
     // Verify session existence and course ownership
     const [rows]: [any[], any] = await query(`
-      SELECT s.id, s.course_id, c.teacher_id
+      SELECT s.*, c.teacher_id as course_teacher_id
       FROM sessions s
       INNER JOIN courses c ON s.course_id = c.id
       WHERE s.id = ? AND s.deleted_at IS NULL
@@ -1247,25 +1447,65 @@ router.put("/sessions/:id", async (req: Request, res: Response) => {
       return res.status(404).json({ success: false, error: { code: "NOT_FOUND", message: "Session not found." } });
     }
 
-    if (!isSuperAdmin && rows[0].teacher_id !== teacherId) {
+    if (!isSuperAdmin && rows[0].course_teacher_id !== teacherId && rows[0].teacher_id !== teacherId) {
       return res.status(403).json({
         success: false,
         error: { code: "FORBIDDEN", message: "You do not have permission to modify sessions belonging to other faculty." }
       });
     }
 
+    const existing = rows[0];
+    const nextTitle = title !== undefined ? String(title).trim() : existing.title;
+    if (!nextTitle) {
+      return res.status(400).json({ success: false, error: { code: "MISSING_TITLE", message: "Session title cannot be empty." } });
+    }
+    const nextDesc = description !== undefined ? (String(description).trim() || null) : existing.description;
+    const nextDate = date !== undefined && String(date).trim() ? String(date).trim() : existing.date;
+    const nextTime = time !== undefined && String(time).trim() ? String(time).trim() : existing.time;
+    const nextDuration = duration !== undefined && String(duration).trim() ? String(duration).trim() : existing.duration;
+    const nextTz = timezone !== undefined && String(timezone).trim() ? String(timezone).trim() : existing.timezone;
+    const nextLink = link !== undefined ? (String(link).trim() || null) : existing.link;
+    const nextStatus = status !== undefined && String(status).trim() ? String(status).trim() : existing.status;
+
     await query(`
       UPDATE sessions
-      SET title = COALESCE(?, title),
-          date = COALESCE(?, date),
-          time = COALESCE(?, time),
-          duration = COALESCE(?, duration),
-          link = COALESCE(?, link),
-          status = COALESCE(?, status)
+      SET title = ?,
+          description = ?,
+          date = ?,
+          time = ?,
+          duration = ?,
+          timezone = ?,
+          link = ?,
+          status = ?
       WHERE id = ?
-    `, [title, date, time, duration, link, status, sessionId]);
+    `, [nextTitle, nextDesc, nextDate, nextTime, nextDuration, nextTz, nextLink, nextStatus, sessionId]);
 
-    return res.json({ success: true, message: "Session updated successfully." });
+    const dateStr = nextDate instanceof Date ? nextDate.toISOString().split("T")[0] : String(nextDate || "").split("T")[0];
+    const availability = evaluateSessionAvailability({
+      date: dateStr,
+      time: nextTime,
+      duration: nextDuration,
+      status: nextStatus,
+      timezone: nextTz
+    });
+
+    return res.json({
+      success: true,
+      data: {
+        id: sessionId,
+        courseId: existing.course_id,
+        title: nextTitle,
+        description: nextDesc || "",
+        date: dateStr,
+        time: nextTime,
+        duration: nextDuration,
+        timezone: availability.timezone,
+        link: nextLink || "",
+        status: nextStatus,
+        availability
+      },
+      message: "Session updated successfully."
+    });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: { code: "SERVER_ERROR", message: err.message } });
   }
@@ -1316,13 +1556,44 @@ router.get("/assignments", async (req: Request, res: Response) => {
     const isSuperAdmin = req.user!.roleName === "Administrator" || req.user!.roleName === "admin";
 
     const [rows]: [any[], any] = await query(`
-      SELECT a.id, a.course_id as courseId, c.title as courseTitle, a.title, a.description,
-             a.publish_date as publishDate, a.due_date as dueDate, a.max_points as maxPoints, a.status
+      SELECT a.id, a.course_id as courseId, c.title as courseTitle, a.title, a.description, a.instructions,
+             a.start_date as startDate, a.publish_date as publishDate, a.due_date as dueDate,
+             a.max_points as maxPoints, a.submission_type as submissionType, a.status
       FROM assignments a
       INNER JOIN courses c ON a.course_id = c.id
       WHERE (${isSuperAdmin ? "1=1" : "c.teacher_id = ?"}) AND a.deleted_at IS NULL AND c.deleted_at IS NULL
       ORDER BY a.due_date ASC
     `, isSuperAdmin ? [] : [teacherId]);
+
+    const assignmentIds = rows.map((a: any) => a.id);
+    const filesMap: Record<string, any[]> = {};
+    if (assignmentIds.length > 0) {
+      const ph = assignmentIds.map(() => "?").join(",");
+      try {
+        const [fRows]: [any[], any] = await query(
+          `SELECT id, assignment_id, file_name, file_type, mime_type, file_size, created_at
+           FROM assignment_files
+           WHERE assignment_id IN (${ph})
+           ORDER BY created_at ASC`,
+          assignmentIds
+        );
+        for (const f of fRows || []) {
+          const aid = String(f.assignment_id);
+          if (!filesMap[aid]) filesMap[aid] = [];
+          filesMap[aid].push({
+            id: f.id,
+            fileName: f.file_name,
+            fileType: f.file_type || "file",
+            mimeType: f.mime_type || null,
+            fileSize: f.file_size || "",
+            uploadedAt: f.created_at || null,
+            downloadUrl: `/api/files/assignments/${f.id}`
+          });
+        }
+      } catch {
+        // Ignore
+      }
+    }
 
     const formatted = rows.map(ass => ({
       id: ass.id,
@@ -1330,10 +1601,14 @@ router.get("/assignments", async (req: Request, res: Response) => {
       courseTitle: ass.courseTitle,
       title: ass.title,
       description: ass.description || "",
+      instructions: ass.instructions || "",
+      startDate: (ass.startDate || ass.publishDate) ? String(ass.startDate || ass.publishDate).split("T")[0] : "",
       publishDate: ass.publishDate ? (ass.publishDate instanceof Date ? ass.publishDate.toISOString().split("T")[0] : String(ass.publishDate).split("T")[0]) : "",
       dueDate: ass.dueDate ? (ass.dueDate instanceof Date ? ass.dueDate.toISOString().split("T")[0] : String(ass.dueDate).split("T")[0]) : "",
       maxPoints: ass.maxPoints || 100,
+      submissionType: ass.submissionType || "File & Link",
       status: ass.status || "Published",
+      attachments: filesMap[String(ass.id)] || [],
       submissions: []
     }));
 
@@ -1344,83 +1619,219 @@ router.get("/assignments", async (req: Request, res: Response) => {
 });
 
 // -------------------------------------------------------------
-// POST /api/teacher/courses/:id/assignments
+// POST /api/teacher/courses/:id/assignments (Supports multi-file educational attachments)
 // -------------------------------------------------------------
-router.post("/courses/:id/assignments", async (req: Request, res: Response) => {
-  try {
-    const courseId = req.params.id;
-    const teacherId = req.user!.id;
-    const { title, description, publishDate, dueDate, maxPoints, status } = req.body;
+router.post(
+  "/courses/:id/assignments",
+  verifyCourseBeforeResourceUpload,
+  handleUpload(uploadAssignmentFile.array("attachments", 10)),
+  async (req: Request, res: Response) => {
+    const uploadedFiles = (req.files as Express.Multer.File[]) || [];
+    try {
+      const courseId = req.params.id;
+      const teacherId = req.user!.id;
+      const { title, description, instructions, startDate, publishDate, dueDate, maxPoints, submissionType, status } = req.body;
 
-    if (!(await verifyCourseOwnership(teacherId, courseId, req.user!.roleName))) {
-      return res.status(403).json({ success: false, error: { code: "FORBIDDEN", message: "You do not own this course." } });
-    }
-
-    const asgId = `asg-${crypto.randomBytes(6).toString("hex")}`;
-    await query(`
-      INSERT INTO assignments (id, course_id, teacher_id, title, description, publish_date, due_date, max_points, status)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `, [asgId, courseId, teacherId, title, description, publishDate || new Date(), dueDate, maxPoints || 100, status || "Published"]);
-
-    return res.status(201).json({
-      success: true,
-      data: {
-        id: asgId,
-        courseId,
-        title,
-        description,
-        publishDate,
-        dueDate,
-        maxPoints: maxPoints || 100,
-        status: status || "Published",
-        submissions: []
+      if (!title || !String(title).trim() || !dueDate) {
+        cleanupUploadedFiles(uploadedFiles);
+        return res.status(400).json({
+          success: false,
+          error: { code: "MISSING_FIELDS", message: "Assignment title and due date are required." }
+        });
       }
-    });
-  } catch (err: any) {
-    return res.status(500).json({ success: false, error: { code: "SERVER_ERROR", message: err.message } });
+
+      const asgId = `asg-${crypto.randomBytes(6).toString("hex")}`;
+      const cleanStart = (startDate || publishDate)
+        ? String(startDate || publishDate).substring(0, 10)
+        : new Date().toISOString().split("T")[0];
+      const cleanDue = String(dueDate).substring(0, 10);
+      const parsedPoints = Math.max(1, Math.round(Number(maxPoints || 100)));
+      const resolvedStatus = status === "Draft" || status === "Archived" ? status : "Published";
+      const resolvedSubType = submissionType ? String(submissionType).trim() : "File & Link";
+
+      const firstFile = uploadedFiles[0] || null;
+      await query(`
+        INSERT INTO assignments (
+          id, course_id, teacher_id, title, description, instructions,
+          start_date, publish_date, due_date, max_points, submission_type, status,
+          attachment_url, attachment_name
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `, [
+        asgId,
+        courseId,
+        teacherId,
+        String(title).trim(),
+        description ? String(description).trim() : "",
+        instructions ? String(instructions).trim() : null,
+        cleanStart,
+        cleanStart,
+        cleanDue,
+        parsedPoints,
+        resolvedSubType,
+        resolvedStatus,
+        firstFile ? `/uploads/assignments/${firstFile.filename}` : null,
+        firstFile ? firstFile.originalname : null
+      ]);
+
+      const persistedAttachments: any[] = [];
+      for (const file of uploadedFiles) {
+        const relPath = `/uploads/assignments/${file.filename}`;
+        const ext = path.extname(file.originalname).replace(".", "").toLowerCase() || "file";
+        const sizeLabel = formatBytesLabel(file.size);
+        const [insRes]: [any, any] = await query(`
+          INSERT INTO assignment_files (assignment_id, file_name, stored_name, file_path, file_url, file_type, mime_type, file_size, uploaded_by)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `, [asgId, file.originalname, file.filename, relPath, relPath, ext, file.mimetype, sizeLabel, teacherId]);
+        const fileId = insRes?.insertId;
+
+        persistedAttachments.push({
+          id: fileId,
+          fileName: file.originalname,
+          fileType: ext,
+          mimeType: file.mimetype,
+          fileSize: sizeLabel,
+          downloadUrl: `/api/files/assignments/${fileId}`
+        });
+      }
+
+      return res.status(201).json({
+        success: true,
+        data: {
+          id: asgId,
+          courseId,
+          title: String(title).trim(),
+          description: description ? String(description).trim() : "",
+          instructions: instructions ? String(instructions).trim() : "",
+          startDate: cleanStart,
+          publishDate: cleanStart,
+          dueDate: cleanDue,
+          maxPoints: parsedPoints,
+          submissionType: resolvedSubType,
+          status: resolvedStatus,
+          attachments: persistedAttachments,
+          submissions: []
+        },
+        message: "Assignment created successfully."
+      });
+    } catch (err: any) {
+      cleanupUploadedFiles(uploadedFiles);
+      return res.status(500).json({ success: false, error: { code: "SERVER_ERROR", message: err.message } });
+    }
   }
-});
+);
 
 // -------------------------------------------------------------
-// PUT /api/teacher/assignments/:id (Ownership verification enforced)
+// PUT /api/teacher/assignments/:id (Supports adding/removing attachments without touching submissions or grades)
 // -------------------------------------------------------------
-router.put("/assignments/:id", async (req: Request, res: Response) => {
-  try {
-    const asgId = req.params.id;
-    const teacherId = req.user!.id;
-    const isSuperAdmin = req.user!.roleName === "Administrator" || req.user!.roleName === "admin";
-    const { title, description, dueDate, maxPoints, status } = req.body;
+router.put(
+  "/assignments/:id",
+  handleUpload(uploadAssignmentFile.array("attachments", 10)),
+  async (req: Request, res: Response) => {
+    const uploadedFiles = (req.files as Express.Multer.File[]) || [];
+    try {
+      const asgId = req.params.id;
+      const teacherId = req.user!.id;
+      const isSuperAdmin = req.user!.roleName === "Administrator" || req.user!.roleName === "admin";
+      const { title, description, instructions, startDate, dueDate, maxPoints, submissionType, status, removeAttachmentIds } = req.body;
 
-    const [rows]: [any[], any] = await query(`
-      SELECT a.id, a.course_id, c.teacher_id
-      FROM assignments a
-      INNER JOIN courses c ON a.course_id = c.id
-      WHERE a.id = ? AND a.deleted_at IS NULL
-    `, [asgId]);
+      const [rows]: [any[], any] = await query(`
+        SELECT a.*, c.teacher_id as course_teacher_id
+        FROM assignments a
+        INNER JOIN courses c ON a.course_id = c.id
+        WHERE a.id = ? AND a.deleted_at IS NULL
+      `, [asgId]);
 
-    if (rows.length === 0) {
-      return res.status(404).json({ success: false, error: { code: "NOT_FOUND", message: "Assignment not found." } });
+      if (rows.length === 0) {
+        cleanupUploadedFiles(uploadedFiles);
+        return res.status(404).json({ success: false, error: { code: "NOT_FOUND", message: "Assignment not found." } });
+      }
+
+      if (!isSuperAdmin && rows[0].course_teacher_id !== teacherId) {
+        cleanupUploadedFiles(uploadedFiles);
+        return res.status(403).json({ success: false, error: { code: "FORBIDDEN", message: "You do not have permission to modify this assignment." } });
+      }
+
+      const existing = rows[0];
+      await query(`
+        UPDATE assignments
+        SET title = ?,
+            description = ?,
+            instructions = ?,
+            start_date = ?,
+            due_date = ?,
+            max_points = ?,
+            submission_type = ?,
+            status = ?
+        WHERE id = ?
+      `, [
+        title !== undefined && String(title).trim() ? String(title).trim() : existing.title,
+        description !== undefined ? String(description).trim() : existing.description,
+        instructions !== undefined ? (String(instructions).trim() || null) : existing.instructions,
+        startDate !== undefined && String(startDate).trim() ? String(startDate).substring(0, 10) : existing.start_date,
+        dueDate !== undefined && String(dueDate).trim() ? String(dueDate).substring(0, 10) : existing.due_date,
+        maxPoints !== undefined && maxPoints !== "" ? Math.max(1, Math.round(Number(maxPoints))) : existing.max_points,
+        submissionType !== undefined && String(submissionType).trim() ? String(submissionType).trim() : existing.submission_type,
+        status !== undefined && ["Published", "Draft", "Archived"].includes(String(status)) ? String(status) : existing.status,
+        asgId
+      ]);
+
+      // Remove requested attachment IDs (never touches student submissions or grades)
+      let idsToRemove: string[] = [];
+      if (removeAttachmentIds) {
+        if (Array.isArray(removeAttachmentIds)) {
+          idsToRemove = removeAttachmentIds.map(String).filter(Boolean);
+        } else if (typeof removeAttachmentIds === "string") {
+          try {
+            const parsed = JSON.parse(removeAttachmentIds);
+            if (Array.isArray(parsed)) idsToRemove = parsed.map(String).filter(Boolean);
+          } catch {
+            idsToRemove = removeAttachmentIds.split(",").map(s => s.trim()).filter(Boolean);
+          }
+        }
+      }
+      for (const remId of idsToRemove) {
+        await query("DELETE FROM assignment_files WHERE id = ? AND assignment_id = ?", [remId, asgId]);
+      }
+
+      // Append newly uploaded files
+      for (const file of uploadedFiles) {
+        const relPath = `/uploads/assignments/${file.filename}`;
+        const ext = path.extname(file.originalname).replace(".", "").toLowerCase() || "file";
+        const sizeLabel = formatBytesLabel(file.size);
+        await query(`
+          INSERT INTO assignment_files (assignment_id, file_name, stored_name, file_path, file_url, file_type, mime_type, file_size, uploaded_by)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `, [asgId, file.originalname, file.filename, relPath, relPath, ext, file.mimetype, sizeLabel, teacherId]);
+      }
+
+      const [updatedFiles]: [any[], any] = await query(
+        "SELECT id, file_name, file_type, mime_type, file_size, created_at FROM assignment_files WHERE assignment_id = ? ORDER BY created_at ASC",
+        [asgId]
+      );
+
+      return res.json({
+        success: true,
+        data: {
+          id: asgId,
+          attachments: (updatedFiles || []).map((f: any) => ({
+            id: f.id,
+            fileName: f.file_name,
+            fileType: f.file_type || "file",
+            mimeType: f.mime_type || null,
+            fileSize: f.file_size || "",
+            uploadedAt: f.created_at || null,
+            downloadUrl: `/api/files/assignments/${f.id}`
+          }))
+        },
+        message: "Assignment updated successfully."
+      });
+    } catch (err: any) {
+      cleanupUploadedFiles(uploadedFiles);
+      return res.status(500).json({ success: false, error: { code: "SERVER_ERROR", message: err.message } });
     }
-
-    if (!isSuperAdmin && rows[0].teacher_id !== teacherId) {
-      return res.status(403).json({ success: false, error: { code: "FORBIDDEN", message: "You do not have permission to modify this assignment." } });
-    }
-
-    await query(`
-      UPDATE assignments
-      SET title = COALESCE(?, title),
-          description = COALESCE(?, description),
-          due_date = COALESCE(?, due_date),
-          max_points = COALESCE(?, max_points),
-          status = COALESCE(?, status)
-      WHERE id = ?
-    `, [title, description, dueDate, maxPoints, status, asgId]);
-
-    return res.json({ success: true, message: "Assignment updated successfully." });
-  } catch (err: any) {
-    return res.status(500).json({ success: false, error: { code: "SERVER_ERROR", message: err.message } });
   }
-});
+);
 
 // -------------------------------------------------------------
 // DELETE /api/teacher/assignments/:id (Ownership verification enforced)
@@ -1595,15 +2006,16 @@ router.post(
 router.post(
   "/courses/:id/resources",
   verifyCourseBeforeResourceUpload,
-  uploadResourceFile.single("file"),
+  handleUpload(uploadResourceFile.single("file")),
   async (req: Request, res: Response) => {
+    const file = req.file;
     try {
       const courseId = req.params.id;
       const teacherId = req.user!.id;
-      const { title, description, externalUrl, resourceUrl, fileType: bodyFileType, visibility } = req.body;
-      const file = req.file;
+      const { title, description, externalUrl, resourceUrl, fileType: bodyFileType, category, visibility } = req.body;
 
       if (!title || !String(title).trim()) {
+        cleanupUploadedFiles(file);
         return res.status(400).json({ success: false, error: { code: "MISSING_TITLE", message: "Resource title is required." } });
       }
 
@@ -1611,7 +2023,7 @@ router.post(
       if (!file && !resolvedExternalUrl) {
         return res.status(400).json({
           success: false,
-          error: { code: "MISSING_ASSET", message: "Please upload a file or provide an external resource URL." }
+          error: { code: "MISSING_ASSET", message: "Please upload a file from your computer or provide an external resource URL." }
         });
       }
 
@@ -1621,18 +2033,19 @@ router.post(
         : file
           ? (file.originalname.split(".").pop()?.toLowerCase() || file.mimetype.split("/")[1] || "file")
           : "link";
-      const fileSize = file ? `${Math.max(1, Math.round(file.size / 1024))} KB` : "External Link";
+      const fileSize = file ? formatBytesLabel(file.size) : "External Link";
       const filePath = file ? `/uploads/resources/${file.filename}` : (resolvedExternalUrl || null);
       const fileName = file ? file.originalname : "External Resource";
       const resolvedVisibility = visibility === "Hidden" ? "Hidden" : "Visible";
+      const resolvedCategory = category ? String(category).trim() : "General";
 
       await query(`
         INSERT INTO resources (
           id, title, description, course_id, teacher_id,
           file_name, stored_name, file_path, file_url, external_url,
-          file_type, file_size, visibility, uploaded_at
+          file_type, mime_type, category, file_size, visibility, uploaded_at
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURDATE())
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURDATE())
       `, [
         resId,
         String(title).trim(),
@@ -1645,6 +2058,8 @@ router.post(
         filePath,
         resolvedExternalUrl || null,
         fileType,
+        file ? file.mimetype : null,
+        resolvedCategory,
         fileSize,
         resolvedVisibility
       ]);
@@ -1657,16 +2072,100 @@ router.post(
           title: String(title).trim(),
           description: description ? String(description).trim() : "",
           fileType,
+          mimeType: file ? file.mimetype : null,
+          category: resolvedCategory,
           fileSize,
           fileName,
           externalUrl: resolvedExternalUrl,
-          downloadUrl: resolvedExternalUrl || `/api/files/resources/${resId}`,
+          hasUploadedFile: Boolean(file),
+          downloadUrl: file ? `/api/files/resources/${resId}` : resolvedExternalUrl,
           visibility: resolvedVisibility,
           uploadedAt: new Date().toISOString().split("T")[0]
         },
         message: "Resource added to course successfully."
       });
     } catch (err: any) {
+      cleanupUploadedFiles(file);
+      return res.status(500).json({ success: false, error: { code: "SERVER_ERROR", message: err.message } });
+    }
+  }
+);
+
+// PUT /api/teacher/courses/:id/resources/:resourceId (Update resource metadata, file, or URL; ownership verified)
+router.put(
+  "/courses/:id/resources/:resourceId",
+  verifyCourseBeforeResourceUpload,
+  handleUpload(uploadResourceFile.single("file")),
+  async (req: Request, res: Response) => {
+    const file = req.file;
+    try {
+      const { id: courseId, resourceId } = req.params;
+      const [existingRows]: [any[], any] = await query(
+        "SELECT * FROM resources WHERE id = ? AND course_id = ? AND deleted_at IS NULL",
+        [resourceId, courseId]
+      );
+      if (existingRows.length === 0) {
+        cleanupUploadedFiles(file);
+        return res.status(404).json({ success: false, error: { code: "NOT_FOUND", message: "Resource not found." } });
+      }
+
+      const existing = existingRows[0];
+      const { title, description, externalUrl, resourceUrl, fileType, category, visibility } = req.body;
+      if (title !== undefined && !String(title).trim()) {
+        cleanupUploadedFiles(file);
+        return res.status(400).json({ success: false, error: { code: "MISSING_TITLE", message: "Resource title cannot be empty." } });
+      }
+
+      const nextTitle = title !== undefined ? String(title).trim() : existing.title;
+      const nextDescription = description !== undefined ? (String(description).trim() || null) : existing.description;
+      const incomingUrl = externalUrl !== undefined ? String(externalUrl).trim() : (resourceUrl !== undefined ? String(resourceUrl).trim() : undefined);
+      const nextExternalUrl = incomingUrl !== undefined ? (incomingUrl || null) : existing.external_url;
+      const nextFilePath = file
+        ? `/uploads/resources/${file.filename}`
+        : (incomingUrl !== undefined && incomingUrl && !existing.stored_name ? incomingUrl : existing.file_path);
+      const nextFileName = file ? file.originalname : existing.file_name;
+      const nextStoredName = file ? file.filename : existing.stored_name;
+      const nextMimeType = file ? file.mimetype : existing.mime_type;
+      const nextFileType = fileType !== undefined && String(fileType).trim()
+        ? String(fileType).trim().toLowerCase()
+        : file
+          ? (file.originalname.split(".").pop()?.toLowerCase() || "file")
+          : existing.file_type;
+      const nextCategory = category !== undefined && String(category).trim() ? String(category).trim() : (existing.category || "General");
+      const nextFileSize = file ? formatBytesLabel(file.size) : existing.file_size;
+      const nextVisibility = visibility === "Hidden" || visibility === "Visible" ? visibility : existing.visibility;
+
+      await query(`
+        UPDATE resources
+        SET title = ?, description = ?, file_name = ?, stored_name = ?, file_path = ?, file_url = ?,
+            external_url = ?, file_type = ?, mime_type = ?, category = ?, file_size = ?, visibility = ?
+        WHERE id = ? AND course_id = ?
+      `, [
+        nextTitle, nextDescription, nextFileName, nextStoredName, nextFilePath, nextFilePath,
+        nextExternalUrl, nextFileType, nextMimeType, nextCategory, nextFileSize, nextVisibility,
+        resourceId, courseId
+      ]);
+
+      return res.json({
+        success: true,
+        data: {
+          id: resourceId,
+          courseId,
+          title: nextTitle,
+          description: nextDescription || "",
+          fileName: nextFileName || "",
+          fileType: nextFileType || "file",
+          mimeType: nextMimeType || null,
+          category: nextCategory,
+          fileSize: nextFileSize || "",
+          externalUrl: nextExternalUrl || "",
+          visibility: nextVisibility,
+          downloadUrl: nextStoredName ? `/api/files/resources/${resourceId}` : (nextExternalUrl || "")
+        },
+        message: "Resource updated successfully."
+      });
+    } catch (err: any) {
+      cleanupUploadedFiles(file);
       return res.status(500).json({ success: false, error: { code: "SERVER_ERROR", message: err.message } });
     }
   }
@@ -1824,27 +2323,32 @@ router.get("/resources", async (req: Request, res: Response) => {
 
     const [rows]: [any[], any] = await query(`
       SELECT r.id, r.title, r.description, r.course_id as courseId, c.title as courseTitle,
-             r.file_type as fileType, r.file_size as fileSize, r.external_url as externalUrl,
-             r.file_path as filePath, r.visibility, r.uploaded_at as uploadedAt
+             r.file_name as fileName, r.file_type as fileType, r.file_size as fileSize,
+             r.external_url as externalUrl, r.file_path as filePath, r.visibility, r.uploaded_at as uploadedAt
       FROM resources r
       INNER JOIN courses c ON r.course_id = c.id
       WHERE (${isSuperAdmin ? "1=1" : "c.teacher_id = ?"}) AND r.deleted_at IS NULL AND c.deleted_at IS NULL
       ORDER BY r.uploaded_at DESC
     `, isSuperAdmin ? [] : [teacherId]);
 
-    const formatted = rows.map(r => ({
-      id: r.id,
-      title: r.title,
-      description: r.description || "",
-      courseId: r.courseId,
-      courseTitle: r.courseTitle,
-      fileType: r.fileType || "doc",
-      fileSize: r.fileSize || "1.0 MB",
-      externalUrl: r.externalUrl || "",
-      downloadUrl: r.externalUrl || (r.filePath ? `/api/files/resources/${r.id}` : ""),
-      visibility: r.visibility || "Visible",
-      uploadedAt: r.uploadedAt ? (r.uploadedAt instanceof Date ? r.uploadedAt.toISOString().split("T")[0] : String(r.uploadedAt).split("T")[0]) : ""
-    }));
+    const formatted = rows.map(r => {
+      const hasUploadedFile = Boolean(r.filePath && !/^https?:\/\//i.test(r.filePath));
+      return {
+        id: r.id,
+        title: r.title,
+        description: r.description || "",
+        courseId: r.courseId,
+        courseTitle: r.courseTitle,
+        fileName: r.fileName || "",
+        fileType: r.fileType || "doc",
+        fileSize: r.fileSize || (r.externalUrl ? "External Link" : ""),
+        externalUrl: r.externalUrl || "",
+        hasUploadedFile,
+        downloadUrl: hasUploadedFile ? `/api/files/resources/${r.id}` : (r.externalUrl || ""),
+        visibility: r.visibility || "Visible",
+        uploadedAt: r.uploadedAt ? (r.uploadedAt instanceof Date ? r.uploadedAt.toISOString().split("T")[0] : String(r.uploadedAt).split("T")[0]) : ""
+      };
+    });
 
     return res.json({ success: true, data: formatted });
   } catch (err: any) {
@@ -2502,6 +3006,331 @@ router.get("/login-history", async (req: Request, res: Response) => {
       LIMIT 10
     `, [teacherId]);
     return res.json({ success: true, data: rows });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: { code: "SERVER_ERROR", message: err.message } });
+  }
+});
+
+// -------------------------------------------------------------
+// PRIVATE STUDENT-TO-TEACHER SUPPORT TICKETS (TEACHER INBOX)
+// -------------------------------------------------------------
+
+// GET /api/teacher/tickets
+router.get("/tickets", async (req: Request, res: Response) => {
+  try {
+    const teacherId = req.user!.id;
+    const isSuperAdmin = req.user!.roleName === "Administrator" || req.user!.roleName === "admin";
+    const courseIdFilter = req.query.courseId ? String(req.query.courseId) : null;
+    const statusFilter = req.query.status ? String(req.query.status) : null;
+
+    let sql = `
+      SELECT t.*, c.title as course_title, u.name as student_name, u.email as student_email
+      FROM course_tickets t
+      INNER JOIN courses c ON t.course_id = c.id
+      INNER JOIN users u ON t.student_id = u.id
+      WHERE (${isSuperAdmin ? "1=1" : "(c.teacher_id = ? OR t.teacher_id = ?)"})
+        AND t.deleted_at IS NULL AND c.deleted_at IS NULL
+    `;
+    const params: any[] = isSuperAdmin ? [] : [teacherId, teacherId];
+    if (courseIdFilter && courseIdFilter !== "all") {
+      sql += " AND t.course_id = ?";
+      params.push(courseIdFilter);
+    }
+    if (statusFilter && statusFilter !== "all") {
+      sql += " AND t.status = ?";
+      params.push(statusFilter);
+    }
+    sql += " ORDER BY t.last_message_at DESC, t.created_at DESC";
+
+    const [tickets]: [any[], any] = await query(sql, params);
+    const tIds = (tickets || []).map((t: any) => t.id);
+    const messagesByTicket: Record<string, any[]> = {};
+
+    if (tIds.length > 0) {
+      const ph = tIds.map(() => "?").join(",");
+      const [msgRows]: [any[], any] = await query(
+        `SELECT id, ticket_id, sender_id, sender_name, sender_role, message,
+                attachment_name, attachment_path, attachment_mime, attachment_size, created_at
+         FROM course_ticket_messages
+         WHERE ticket_id IN (${ph})
+         ORDER BY created_at ASC`,
+        tIds
+      );
+      for (const m of msgRows || []) {
+        const tid = String(m.ticket_id);
+        if (!messagesByTicket[tid]) messagesByTicket[tid] = [];
+        messagesByTicket[tid].push({
+          id: m.id,
+          senderId: m.sender_id,
+          senderName: m.sender_name,
+          senderRole: m.sender_role,
+          message: m.message,
+          attachmentName: m.attachment_name || null,
+          attachmentMime: m.attachment_mime || null,
+          attachmentSize: m.attachment_size || null,
+          attachmentUrl: m.attachment_path ? `/api/files/tickets/${m.id}` : null,
+          createdAt: m.created_at
+        });
+      }
+    }
+
+    const formatted = (tickets || []).map((t: any) => ({
+      id: t.id,
+      ticketNumber: t.ticket_number,
+      courseId: t.course_id,
+      courseTitle: t.course_title,
+      studentId: t.student_id,
+      studentName: t.student_name || "Student",
+      studentEmail: t.student_email || "",
+      subject: t.subject,
+      status: t.status,
+      unreadCount: Number(t.teacher_unread_count || 0),
+      lastMessageAt: t.last_message_at || t.created_at,
+      createdAt: t.created_at,
+      messages: messagesByTicket[String(t.id)] || []
+    }));
+
+    return res.json({ success: true, data: formatted });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: { code: "SERVER_ERROR", message: err.message } });
+  }
+});
+
+// GET /api/teacher/tickets/:id
+router.get("/tickets/:id", async (req: Request, res: Response) => {
+  try {
+    const teacherId = req.user!.id;
+    const isSuperAdmin = req.user!.roleName === "Administrator" || req.user!.roleName === "admin";
+    const ticketId = req.params.id;
+
+    const [rows]: [any[], any] = await query(
+      `SELECT t.*, c.title as course_title, c.teacher_id as course_teacher_id,
+              u.name as student_name, u.email as student_email
+       FROM course_tickets t
+       INNER JOIN courses c ON t.course_id = c.id
+       INNER JOIN users u ON t.student_id = u.id
+       WHERE t.id = ? AND t.deleted_at IS NULL
+       LIMIT 1`,
+      [ticketId]
+    );
+    if (rows.length === 0) {
+      return res.status(404).json({ success: false, error: { code: "NOT_FOUND", message: "Ticket not found." } });
+    }
+    const ticket = rows[0];
+    if (!isSuperAdmin && ticket.course_teacher_id !== teacherId && ticket.teacher_id !== teacherId) {
+      return res.status(403).json({ success: false, error: { code: "FORBIDDEN", message: "You are not assigned to this course ticket." } });
+    }
+
+    if (Number(ticket.teacher_unread_count || 0) > 0) {
+      await query("UPDATE course_tickets SET teacher_unread_count = 0 WHERE id = ?", [ticketId]).catch(() => {});
+    }
+
+    const [messages]: [any[], any] = await query(
+      `SELECT id, ticket_id, sender_id, sender_name, sender_role, message,
+              attachment_name, attachment_path, attachment_mime, attachment_size, created_at
+       FROM course_ticket_messages
+       WHERE ticket_id = ?
+       ORDER BY created_at ASC`,
+      [ticketId]
+    );
+
+    return res.json({
+      success: true,
+      data: {
+        id: ticket.id,
+        ticketNumber: ticket.ticket_number,
+        courseId: ticket.course_id,
+        courseTitle: ticket.course_title,
+        studentId: ticket.student_id,
+        studentName: ticket.student_name || "Student",
+        studentEmail: ticket.student_email || "",
+        subject: ticket.subject,
+        status: ticket.status,
+        unreadCount: 0,
+        lastMessageAt: ticket.last_message_at || ticket.created_at,
+        createdAt: ticket.created_at,
+        messages: (messages || []).map((m: any) => ({
+          id: m.id,
+          senderId: m.sender_id,
+          senderName: m.sender_name,
+          senderRole: m.sender_role,
+          message: m.message,
+          attachmentName: m.attachment_name || null,
+          attachmentMime: m.attachment_mime || null,
+          attachmentSize: m.attachment_size || null,
+          attachmentUrl: m.attachment_path ? `/api/files/tickets/${m.id}` : null,
+          createdAt: m.created_at
+        }))
+      }
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: { code: "SERVER_ERROR", message: err.message } });
+  }
+});
+
+// POST /api/teacher/tickets/:id/reply
+router.post(
+  "/tickets/:id/reply",
+  handleUpload(uploadTicketAttachment.single("attachment")),
+  async (req: Request, res: Response) => {
+    const file = req.file;
+    try {
+      const teacherId = req.user!.id;
+      const teacherName = req.user!.name || "Instructor";
+      const isSuperAdmin = req.user!.roleName === "Administrator" || req.user!.roleName === "admin";
+      const ticketId = req.params.id;
+      const { message } = req.body;
+
+      if (!message || !String(message).trim()) {
+        cleanupUploadedFiles(file);
+        return res.status(400).json({ success: false, error: { code: "VALIDATION_ERROR", message: "Reply message is required." } });
+      }
+
+      const [rows]: [any[], any] = await query(
+        `SELECT t.*, c.title as course_title, c.teacher_id as course_teacher_id
+         FROM course_tickets t
+         INNER JOIN courses c ON t.course_id = c.id
+         WHERE t.id = ? AND t.deleted_at IS NULL
+         LIMIT 1`,
+        [ticketId]
+      );
+      if (rows.length === 0) {
+        cleanupUploadedFiles(file);
+        return res.status(404).json({ success: false, error: { code: "NOT_FOUND", message: "Ticket not found." } });
+      }
+      const ticket = rows[0];
+      if (!isSuperAdmin && ticket.course_teacher_id !== teacherId && ticket.teacher_id !== teacherId) {
+        cleanupUploadedFiles(file);
+        return res.status(403).json({ success: false, error: { code: "FORBIDDEN", message: "You are not authorized to reply to this ticket." } });
+      }
+      if (ticket.status === "Closed") {
+        cleanupUploadedFiles(file);
+        return res.status(400).json({ success: false, error: { code: "TICKET_CLOSED", message: "Reopen the ticket before posting a reply." } });
+      }
+
+      const msgId = `tmsg-${Date.now()}-${crypto.randomBytes(4).toString("hex")}`;
+      const attachmentPath = file ? path.join("tickets", file.filename) : null;
+      const attachmentSize = file ? formatBytesLabel(file.size) : null;
+      const senderRole = isSuperAdmin ? "Administrator" : "Teacher";
+
+      await query(
+        `INSERT INTO course_ticket_messages (id, ticket_id, sender_id, sender_name, sender_role, message, attachment_name, attachment_path, attachment_mime, attachment_size, is_read)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
+        [
+          msgId,
+          ticketId,
+          teacherId,
+          teacherName,
+          senderRole,
+          String(message).trim(),
+          file ? file.originalname : null,
+          attachmentPath,
+          file ? file.mimetype : null,
+          attachmentSize
+        ]
+      );
+
+      await query(
+        `UPDATE course_tickets
+         SET status = 'Waiting for Student',
+             teacher_unread_count = 0,
+             student_unread_count = COALESCE(student_unread_count, 0) + 1,
+             last_message_at = NOW(),
+             updated_at = NOW()
+         WHERE id = ?`,
+        [ticketId]
+      );
+
+      // Notify student
+      await query(
+        `INSERT INTO notifications (user_id, recipient_id, type, title, message, link, is_read, read_status)
+         VALUES (?, ?, 'TicketReply', ?, ?, '#dashboard', 0, 0)`,
+        [
+          ticket.student_id,
+          ticket.student_id,
+          `Instructor Reply (${ticket.ticket_number}): ${ticket.subject}`,
+          `${teacherName} replied to your support ticket in ${ticket.course_title}.`
+        ]
+      ).catch(() => {});
+
+      return res.status(201).json({
+        success: true,
+        data: {
+          id: msgId,
+          ticketId,
+          senderId: teacherId,
+          senderName: teacherName,
+          senderRole,
+          message: String(message).trim(),
+          attachmentName: file ? file.originalname : null,
+          attachmentMime: file ? file.mimetype : null,
+          attachmentSize,
+          attachmentUrl: attachmentPath ? `/api/files/tickets/${msgId}` : null,
+          createdAt: new Date().toISOString(),
+          ticketStatus: "Waiting for Student"
+        }
+      });
+    } catch (err: any) {
+      cleanupUploadedFiles(file);
+      return res.status(500).json({ success: false, error: { code: "SERVER_ERROR", message: err.message } });
+    }
+  }
+);
+
+// PATCH /api/teacher/tickets/:id/status
+router.patch("/tickets/:id/status", async (req: Request, res: Response) => {
+  try {
+    const teacherId = req.user!.id;
+    const isSuperAdmin = req.user!.roleName === "Administrator" || req.user!.roleName === "admin";
+    const ticketId = req.params.id;
+    const { status } = req.body;
+
+    const validStatuses = ["Open", "Waiting for Teacher", "Waiting for Student", "Resolved", "Closed"];
+    if (!status || !validStatuses.includes(String(status))) {
+      return res.status(400).json({
+        success: false,
+        error: { code: "INVALID_STATUS", message: `Status must be one of: ${validStatuses.join(", ")}.` }
+      });
+    }
+
+    const [rows]: [any[], any] = await query(
+      `SELECT t.*, c.title as course_title, c.teacher_id as course_teacher_id
+       FROM course_tickets t
+       INNER JOIN courses c ON t.course_id = c.id
+       WHERE t.id = ? AND t.deleted_at IS NULL
+       LIMIT 1`,
+      [ticketId]
+    );
+    if (rows.length === 0) {
+      return res.status(404).json({ success: false, error: { code: "NOT_FOUND", message: "Ticket not found." } });
+    }
+    const ticket = rows[0];
+    if (!isSuperAdmin && ticket.course_teacher_id !== teacherId && ticket.teacher_id !== teacherId) {
+      return res.status(403).json({ success: false, error: { code: "FORBIDDEN", message: "You are not authorized to update this ticket." } });
+    }
+
+    await query(
+      "UPDATE course_tickets SET status = ?, updated_at = NOW() WHERE id = ?",
+      [String(status), ticketId]
+    );
+
+    // Notify student of status update
+    await query(
+      `INSERT INTO notifications (user_id, recipient_id, type, title, message, link, is_read, read_status)
+       VALUES (?, ?, 'TicketStatus', ?, ?, '#dashboard', 0, 0)`,
+      [
+        ticket.student_id,
+        ticket.student_id,
+        `Ticket Status Updated (${ticket.ticket_number})`,
+        `Your support ticket "${ticket.subject}" in ${ticket.course_title} is now marked as ${status}.`
+      ]
+    ).catch(() => {});
+
+    return res.json({
+      success: true,
+      data: { id: ticketId, status: String(status) },
+      message: `Ticket status updated to ${status}.`
+    });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: { code: "SERVER_ERROR", message: err.message } });
   }

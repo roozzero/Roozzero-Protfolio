@@ -220,7 +220,7 @@ export const studentApi = {
   },
 
   async getCourses() {
-    return request<{ success: boolean; data: any[] }>("/student/courses");
+    return request<{ success: boolean; data: any[]; enrollmentRequests?: any[] }>("/student/courses");
   },
 
   async getCourseById(id: string) {
@@ -229,6 +229,10 @@ export const studentApi = {
 
   async getSessions() {
     return request<{ success: boolean; data: any[] }>("/student/sessions");
+  },
+
+  async joinSession(id: string) {
+    return request<{ success: boolean; data: { sessionId: string; link: string; availability: any } }>(`/student/sessions/${id}/join`);
   },
 
   async getAssignments() {
@@ -281,18 +285,43 @@ export const studentApi = {
   },
 
   async getNotifications() {
-    return request<{ success: boolean; data: any[] }>("/student/notifications");
+    return request<{ success: boolean; data: any[]; unreadCount?: number }>("/student/notifications");
   },
 
   async markNotificationRead(id: string | number) {
-    return request<{ success: boolean }>(`/student/notifications/${id}/read`, {
+    return request<{ success: boolean; data?: any; unreadCount?: number; message?: string }>(`/student/notifications/${id}/read`, {
       method: "PATCH"
     });
   },
 
   async markAllNotificationsRead() {
-    return request<{ success: boolean }>("/student/notifications/read-all", {
+    return request<{ success: boolean; data?: any; unreadCount?: number; message?: string }>("/student/notifications/read-all", {
       method: "PATCH"
+    });
+  },
+
+  async getTickets(courseId?: string) {
+    const q = courseId && courseId !== "all" ? `?courseId=${encodeURIComponent(courseId)}` : "";
+    return request<{ success: boolean; data: any[] }>(`/student/tickets${q}`);
+  },
+
+  async getTicketById(id: string) {
+    return request<{ success: boolean; data: any }>(`/student/tickets/${encodeURIComponent(id)}`);
+  },
+
+  async createTicket(payload: FormData | { courseId: string; subject: string; message: string }) {
+    const isFormData = payload instanceof FormData;
+    return request<{ success: boolean; data: any }>("/student/tickets", {
+      method: "POST",
+      body: isFormData ? payload : JSON.stringify(payload)
+    });
+  },
+
+  async replyTicket(id: string, payload: FormData | { message: string }) {
+    const isFormData = payload instanceof FormData;
+    return request<{ success: boolean; data: any }>(`/student/tickets/${encodeURIComponent(id)}/reply`, {
+      method: "POST",
+      body: isFormData ? payload : JSON.stringify(payload)
     });
   },
 
@@ -382,7 +411,7 @@ export const teacherApi = {
   },
 
   async updateSession(id: string, data: any) {
-    return request<{ success: boolean }>(`/teacher/sessions/${id}`, {
+    return request<{ success: boolean; data?: any; message?: string }>(`/teacher/sessions/${id}`, {
       method: "PUT",
       body: JSON.stringify(data)
     });
@@ -394,10 +423,23 @@ export const teacherApi = {
     });
   },
 
-  async createAssignment(courseId: string, data: any) {
-    return request<{ success: boolean; data: any }>(`/teacher/courses/${courseId}/assignments`, {
+  async joinSession(id: string) {
+    return request<{ success: boolean; data: { sessionId: string; link: string; availability: any } }>(`/teacher/sessions/${id}/join`);
+  },
+
+  async createAssignment(courseId: string, payload: FormData | any) {
+    const isFormData = payload instanceof FormData;
+    return request<{ success: boolean; data: any; message?: string }>(`/teacher/courses/${courseId}/assignments`, {
       method: "POST",
-      body: JSON.stringify(data)
+      body: isFormData ? payload : JSON.stringify(payload)
+    });
+  },
+
+  async updateAssignment(id: string, payload: FormData | any) {
+    const isFormData = payload instanceof FormData;
+    return request<{ success: boolean; data?: any; message?: string }>(`/teacher/assignments/${id}`, {
+      method: "PUT",
+      body: isFormData ? payload : JSON.stringify(payload)
     });
   },
 
@@ -408,10 +450,18 @@ export const teacherApi = {
     });
   },
 
-  async uploadResource(courseId: string, payload: FormData | { title: string; description?: string; externalUrl?: string; fileType?: string; visibility?: string }) {
+  async uploadResource(courseId: string, payload: FormData | { title: string; description?: string; externalUrl?: string; fileType?: string; category?: string; visibility?: string }) {
     const isFormData = payload instanceof FormData;
     return request<{ success: boolean; data: any; message?: string }>(`/teacher/courses/${courseId}/resources`, {
       method: "POST",
+      body: isFormData ? payload : JSON.stringify(payload)
+    });
+  },
+
+  async updateResource(courseId: string, resourceId: string, payload: FormData | { title?: string; description?: string; externalUrl?: string; fileType?: string; category?: string; visibility?: string }) {
+    const isFormData = payload instanceof FormData;
+    return request<{ success: boolean; data: any; message?: string }>(`/teacher/courses/${courseId}/resources/${resourceId}`, {
+      method: "PUT",
       body: isFormData ? payload : JSON.stringify(payload)
     });
   },
@@ -425,6 +475,33 @@ export const teacherApi = {
   async deleteCourseAssignment(courseId: string, assignmentId: string) {
     return request<{ success: boolean; message?: string }>(`/teacher/courses/${courseId}/assignments/${assignmentId}`, {
       method: "DELETE"
+    });
+  },
+
+  async getTickets(params?: { courseId?: string; status?: string }) {
+    const q = new URLSearchParams();
+    if (params?.courseId && params.courseId !== "all") q.set("courseId", params.courseId);
+    if (params?.status && params.status !== "all") q.set("status", params.status);
+    const qs = q.toString() ? `?${q.toString()}` : "";
+    return request<{ success: boolean; data: any[] }>(`/teacher/tickets${qs}`);
+  },
+
+  async getTicketById(id: string) {
+    return request<{ success: boolean; data: any }>(`/teacher/tickets/${encodeURIComponent(id)}`);
+  },
+
+  async replyTicket(id: string, payload: FormData | { message: string }) {
+    const isFormData = payload instanceof FormData;
+    return request<{ success: boolean; data: any }>(`/teacher/tickets/${encodeURIComponent(id)}/reply`, {
+      method: "POST",
+      body: isFormData ? payload : JSON.stringify(payload)
+    });
+  },
+
+  async updateTicketStatus(id: string, status: "Open" | "Waiting for Teacher" | "Waiting for Student" | "Resolved" | "Closed") {
+    return request<{ success: boolean; data: { id: string; status: string }; message?: string }>(`/teacher/tickets/${encodeURIComponent(id)}/status`, {
+      method: "PATCH",
+      body: JSON.stringify({ status })
     });
   },
 
@@ -691,11 +768,28 @@ export const adminApi = {
     return request<{ success: boolean; data: any[] }>("/admin/enrollments");
   },
 
-  async updateEnrollment(id: string | number, data: { status?: string; progress?: number; avgGrade?: number }) {
+  async updateEnrollment(id: string | number, data: { status?: string; progress?: number; avgGrade?: number; rejectionReason?: string }) {
     return request<{ success: boolean; data: any; message?: string }>(`/admin/enrollments/${id}`, {
       method: "PUT",
       body: JSON.stringify(data)
     });
+  },
+
+  async approveEnrollment(id: string | number) {
+    return request<{ success: boolean; data: any; message?: string }>(`/admin/enrollments/${id}/approve`, {
+      method: "PATCH"
+    });
+  },
+
+  async rejectEnrollment(id: string | number, reason?: string) {
+    return request<{ success: boolean; data: any; message?: string }>(`/admin/enrollments/${id}/reject`, {
+      method: "PATCH",
+      body: JSON.stringify({ reason: reason || "" })
+    });
+  },
+
+  async joinSession(id: string) {
+    return request<{ success: boolean; data: { sessionId: string; link: string; availability: any } }>(`/admin/sessions/${id}/join`);
   },
 
   async getCertificates() {

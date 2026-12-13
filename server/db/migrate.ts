@@ -202,7 +202,7 @@ export async function runMigrationsAndSeeds() {
         "DELETE FROM cms_classes WHERE id IN ('lumin', 'apex', 'bgbunty', 'hunt', 'wordpress')"
       );
       await pool.query(
-        "UPDATE courses SET students_count = (SELECT COUNT(*) FROM enrollments e INNER JOIN users u ON e.student_id = u.id WHERE e.course_id = courses.id AND u.deleted_at IS NULL)"
+        "UPDATE courses SET students_count = (SELECT COUNT(*) FROM enrollments e INNER JOIN users u ON e.student_id = u.id WHERE e.course_id = courses.id AND e.status IN ('Active', 'Completed') AND u.deleted_at IS NULL)"
       );
     } catch (cleanupErr: any) {
       console.warn("[Migration Cleanup Notice]:", cleanupErr.message);

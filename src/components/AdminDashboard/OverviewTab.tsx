@@ -12,6 +12,7 @@ interface OverviewTabProps {
   students: Student[];
   sessions: Session[];
   requests: CourseRequest[];
+  enrollments?: any[];
   certificates: Certificate[];
   assignments?: Assignment[];
   seasons?: CourseSeason[];
@@ -21,6 +22,8 @@ interface OverviewTabProps {
   onNavigateTab?: (tabId: string, subTab?: string) => void;
   onApproveRequest: (id: string) => void;
   onRejectRequest: (id: string, notes?: string) => void;
+  onApproveEnrollment?: (id: string) => void;
+  onRejectEnrollment?: (id: string, reason?: string) => void;
   onApproveCertificate: (id: string) => void;
   onRejectCertificate: (id: string) => void;
   onUpdateSessionStatus: (id: string, status: string) => void;
@@ -31,6 +34,7 @@ export default function OverviewTab({
   students,
   sessions,
   requests,
+  enrollments = [],
   certificates,
   assignments = [],
   seasons = [],
@@ -40,22 +44,33 @@ export default function OverviewTab({
   onNavigateTab,
   onApproveRequest,
   onRejectRequest,
+  onApproveEnrollment,
+  onRejectEnrollment,
   onApproveCertificate,
   onRejectCertificate,
   onUpdateSessionStatus,
 }: OverviewTabProps) {
-  const [rejectModalRequest, setRejectModalRequest] = React.useState<CourseRequest | null>(null);
+  const [rejectModalTarget, setRejectModalTarget] = React.useState<{
+    kind: "course_proposal" | "student_enrollment";
+    id: string;
+    title: string;
+    personName: string;
+  } | null>(null);
   const [rejectReason, setRejectReason] = React.useState("");
   const [rejectError, setRejectError] = React.useState<string | null>(null);
 
   const handleConfirmReject = () => {
-    if (!rejectModalRequest) return;
-    if (!rejectReason.trim()) {
+    if (!rejectModalTarget) return;
+    if (rejectModalTarget.kind === "course_proposal" && !rejectReason.trim()) {
       setRejectError("Please provide a clear rejection reason for the instructor.");
       return;
     }
-    onRejectRequest(rejectModalRequest.id, rejectReason.trim());
-    setRejectModalRequest(null);
+    if (rejectModalTarget.kind === "student_enrollment") {
+      onRejectEnrollment?.(rejectModalTarget.id, rejectReason.trim() || "Rejected by administrator");
+    } else {
+      onRejectRequest(rejectModalTarget.id, rejectReason.trim());
+    }
+    setRejectModalTarget(null);
     setRejectReason("");
     setRejectError(null);
   };
@@ -68,7 +83,11 @@ export default function OverviewTab({
     }
   };
 
-  const pendingRequests = requests.filter((r) => r.status === "Pending");
+  const pendingCourseProposals = requests.filter((r) => r.status === "Pending");
+  const pendingEnrollments = enrollments.filter(
+    (e) => String(e.status || e.courseStatus || "").toLowerCase() === "pending"
+  );
+  const totalPendingRequests = pendingEnrollments.length + pendingCourseProposals.length;
   const pendingCertificates = certificates.filter(
     (c) => c.status === "Waiting for Admin Approval" || c.status === "Pending"
   );
@@ -82,7 +101,7 @@ export default function OverviewTab({
     { label: "Administrators", value: stats?.administrators ?? users.filter(u => u.role === "admin" || u.role === "super-admin").length, icon: Shield, actionId: "users", subTab: "admins", color: "text-purple-400" },
     { label: "Active Courses", value: stats?.totalCourses ?? courses.length, icon: BookOpen, actionId: "academic", subTab: "catalog", color: "text-teal-400" },
     { label: "Live Sessions", value: scheduledSessions.length, icon: Calendar, actionId: "academic", subTab: "sessions", color: "text-cyan-400" },
-    { label: "Pending Approvals", value: pendingRequests.length + pendingCertificates.length, icon: AlertCircle, actionId: "certificates", subTab: "all", color: "text-rose-400" },
+    { label: "Pending Approvals", value: totalPendingRequests + pendingCertificates.length, icon: AlertCircle, actionId: "academic", subTab: pendingEnrollments.length > 0 ? "enrollments" : "requests", color: "text-rose-400" },
   ];
 
   return (
@@ -122,37 +141,109 @@ export default function OverviewTab({
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        {/* Pending Course/Season Requests */}
+        {/* Pending Student Enrollment Requests & Teacher Course Proposals */}
         <div className="p-6 rounded-2xl bg-white/[0.02] border border-white/[0.06] backdrop-blur-md space-y-4">
           <div className="flex items-center justify-between pb-3 border-b border-white/[0.04]">
             <div className="flex items-center gap-2">
               <ShieldAlert size={16} className="text-amber-400" />
               <h3 className="text-sm font-bold text-white uppercase tracking-wider">
-                Pending Requests ({pendingRequests.length})
+                Pending Requests ({totalPendingRequests})
               </h3>
             </div>
-            <button
-              onClick={() => handleNav("courses")}
-              className="text-[10px] text-white/50 hover:text-emerald-400 font-mono transition-colors"
-            >
-              View All
-            </button>
+            <div className="flex items-center gap-3">
+              <button
+                onClick={() => handleNav("academic", "enrollments")}
+                className="text-[10px] text-white/50 hover:text-emerald-400 font-mono transition-colors cursor-pointer"
+              >
+                Enrollments
+              </button>
+              <button
+                onClick={() => handleNav("academic", "requests")}
+                className="text-[10px] text-white/50 hover:text-emerald-400 font-mono transition-colors cursor-pointer"
+              >
+                Proposals
+              </button>
+            </div>
           </div>
 
-          {pendingRequests.length === 0 ? (
+          {totalPendingRequests === 0 ? (
             <div className="py-8 text-center text-white/30 text-xs font-mono">
-              No pending requests found. All clear!
+              No pending enrollment requests or course proposals. All clear!
             </div>
           ) : (
-            <div className="space-y-3">
-              {pendingRequests.slice(0, 4).map((req) => (
+            <div className="space-y-3 max-h-[340px] overflow-y-auto pr-1">
+              {pendingEnrollments.slice(0, 6).map((enr) => {
+                const studentName = enr.studentName || enr.student_name || "Student";
+                const studentEmail = enr.studentEmail || enr.student_email || "";
+                const courseTitle = enr.courseTitle || enr.course_title || "Course";
+                const reqDate = enr.joinedDate || enr.enrollmentDate;
+                return (
+                  <div
+                    key={`enr-${enr.id}`}
+                    className="p-3.5 rounded-xl bg-black/40 border border-indigo-500/20 flex items-center justify-between gap-3"
+                  >
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="px-2 py-0.5 rounded-full text-[9px] font-bold uppercase tracking-wider bg-indigo-500/15 text-indigo-300 border border-indigo-500/30">
+                          Student Enrollment
+                        </span>
+                        <span className="px-2 py-0.5 rounded-full text-[9px] font-bold uppercase bg-amber-500/10 text-amber-300 border border-amber-500/25">
+                          Pending
+                        </span>
+                      </div>
+                      <p className="text-xs font-bold text-white truncate">
+                        {studentName} &rarr; {courseTitle}
+                      </p>
+                      <p className="text-[10px] text-white/45 font-mono truncate">
+                        {studentEmail ? `${studentEmail} · ` : ""}
+                        {reqDate ? new Date(reqDate).toLocaleDateString() : "Requested"}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        onClick={() => onApproveEnrollment?.(String(enr.id))}
+                        className="p-1.5 rounded-lg bg-emerald-500/10 hover:bg-emerald-500 text-emerald-400 hover:text-black border border-emerald-500/20 transition-all cursor-pointer"
+                        title="Approve Enrollment"
+                      >
+                        <CheckCircle2 size={14} />
+                      </button>
+                      <button
+                        onClick={() => {
+                          setRejectModalTarget({
+                            kind: "student_enrollment",
+                            id: String(enr.id),
+                            title: courseTitle,
+                            personName: studentName
+                          });
+                          setRejectReason("");
+                          setRejectError(null);
+                        }}
+                        className="p-1.5 rounded-lg bg-red-500/10 hover:bg-red-500 text-red-400 hover:text-white border border-red-500/20 transition-all cursor-pointer"
+                        title="Reject Enrollment"
+                      >
+                        <XCircle size={14} />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+
+              {pendingCourseProposals.slice(0, 4).map((req) => (
                 <div
-                  key={req.id}
-                  className="p-3.5 rounded-xl bg-black/40 border border-white/[0.04] flex items-center justify-between gap-3"
+                  key={`prop-${req.id}`}
+                  className="p-3.5 rounded-xl bg-black/40 border border-white/[0.06] flex items-center justify-between gap-3"
                 >
-                  <div className="min-w-0 flex-1">
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="px-2 py-0.5 rounded-full text-[9px] font-bold uppercase tracking-wider bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                        Course Proposal
+                      </span>
+                      <span className="px-2 py-0.5 rounded-full text-[9px] font-bold uppercase bg-white/5 text-white/60 border border-white/10">
+                        {req.status}
+                      </span>
+                    </div>
                     <p className="text-xs font-bold text-white truncate">{req.title}</p>
-                    <p className="text-[10px] text-white/40 font-mono mt-0.5 truncate">
+                    <p className="text-[10px] text-white/40 font-mono truncate">
                       {req.teacherName} · {req.type} · {req.date}
                     </p>
                   </div>
@@ -160,13 +251,18 @@ export default function OverviewTab({
                     <button
                       onClick={() => onApproveRequest(req.id)}
                       className="p-1.5 rounded-lg bg-emerald-500/10 hover:bg-emerald-500 text-emerald-400 hover:text-black border border-emerald-500/20 transition-all cursor-pointer"
-                      title="Approve"
+                      title="Approve Course Proposal"
                     >
                       <CheckCircle2 size={14} />
                     </button>
                     <button
                       onClick={() => {
-                        setRejectModalRequest(req);
+                        setRejectModalTarget({
+                          kind: "course_proposal",
+                          id: req.id,
+                          title: req.title,
+                          personName: req.teacherName
+                        });
                         setRejectReason("");
                         setRejectError(null);
                       }}
@@ -282,11 +378,11 @@ export default function OverviewTab({
         )}
       </div>
 
-      {/* Reject Request Modal */}
-      {rejectModalRequest && (
+      {/* Reject Request / Enrollment Modal */}
+      {rejectModalTarget && (
         <div
           className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
-          onClick={() => setRejectModalRequest(null)}
+          onClick={() => setRejectModalTarget(null)}
         >
           <div
             className="w-full max-w-md rounded-2xl bg-[#0d1015] border border-red-500/30 p-6 space-y-4 shadow-2xl"
@@ -294,10 +390,22 @@ export default function OverviewTab({
           >
             <div className="flex items-center gap-2 text-red-400">
               <XCircle size={18} />
-              <h4 className="text-sm font-bold text-white">Reject Course Proposal</h4>
+              <h4 className="text-sm font-bold text-white">
+                {rejectModalTarget.kind === "student_enrollment"
+                  ? "Reject Student Enrollment Request"
+                  : "Reject Course Proposal"}
+              </h4>
             </div>
             <p className="text-xs text-white/60">
-              Provide a clear rejection reason for <strong className="text-white">{rejectModalRequest.title}</strong>. This message will be sent to {rejectModalRequest.teacherName}.
+              {rejectModalTarget.kind === "student_enrollment" ? (
+                <>
+                  Optionally provide a reason for rejecting <strong className="text-white">{rejectModalTarget.personName}</strong>&apos;s enrollment request for <strong className="text-white">{rejectModalTarget.title}</strong>.
+                </>
+              ) : (
+                <>
+                  Provide a clear rejection reason for <strong className="text-white">{rejectModalTarget.title}</strong>. This message will be sent to {rejectModalTarget.personName}.
+                </>
+              )}
             </p>
             <textarea
               rows={3}
@@ -306,7 +414,11 @@ export default function OverviewTab({
                 setRejectReason(e.target.value);
                 if (rejectError) setRejectError(null);
               }}
-              placeholder="Explain what needs to be updated before resubmission..."
+              placeholder={
+                rejectModalTarget.kind === "student_enrollment"
+                  ? "Optional reason shown to the student..."
+                  : "Explain what needs to be updated before resubmission..."
+              }
               className="w-full rounded-xl bg-black/50 border border-white/10 focus:border-red-500/40 px-3.5 py-2.5 text-xs text-white placeholder-white/30 outline-none resize-none"
             />
             {rejectError && (
@@ -315,7 +427,7 @@ export default function OverviewTab({
             <div className="flex items-center justify-end gap-2 pt-1">
               <button
                 type="button"
-                onClick={() => setRejectModalRequest(null)}
+                onClick={() => setRejectModalTarget(null)}
                 className="px-4 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-xs text-white/70 transition-colors cursor-pointer"
               >
                 Cancel

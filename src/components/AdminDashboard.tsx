@@ -372,6 +372,28 @@ export default function AdminDashboard({ onLogout, onGoHome }: AdminDashboardPro
     }
   };
 
+  const handleApproveEnrollment = async (id: string) => {
+    try {
+      await adminApi.approveEnrollment(id);
+      dispatchAlert("Student enrollment approved successfully.");
+      await loadAdminData();
+      window.dispatchEvent(new CustomEvent("courses_updated"));
+    } catch (err: any) {
+      dispatchAlert(err?.message || "Failed to approve enrollment.");
+    }
+  };
+
+  const handleRejectEnrollment = async (id: string, reason?: string) => {
+    try {
+      await adminApi.rejectEnrollment(id, reason);
+      dispatchAlert("Student enrollment request rejected.");
+      await loadAdminData();
+      window.dispatchEvent(new CustomEvent("courses_updated"));
+    } catch (err: any) {
+      dispatchAlert(err?.message || "Failed to reject enrollment.");
+    }
+  };
+
   const handleApproveCertificate = async (id: string) => {
     try {
       await adminApi.updateCertificateStatus(id, "Approved");
@@ -803,6 +825,7 @@ export default function AdminDashboard({ onLogout, onGoHome }: AdminDashboardPro
                   assignments={assignments}
                   certificates={certificates}
                   requests={courseRequests}
+                  enrollments={enrollments}
                   seasons={courseSeasons}
                   users={users}
                   stats={dashboardStats || undefined}
@@ -835,6 +858,8 @@ export default function AdminDashboard({ onLogout, onGoHome }: AdminDashboardPro
                   }}
                   onApproveRequest={handleApproveRequest}
                   onRejectRequest={handleRejectRequest}
+                  onApproveEnrollment={handleApproveEnrollment}
+                  onRejectEnrollment={handleRejectEnrollment}
                   onApproveCertificate={handleApproveCertificate}
                   onRejectCertificate={handleRejectCertificate}
                   onUpdateSessionStatus={handleUpdateSessionStatus}
@@ -887,6 +912,8 @@ export default function AdminDashboard({ onLogout, onGoHome }: AdminDashboardPro
                   }}
                   onApproveRequest={handleApproveRequest}
                   onRejectRequest={handleRejectRequest}
+                  onApproveEnrollment={handleApproveEnrollment}
+                  onRejectEnrollment={handleRejectEnrollment}
                   onAddSeason={(ns) => setCourseSeasons(prev => [ns, ...prev])}
                   onReloadData={loadAdminData}
                   showCustomToast={(msg) => dispatchAlert(msg)}

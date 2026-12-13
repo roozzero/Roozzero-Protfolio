@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from "react";
 import { motion, AnimatePresence } from "motion/react";
 import { studentApi, authApi } from "../lib/api";
+import { getSessionAvailability } from "../lib/sessionWindow";
 import { 
   Send, Instagram, Github, Linkedin, Sparkles, ArrowRight, User, 
   Folder, CheckSquare, Inbox, Calendar as CalendarIcon, BarChart2, 
@@ -30,6 +31,7 @@ export interface AssignmentDetail {
   grade: string | null;
   published: boolean;
   files?: { name: string; size: string; type: string }[];
+  instructorFiles?: { id?: string; name: string; size: string; type: string; url?: string }[];
   submittedFile?: { name: string; size: string; type: string };
   submittedGithubUrl?: string;
   submittedNotes?: string;
@@ -45,6 +47,9 @@ export interface CourseResource {
   fileType: string;
   fileName: string;
   fileSize: string;
+  fileUrl?: string;
+  externalUrl?: string;
+  category?: string;
   published: boolean;
 }
 
@@ -218,6 +223,9 @@ interface SessionDetail {
   duration: string;
   date: string;
   time: string;
+  timezone?: string;
+  description?: string;
+  availability?: any;
   status: "Completed" | "Not Held" | "Cancelled" | "Scheduled";
   cancellationReason?: string;
   rescheduledDateTime?: string;
@@ -942,9 +950,11 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
 
   // My Courses interactive state
   const [courses, setCourses] = useState<any[]>([]);
+  const [enrollmentRequests, setEnrollmentRequests] = useState<any[]>([]);
   const [isLoadingCourses, setIsLoadingCourses] = useState<boolean>(true);
   const [coursesError, setCoursesError] = useState<string | null>(null);
   const [courseDetailError, setCourseDetailError] = useState<string | null>(null);
+  const [joiningSessionId, setJoiningSessionId] = useState<string | null>(null);
 
   const [selectedCourseId, setSelectedCourseId] = useState<string | null>(null);
   const [courseFilter, setCourseFilter] = useState<"All" | "Active" | "Completed" | "Waiting to Start">("All");
@@ -1073,29 +1083,50 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
 
   const [downloadingResourceId, setDownloadingResourceId] = useState<string | null>(null);
 
-  const handleDownloadResource = (resource: CourseResource) => {
+  const downloadProtectedFile = async (url: string, fallbackFilename: string) => {
+    const token = localStorage.getItem("roozzero_token") || localStorage.getItem("roozzero_auth_token") || "";
+    if (!url) {
+      showCustomToast("No downloadable file attached.", "warning");
+      return;
+    }
+    if (/^https?:\/\//i.test(url)) {
+      window.open(url, "_blank", "noopener,noreferrer");
+      return;
+    }
+    const resp = await fetch(url, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {}
+    });
+    if (!resp.ok) {
+      const errData = await resp.json().catch(() => ({}));
+      throw new Error(errData?.message || "Failed to download file.");
+    }
+    const blob = await resp.blob();
+    const blobUrl = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = blobUrl;
+    link.download = fallbackFilename;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(blobUrl);
+  };
+
+  const handleDownloadResource = async (resource: CourseResource) => {
     setDownloadingResourceId(resource.id);
-    showCustomToast(`Preparing reference material: ${resource.fileName}`, "info");
-    setTimeout(() => {
-      try {
-        const dummyContent = `--- ROOZZERO PREMIUM LEARNING SYSTEMS ---\nResource: ${resource.title}\nCourse: ${resource.course}\nFile Name: ${resource.fileName}\nSize: ${resource.fileSize}\nPublished Date: ${resource.uploadDate}\n\nThis reference work is prepared for premium student research. Use this materials guide to master the coursework!`;
-        const blob = new Blob([dummyContent], { type: "text/plain" });
-        const url = URL.createObjectURL(blob);
-        const link = document.createElement("a");
-        link.href = url;
-        link.download = resource.fileName;
-        document.body.appendChild(link);
-        link.click();
-        document.body.removeChild(link);
-        URL.revokeObjectURL(url);
-        
-        showCustomToast(`Download started: "${resource.fileName}"`, "success");
-      } catch (err) {
-        showCustomToast(`Download error: Could not save ${resource.fileName}`, "warning");
-      } finally {
-        setDownloadingResourceId(null);
+    try {
+      if (resource.fileUrl) {
+        await downloadProtectedFile(resource.fileUrl, resource.fileName || resource.title);
+        showCustomToast(`Download started: "${resource.fileName || resource.title}"`, "success");
+      } else if (resource.externalUrl) {
+        window.open(resource.externalUrl, "_blank", "noopener,noreferrer");
+      } else {
+        showCustomToast("No file or link attached to this resource.", "warning");
       }
-    }, 1000);
+    } catch (err: any) {
+      showCustomToast(err?.message || `Download error: Could not save ${resource.fileName}`, "warning");
+    } finally {
+      setDownloadingResourceId(null);
+    }
   };
 
   // Assignments interactive state
@@ -1186,22 +1217,34 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
       .then((res) => {
         if (!isMounted) return;
         if (res.success && Array.isArray(res.data)) {
-          const mappedAssignments: AssignmentDetail[] = res.data.map((a: any, idx: number) => ({
-            id: String(a.id),
-            assignmentNum: idx + 1,
-            title: a.title,
-            course: a.courseTitle || "",
-            description: a.description || "",
-            publishDate: a.publishDate || "",
-            dueDate: a.dueDate || "",
-            status: a.mySubmission ? (a.mySubmission.grade !== null ? "Graded" : (a.mySubmission.status === "Under Review" ? "Under Review" : "Submitted")) : "Not Submitted",
-            grade: a.mySubmission?.grade !== null && a.mySubmission?.grade !== undefined ? `${a.mySubmission.grade}%` : null,
-            published: true,
-            submittedFile: a.mySubmission?.fileName ? { name: a.mySubmission.fileName, size: "1.2 MB", type: "ZIP" } : undefined,
-            submittedGithubUrl: a.mySubmission?.githubUrl || undefined,
-            feedback: a.mySubmission?.feedback || undefined,
-            correctedFile: a.mySubmission?.correctedFileName ? { name: a.mySubmission.correctedFileName, size: "1.5 MB" } : undefined
-          }));
+          const mappedAssignments: AssignmentDetail[] = res.data.map((a: any, idx: number) => {
+            const mappedAttachments = Array.isArray(a.attachments)
+              ? a.attachments.map((att: any) => ({
+                  id: String(att.id),
+                  name: att.fileName || "Attachment",
+                  size: att.fileSize || "File",
+                  type: att.fileType || "FILE",
+                  url: att.url
+                }))
+              : [];
+            return {
+              id: String(a.id),
+              assignmentNum: idx + 1,
+              title: a.title,
+              course: a.courseTitle || "",
+              description: a.description || "",
+              publishDate: a.publishDate || "",
+              dueDate: a.dueDate || "",
+              status: a.mySubmission ? (a.mySubmission.grade !== null ? "Graded" : (a.mySubmission.status === "Under Review" ? "Under Review" : "Submitted")) : "Not Submitted",
+              grade: a.mySubmission?.grade !== null && a.mySubmission?.grade !== undefined ? `${a.mySubmission.grade}%` : null,
+              published: true,
+              instructorFiles: mappedAttachments,
+              submittedFile: a.mySubmission?.fileName ? { name: a.mySubmission.fileName, size: "1.2 MB", type: "ZIP" } : undefined,
+              submittedGithubUrl: a.mySubmission?.githubUrl || undefined,
+              feedback: a.mySubmission?.feedback || undefined,
+              correctedFile: a.mySubmission?.correctedFileName ? { name: a.mySubmission.correctedFileName, size: "1.5 MB" } : undefined
+            };
+          });
           setAssignments(mappedAssignments);
         } else {
           setAssignments([]);
@@ -1223,8 +1266,11 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
             course: r.courseTitle || "",
             uploadDate: r.uploadedAt || "",
             fileType: r.fileType || "PDF",
-            fileName: r.title,
-            fileSize: r.fileSize || "1.0 MB",
+            fileName: r.fileName || r.title,
+            fileSize: r.fileSize || "",
+            fileUrl: r.fileUrl || "",
+            externalUrl: r.externalUrl || "",
+            category: r.category || "Resource",
             published: true
           }));
           setResources(mappedResources);
@@ -1237,46 +1283,8 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
         setResources([]);
       });
 
-    // 6. Discussions
-    studentApi.getDiscussions()
-      .then((res) => {
-        if (!isMounted) return;
-        if (res.success && Array.isArray(res.data)) {
-          const mappedConvs: Conversation[] = res.data.map((d: any) => ({
-            id: String(d.id),
-            courseId: String(d.courseId),
-            title: d.title,
-            recipient: "Course Instructor",
-            status: d.status === "Replied" ? "Replied" : (d.status === "Closed" ? "Closed" : "Under Review"),
-            lastActivity: d.time || "Recent",
-            messages: [
-              {
-                id: `msg-${d.id}-base`,
-                sender: "Student",
-                senderName: d.studentName || profileName || "Student",
-                avatarText: (d.studentName || profileName || "ST").substring(0, 2).toUpperCase(),
-                text: d.text,
-                time: d.time || "Recent"
-              },
-              ...(d.replies || []).map((rep: any) => ({
-                id: String(rep.id),
-                sender: rep.role === "Student" ? "Student" : (rep.role === "Administrator" ? "Academy Admin" : "Instructor"),
-                senderName: rep.sender,
-                avatarText: (rep.sender || "IN").substring(0, 2).toUpperCase(),
-                text: rep.text,
-                time: rep.time || "Recent"
-              }))
-            ]
-          }));
-          setConversations(mappedConvs);
-        } else {
-          setConversations([]);
-        }
-      })
-      .catch((err) => {
-        console.warn("Discussions sync warning:", err);
-        setConversations([]);
-      });
+    // 6. Private Student-to-Teacher Support Tickets
+    fetchStudentTickets(() => isMounted);
 
     // 7. Notifications
     fetchStudentNotifications(() => isMounted);
@@ -1353,7 +1361,10 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
   const [isSubmittingExam, setIsSubmittingExam] = useState(false);
   const [viewingExamResult, setViewingExamResult] = useState<any | null>(null);
 
-  // Dedicated Discussions Tab State
+  // Private Support Tickets State
+  const [supportTickets, setSupportTickets] = useState<any[]>([]);
+  const [isLoadingTickets, setIsLoadingTickets] = useState(false);
+  const [activeTicketDetail, setActiveTicketDetail] = useState<any | null>(null);
   const [discussionTabFilterCourse, setDiscussionTabFilterCourse] = useState("all");
   const [discussionTabFilterStatus, setDiscussionTabFilterStatus] = useState("all");
   const [selectedDiscussionTabId, setSelectedDiscussionTabId] = useState<string | null>(null);
@@ -1361,8 +1372,10 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
   const [newDiscCourseId, setNewDiscCourseId] = useState("");
   const [newDiscTitle, setNewDiscTitle] = useState("");
   const [newDiscBody, setNewDiscBody] = useState("");
+  const [newTicketFile, setNewTicketFile] = useState<File | null>(null);
   const [isCreatingDiscussion, setIsCreatingDiscussion] = useState(false);
   const [discussionTabReplyText, setDiscussionTabReplyText] = useState("");
+  const [ticketReplyFile, setTicketReplyFile] = useState<File | null>(null);
   const [isSendingTabReply, setIsSendingTabReply] = useState(false);
 
   // Selected assignment for the premium details page
@@ -1531,6 +1544,39 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
       });
   };
 
+  const fetchStudentTickets = (checkMounted: () => boolean = () => true) => {
+    setIsLoadingTickets(true);
+    studentApi.getTickets()
+      .then((res) => {
+        if (!checkMounted()) return;
+        if (res.success && Array.isArray(res.data)) {
+          setSupportTickets(res.data);
+        } else {
+          setSupportTickets([]);
+        }
+      })
+      .catch((err) => {
+        console.warn("Tickets sync warning:", err);
+        if (checkMounted()) setSupportTickets([]);
+      })
+      .finally(() => {
+        if (checkMounted()) setIsLoadingTickets(false);
+      });
+  };
+
+  const loadTicketDetail = async (ticketId: string) => {
+    try {
+      const res = await studentApi.getTicketById(ticketId);
+      if (res.success && res.data) {
+        setActiveTicketDetail(res.data);
+        setSelectedDiscussionTabId(String(res.data.id));
+        setSelectedConversationId(String(res.data.id));
+      }
+    } catch (err: any) {
+      showCustomToast(err?.message || "Failed to load ticket conversation.", "warning");
+    }
+  };
+
   const fetchStudentCoursesAndSessions = (checkMounted: () => boolean = () => true) => {
     setIsLoadingCourses(true);
     setCoursesError(null);
@@ -1541,6 +1587,7 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
         if (res.success && Array.isArray(res.data)) {
           const mappedCourses = res.data.map(mapStudentCourseRecord);
           setCourses(mappedCourses);
+          setEnrollmentRequests(Array.isArray(res.enrollmentRequests) ? res.enrollmentRequests : []);
           setCoursesError(null);
         } else {
           setCoursesError("Unable to load enrolled courses.");
@@ -1570,6 +1617,9 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
               topic: s.title,
               date: s.date,
               time: s.time,
+              timezone: s.timezone || "Asia/Tehran",
+              description: s.description || "",
+              availability: s.availability,
               duration: String(s.duration || "90 Mins").includes("Min") || String(s.duration || "").includes("hour")
                 ? String(s.duration)
                 : `${s.duration || 90} Mins`,
@@ -2159,20 +2209,31 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
   const [pulseBadge, setPulseBadge] = useState(false);
 
   const handleMarkNotificationRead = async (id: string) => {
-    setNotifications((prev) => prev.map((item) => (item.id === id ? { ...item, read: true } : item)));
     try {
-      await studentApi.markNotificationRead(id);
-    } catch (err) {
-      console.warn("Mark notification read warning:", err);
+      const res = await studentApi.markNotificationRead(id);
+      if (res && res.success) {
+        setNotifications((prev) => prev.map((item) => (item.id === id ? { ...item, read: true } : item)));
+      } else {
+        showCustomToast("Failed to update notification status.", "warning");
+      }
+    } catch (err: any) {
+      console.warn("Mark notification read error:", err);
+      showCustomToast(err?.message || "Failed to mark notification as read.", "warning");
     }
   };
 
   const handleMarkAllNotificationsRead = async () => {
-    setNotifications((prev) => prev.map((item) => ({ ...item, read: true })));
     try {
-      await studentApi.markAllNotificationsRead();
-    } catch (err) {
-      console.warn("Mark all notifications read warning:", err);
+      const res = await studentApi.markAllNotificationsRead();
+      if (res && res.success) {
+        setNotifications((prev) => prev.map((item) => ({ ...item, read: true })));
+        showCustomToast("All notifications marked as read.", "success");
+      } else {
+        showCustomToast("Failed to mark all notifications as read.", "warning");
+      }
+    } catch (err: any) {
+      console.warn("Mark all notifications read error:", err);
+      showCustomToast(err?.message || "Failed to mark all notifications as read.", "warning");
     }
   };
 
@@ -3133,111 +3194,59 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
   const handleCreateNewDiscussion = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newDiscCourseId || !newDiscTitle.trim() || !newDiscBody.trim()) {
-      showCustomToast("Please fill in course, title, and discussion question.", "warning");
+      showCustomToast("Please select a course and provide both subject and message.", "warning");
       return;
     }
     setIsCreatingDiscussion(true);
     try {
-      const res = await studentApi.createDiscussion({
-        courseId: newDiscCourseId,
-        title: newDiscTitle.trim(),
-        text: newDiscBody.trim()
-      });
-      if (res.success) {
-        showCustomToast("Discussion thread posted successfully!", "success");
+      const formData = new FormData();
+      formData.append("courseId", newDiscCourseId);
+      formData.append("subject", newDiscTitle.trim());
+      formData.append("message", newDiscBody.trim());
+      if (newTicketFile) {
+        formData.append("attachment", newTicketFile);
+      }
+      const res = await studentApi.createTicket(formData);
+      if (res.success && res.data) {
+        showCustomToast(`Support ticket ${res.data.ticketNumber} submitted to your course instructor!`, "success");
         setShowCreateDiscussionModal(false);
+        setIsNewDiscussionModalOpen(false);
         setNewDiscTitle("");
         setNewDiscBody("");
-        const dRes = await studentApi.getDiscussions();
-        if (dRes.success && Array.isArray(dRes.data)) {
-          const mappedConvs = dRes.data.map((d: any) => ({
-            id: String(d.id),
-            courseId: String(d.courseId),
-            courseTitle: d.courseTitle,
-            title: d.title,
-            studentName: d.studentName || profileName || "Student",
-            status: d.status || "Open",
-            lastActivity: d.time || "Recent",
-            unreadCount: 0,
-            messages: [
-              {
-                id: `init-${d.id}`,
-                sender: "Student",
-                senderName: d.studentName || profileName || "Student",
-                avatarText: (d.studentName || profileName || "ST").substring(0, 2).toUpperCase(),
-                text: d.description || d.title,
-                time: d.time || "Recent"
-              },
-              ...(d.replies || []).map((rep: any) => ({
-                id: String(rep.id),
-                sender: rep.role === "Student" ? "Student" : (rep.role === "Administrator" ? "Academy Admin" : "Instructor"),
-                senderName: rep.sender,
-                avatarText: (rep.sender || "IN").substring(0, 2).toUpperCase(),
-                text: rep.text,
-                time: rep.time || "Recent"
-              }))
-            ]
-          }));
-          setConversations(mappedConvs);
-          if (res.data?.id) {
-            setSelectedDiscussionTabId(String(res.data.id));
-          }
-        }
+        setNewTicketFile(null);
+        fetchStudentTickets();
+        await loadTicketDetail(String(res.data.id));
       }
     } catch (err: any) {
-      showCustomToast(err.message || "Failed to post discussion.", "warning");
+      showCustomToast(err.message || "Failed to submit support ticket.", "warning");
     } finally {
       setIsCreatingDiscussion(false);
     }
   };
 
-  // Handler for replying to a discussion thread in dedicated tab
-  const handleReplyDiscussionTab = async (threadId: string) => {
-    if (!discussionTabReplyText.trim()) {
-      showCustomToast("Please enter your reply.", "warning");
+  // Handler for replying to a private support ticket
+  const handleReplyDiscussionTab = async (ticketId: string) => {
+    if (!discussionTabReplyText.trim() && !ticketReplyFile) {
+      showCustomToast("Please enter a message or attach a file.", "warning");
       return;
     }
     setIsSendingTabReply(true);
     try {
-      const res = await studentApi.replyDiscussion(threadId, discussionTabReplyText.trim());
+      const formData = new FormData();
+      formData.append("message", discussionTabReplyText.trim());
+      if (ticketReplyFile) {
+        formData.append("attachment", ticketReplyFile);
+      }
+      const res = await studentApi.replyTicket(ticketId, formData);
       if (res.success) {
         setDiscussionTabReplyText("");
-        showCustomToast("Reply posted successfully!", "success");
-        const dRes = await studentApi.getDiscussions();
-        if (dRes.success && Array.isArray(dRes.data)) {
-          const mappedConvs = dRes.data.map((d: any) => ({
-            id: String(d.id),
-            courseId: String(d.courseId),
-            courseTitle: d.courseTitle,
-            title: d.title,
-            studentName: d.studentName || profileName || "Student",
-            status: d.status || "Open",
-            lastActivity: d.time || "Recent",
-            unreadCount: 0,
-            messages: [
-              {
-                id: `init-${d.id}`,
-                sender: "Student",
-                senderName: d.studentName || profileName || "Student",
-                avatarText: (d.studentName || profileName || "ST").substring(0, 2).toUpperCase(),
-                text: d.description || d.title,
-                time: d.time || "Recent"
-              },
-              ...(d.replies || []).map((rep: any) => ({
-                id: String(rep.id),
-                sender: rep.role === "Student" ? "Student" : (rep.role === "Administrator" ? "Academy Admin" : "Instructor"),
-                senderName: rep.sender,
-                avatarText: (rep.sender || "IN").substring(0, 2).toUpperCase(),
-                text: rep.text,
-                time: rep.time || "Recent"
-              }))
-            ]
-          }));
-          setConversations(mappedConvs);
-        }
+        setTicketReplyFile(null);
+        showCustomToast("Follow-up sent to your instructor!", "success");
+        fetchStudentTickets();
+        await loadTicketDetail(ticketId);
       }
     } catch (err: any) {
-      showCustomToast(err.message || "Failed to post reply.", "warning");
+      showCustomToast(err.message || "Failed to send reply.", "warning");
     } finally {
       setIsSendingTabReply(false);
     }
@@ -3251,7 +3260,7 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
     { id: "courses", label: "My Courses", icon: BookOpen },
     { id: "assignments", label: "Assignments", icon: CheckSquare },
     { id: "exams", label: "Exams", icon: ClipboardList, badge: exams.filter(e => !e.submission).length },
-    { id: "discussions", label: "Discussions", icon: MessageSquare },
+    { id: "discussions", label: "Support Tickets", icon: MessageSquare, badge: supportTickets.filter(t => t.status === "Waiting for Student").length },
     { id: "achievements", label: "Achievements", icon: Award },
     { id: "calendar", label: "Calendar", icon: CalendarIcon },
     { id: "settings", label: "Settings", icon: Settings },
@@ -3988,15 +3997,6 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                 </div>
 
                 <div className="flex items-center gap-2.5 self-start sm:self-center">
-                  <button
-                    type="button"
-                    onClick={() => fetchStudentNotifications()}
-                    disabled={isLoadingNotifications}
-                    className="px-3.5 py-2 rounded-xl bg-white/[0.02] border border-white/10 hover:bg-white/[0.06] text-xs font-bold text-white/80 transition-all flex items-center gap-2 cursor-pointer"
-                  >
-                    <RefreshCw size={13} className={isLoadingNotifications ? "animate-spin text-indigo-400" : ""} />
-                    <span>Refresh</span>
-                  </button>
                   {notifications.some((n) => !n.read) && (
                     <button
                       type="button"
@@ -4244,7 +4244,7 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                             />
                           )}
                           <span className={`relative z-10 transition-colors duration-200 ${isActive ? "text-white" : "text-white/40 hover:text-white/80"}`}>
-                            {tab}
+                            {tab === "Discussion" ? "Support Tickets" : tab}
                           </span>
                         </button>
                       );
@@ -4829,27 +4829,70 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                                         </div>
                                       )}
 
-                                      {/* Join Class button */}
-                                      {(isScheduled || isNotHeld) && (
-                                        <motion.button
-                                          whileHover={{ scale: 1.02 }}
-                                          whileTap={{ scale: 0.98 }}
-                                          onClick={() => {
-                                            if (!isClassActiveNow) {
-                                              showCustomToast(
-                                                "Your class has not started yet. Please wait until the scheduled time.",
-                                                "warning"
-                                              );
-                                            } else {
-                                              setActiveJoinSession(session);
-                                            }
-                                          }}
-                                          className="w-full py-2.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl font-bold text-xs shadow-lg shadow-indigo-600/20 hover:shadow-indigo-600/35 transition-all text-center flex items-center justify-center gap-1.5 cursor-pointer font-sans"
-                                        >
-                                          <span>Join Class</span>
-                                          <ArrowRight size={13} />
-                                        </motion.button>
-                                      )}
+                                      {/* Join Class button with strict scheduled date/time availability */}
+                                      {(isScheduled || isNotHeld) && (() => {
+                                        const avail = getSessionAvailability({
+                                          date: session.date,
+                                          time: session.time,
+                                          duration: session.duration,
+                                          status: session.status,
+                                          timezone: session.timezone || "Asia/Tehran"
+                                        });
+                                        const canJoinNow = avail.canJoin || isClassActiveNow;
+                                        return (
+                                          <div className="space-y-1.5">
+                                            <motion.button
+                                              whileHover={canJoinNow ? { scale: 1.02 } : undefined}
+                                              whileTap={canJoinNow ? { scale: 0.98 } : undefined}
+                                              disabled={!canJoinNow || joiningSessionId === session.id}
+                                              title={avail.message}
+                                              onClick={async () => {
+                                                if (!canJoinNow) {
+                                                  showCustomToast(avail.message, "warning");
+                                                  return;
+                                                }
+                                                if (isClassActiveNow && !avail.canJoin) {
+                                                  setActiveJoinSession(session);
+                                                  return;
+                                                }
+                                                setJoiningSessionId(session.id);
+                                                try {
+                                                  const joinRes = await studentApi.joinSession(session.id);
+                                                  if (joinRes.success) {
+                                                    setActiveJoinSession({
+                                                      ...session,
+                                                      meetingLink: joinRes.data?.link || session.meetingLink
+                                                    });
+                                                  }
+                                                } catch (err: any) {
+                                                  showCustomToast(err?.message || avail.message, "warning");
+                                                } finally {
+                                                  setJoiningSessionId(null);
+                                                }
+                                              }}
+                                              className={`w-full py-2.5 rounded-xl font-bold text-xs transition-all text-center flex items-center justify-center gap-1.5 font-sans ${
+                                                canJoinNow
+                                                  ? "bg-indigo-600 hover:bg-indigo-500 text-white shadow-lg shadow-indigo-600/20 hover:shadow-indigo-600/35 cursor-pointer"
+                                                  : "bg-white/[0.04] border border-white/10 text-white/35 cursor-not-allowed"
+                                              }`}
+                                            >
+                                              <span>
+                                                {joiningSessionId === session.id
+                                                  ? "Checking..."
+                                                  : canJoinNow
+                                                  ? "Join Class"
+                                                  : avail.label}
+                                              </span>
+                                              {canJoinNow && <ArrowRight size={13} />}
+                                            </motion.button>
+                                            {!canJoinNow && (
+                                              <p className="text-[10px] text-amber-300/80 text-center font-medium">
+                                                {avail.message}
+                                              </p>
+                                            )}
+                                          </div>
+                                        );
+                                      })()}
                                     </div>
 
                                     {/* Inline card simulation deck */}
@@ -5243,7 +5286,18 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                                                 </div>
                                               </div>
                                               <button
-                                                onClick={() => showCustomToast(`Downloading source material: ${file.name}`, "success")}
+                                                onClick={async () => {
+                                                  try {
+                                                    if (file.url) {
+                                                      await downloadProtectedFile(file.url, file.name);
+                                                      showCustomToast(`Downloading source material: ${file.name}`, "success");
+                                                    } else {
+                                                      showCustomToast(`No download link available for ${file.name}`, "warning");
+                                                    }
+                                                  } catch (err: any) {
+                                                    showCustomToast(err?.message || `Failed to download ${file.name}`, "warning");
+                                                  }
+                                                }}
                                                 className="p-1.5 rounded-lg bg-white/5 border border-white/5 hover:border-white/10 hover:bg-white/10 text-white/60 hover:text-white transition-all cursor-pointer"
                                               >
                                                 <Download size={13} />
@@ -5667,668 +5721,194 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                         );
                       })()}
 
-                      {/* DISCUSSION TAB */}
+                      {/* PRIVATE SUPPORT TICKETS TAB (COURSE WORKSPACE) */}
                       {courseDetailsTab === "Discussion" && (() => {
-                        const courseConvs = conversations.filter(c => c.courseId === selectedCourse.id);
-                        const filteredConvs = courseConvs.filter(c => {
-                          if (activeDiscussionFilter === "All") return true;
-                          return c.status === activeDiscussionFilter;
-                        });
-
-                        const currentConversation = conversations.find(c => c.id === selectedConversationId);
-
-                        // File upload handler for reply
-                        const handleReplyFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-                          const file = e.target.files?.[0];
-                          if (file) {
-                            setReplyAttachment({
-                              name: file.name,
-                              type: file.type.includes("pdf") ? "PDF" : "Image"
-                            });
-                            showCustomToast(`Attached file: "${file.name}"`, "info");
-                          }
+                        const courseTickets = supportTickets.filter(
+                          (t) => String(t.courseId) === String(selectedCourse.id)
+                        );
+                        const ticketStatusBadge = (st: string) => {
+                          if (st === "Resolved") return "bg-emerald-500/10 text-emerald-400 border-emerald-500/25";
+                          if (st === "Closed") return "bg-zinc-500/15 text-zinc-400 border-zinc-500/25";
+                          if (st === "Waiting for Student") return "bg-amber-500/10 text-amber-400 border-amber-500/25";
+                          if (st === "Waiting for Teacher") return "bg-blue-500/10 text-blue-400 border-blue-500/25";
+                          return "bg-indigo-500/10 text-indigo-400 border-indigo-500/25";
                         };
-
-                        // File upload handler for new conversation modal
-                        const handleNewConvFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-                          const file = e.target.files?.[0];
-                          if (file) {
-                            setNewDiscussionAttachment({
-                              name: file.name,
-                              type: file.type.includes("pdf") ? "PDF" : "Image"
-                            });
-                            showCustomToast(`Attached file to new conversation: "${file.name}"`, "info");
-                          }
-                        };
-
-                        const handleSendReply = () => {
-                          if (!currentConversation) return;
-                          if (!discussionReplyText.trim() && !replyAttachment) {
-                            showCustomToast("Please type a message or attach a file.", "warning");
-                            return;
-                          }
-
-                          setIsSendingReply(true);
-
-                          // Simulate network delay for a premium experience
-                          setTimeout(() => {
-                            const newMsg: DiscussionMessage = {
-                              id: `m_${Date.now()}`,
-                              sender: "Student",
-                              senderName: profileName || firstName || "Student",
-                              avatarText: (profileName || firstName || "ST").substring(0, 2).toUpperCase(),
-                              text: discussionReplyText.trim(),
-                              time: new Date().toLocaleString("en-US", { 
-                                month: "short", 
-                                day: "numeric", 
-                                year: "numeric", 
-                                hour: "numeric", 
-                                minute: "2-digit", 
-                                hour12: true 
-                              }),
-                              attachments: replyAttachment ? [replyAttachment] : undefined
-                            };
-
-                            const wasClosed = currentConversation.status === "Closed";
-
-                            const updated = conversations.map(c => {
-                              if (c.id === currentConversation.id) {
-                                return {
-                                  ...c,
-                                  status: "Under Review" as const,
-                                  lastActivity: newMsg.time,
-                                  messages: [...c.messages, newMsg]
-                                };
-                              }
-                              return c;
-                            });
-
-                            setConversations(updated);
-                            setDiscussionReplyText("");
-                            setReplyAttachment(null);
-                            setIsSendingReply(false);
-                            
-                            if (wasClosed) {
-                              showCustomToast("Conversation has been reopened.", "success");
-                            } else {
-                              showCustomToast("Reply sent successfully!", "success");
-                            }
-                          }, 800);
-                        };
-
-                        const handleStartNewConversation = () => {
-                          if (!newDiscussionTitle.trim() || !newDiscussionMessage.trim()) {
-                            showCustomToast("Please fill in both the title and message fields.", "warning");
-                            return;
-                          }
-
-                          const formattedTime = new Date().toLocaleString("en-US", { 
-                            month: "short", 
-                            day: "numeric", 
-                            year: "numeric", 
-                            hour: "numeric", 
-                            minute: "2-digit", 
-                            hour12: true 
-                          });
-
-                          const newConv: Conversation = {
-                            id: `c_${Date.now()}`,
-                            courseId: selectedCourse.id,
-                            title: newDiscussionTitle.trim(),
-                            recipient: newDiscussionRecipient,
-                            status: "Under Review",
-                            lastActivity: formattedTime,
-                            messages: [
-                              {
-                                id: `m_${Date.now()}`,
-                                sender: "Student",
-                                senderName: profileName || firstName || "Student",
-                                avatarText: (profileName || firstName || "ST").substring(0, 2).toUpperCase(),
-                                text: newDiscussionMessage.trim(),
-                                time: formattedTime,
-                                attachments: newDiscussionAttachment ? [newDiscussionAttachment] : undefined
-                              }
-                            ]
-                          };
-
-                          const updated = [newConv, ...conversations];
-                          setConversations(updated);
-
-                          // Close modal & reset fields
-                          setIsNewDiscussionModalOpen(false);
-                          setNewDiscussionTitle("");
-                          setNewDiscussionMessage("");
-                          setNewDiscussionAttachment(null);
-                          showCustomToast("Conversation submitted! Support staff has been notified.", "success");
-                        };
+                        const selectedCourseTicket =
+                          activeTicketDetail && String(activeTicketDetail.courseId) === String(selectedCourse.id)
+                            ? activeTicketDetail
+                            : null;
 
                         return (
-                          <div className="space-y-6 text-left relative">
-                            <AnimatePresence mode="wait">
-                              {currentConversation ? (
-                                /* SELECTED CONVERSATION CHAT VIEW */
-                                <motion.div
-                                  key="chat-view"
-                                  initial={{ opacity: 0, x: 20 }}
-                                  animate={{ opacity: 1, x: 0 }}
-                                  exit={{ opacity: 0, x: -20 }}
-                                  transition={{ duration: 0.25 }}
-                                  className="space-y-4"
-                                >
-                                  {/* Top Navigation Row */}
-                                  <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 bg-[#08080c] border border-white/[0.05] rounded-2xl p-4 shadow-md">
-                                    <button
-                                      onClick={() => setSelectedConversationId(null)}
-                                      className="flex items-center gap-2 px-3.5 py-1.5 bg-white/[0.02] hover:bg-white/[0.06] border border-white/10 rounded-xl text-xs font-bold text-white transition-colors cursor-pointer w-fit"
-                                    >
-                                      <ArrowLeft size={14} />
-                                      <span>Back to Discussions</span>
-                                    </button>
+                          <div className="space-y-6 text-left">
+                            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-white/[0.05] pb-5">
+                              <div className="space-y-1">
+                                <h2 className="font-sans text-xl font-black text-white tracking-tight flex items-center gap-2">
+                                  <MessageSquare className="text-indigo-400" size={20} />
+                                  <span>Course Support Tickets</span>
+                                </h2>
+                                <p className="text-xs text-white/40 font-sans">
+                                  Private one-to-one support channel with your assigned instructor ({selectedCourse.instructor}). Only you, your course teacher, and academy administrators can view these tickets.
+                                </p>
+                              </div>
 
-                                    <div className="flex flex-wrap items-center gap-2.5 sm:self-end md:self-auto">
-                                      <div className="flex items-center gap-2 bg-white/[0.01] border border-white/5 rounded-xl px-3 py-1.5">
-                                        <span className="text-[10px] text-white/40 font-mono">Recipient:</span>
-                                        <span className="text-xs font-bold text-indigo-300">{currentConversation.recipient}</span>
-                                        <span className="text-white/20">•</span>
-                                        <span className={`px-2.5 py-0.5 rounded-full text-[9px] font-bold uppercase tracking-wider border ${
-                                          currentConversation.status === "Replied"
-                                            ? "bg-emerald-500/10 text-emerald-400 border-emerald-500/20"
-                                            : currentConversation.status === "Under Review"
-                                            ? "bg-amber-500/10 text-amber-400 border-amber-500/20"
-                                            : currentConversation.status === "Closed"
-                                            ? "bg-rose-500/10 text-rose-400 border-rose-500/20"
-                                            : "bg-zinc-500/10 text-zinc-400 border-zinc-500/20"
-                                        }`}>
-                                          {currentConversation.status}
-                                        </span>
-                                      </div>
+                              <button
+                                onClick={() => {
+                                  setNewDiscCourseId(String(selectedCourse.id));
+                                  setNewDiscTitle("");
+                                  setNewDiscBody("");
+                                  setNewTicketFile(null);
+                                  setShowCreateDiscussionModal(true);
+                                }}
+                                className="flex items-center gap-1.5 px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl font-bold text-xs transition-all cursor-pointer shadow-lg shadow-indigo-600/20 self-start sm:self-auto"
+                              >
+                                <PlusCircle size={14} />
+                                <span>Open Support Ticket</span>
+                              </button>
+                            </div>
 
-                                      {currentConversation.status !== "Closed" && (
-                                        <button
-                                          onClick={() => setConfirmingCloseConvId(currentConversation.id)}
-                                          className="flex items-center gap-1.5 px-3.5 py-1.5 bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/20 hover:border-rose-500/35 rounded-xl text-xs font-bold text-rose-400 transition-all cursor-pointer shadow-lg shadow-rose-500/5 hover:scale-[1.02] active:scale-[0.98]"
-                                        >
-                                          <X size={13} />
-                                          <span>Close Conversation</span>
-                                        </button>
-                                      )}
-                                    </div>
+                            {selectedCourseTicket ? (
+                              <div className="space-y-4">
+                                <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 bg-[#08080c] border border-white/[0.06] rounded-2xl p-4">
+                                  <button
+                                    onClick={() => setActiveTicketDetail(null)}
+                                    className="flex items-center gap-2 px-3.5 py-1.5 bg-white/[0.02] hover:bg-white/[0.06] border border-white/10 rounded-xl text-xs font-bold text-white transition-colors cursor-pointer w-fit"
+                                  >
+                                    <ArrowLeft size={14} />
+                                    <span>Back to Tickets</span>
+                                  </button>
+                                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                                    <span className="font-mono text-[11px] font-bold text-indigo-300 bg-indigo-500/10 border border-indigo-500/20 px-2.5 py-1 rounded-lg">
+                                      {selectedCourseTicket.ticketNumber}
+                                    </span>
+                                    <span className={`px-2.5 py-1 rounded-full text-[10px] font-bold uppercase tracking-wider border ${ticketStatusBadge(selectedCourseTicket.status)}`}>
+                                      {selectedCourseTicket.status}
+                                    </span>
+                                  </div>
+                                </div>
+
+                                <div className="bg-[#08080c] border border-white/[0.06] rounded-2xl p-5 space-y-4">
+                                  <div>
+                                    <h3 className="text-base font-black text-white">{selectedCourseTicket.subject}</h3>
+                                    <p className="text-[11px] text-white/40 mt-1">
+                                      Assigned Teacher: <span className="text-white/80 font-semibold">{selectedCourseTicket.teacherName}</span>
+                                    </p>
                                   </div>
 
-                                  {/* Chat Box Container */}
-                                  <div className="bg-[#08080c] border border-white/[0.06] rounded-2xl p-4 sm:p-5 flex flex-col gap-4 shadow-[0_15px_30px_rgba(0,0,0,0.5)]">
-                                    <div>
-                                      <h3 className="font-sans text-base font-black text-white tracking-tight">
-                                        {currentConversation.title}
-                                      </h3>
-                                      <div className="text-[10px] text-white/30 font-mono mt-1">
-                                        Active course: {selectedCourse.title}
-                                      </div>
-                                    </div>
-
-                                    {/* Messages History Stream */}
-                                    <div className="space-y-4 max-h-[350px] sm:max-h-[420px] overflow-y-auto pr-2 border-t border-b border-white/[0.04] py-4 custom-scrollbar">
-                                      {currentConversation.messages.map((msg) => {
-                                        const isStudent = msg.sender === "Student";
-                                        return (
-                                          <div
-                                            key={msg.id}
-                                            className={`flex items-start gap-3 max-w-[85%] ${
-                                              isStudent ? "ml-auto flex-row-reverse" : "mr-auto"
-                                            }`}
-                                          >
-                                            {/* Avatar with custom colors */}
-                                            <div className={`h-8 w-8 rounded-full flex items-center justify-center font-bold text-xs text-white shrink-0 shadow-sm ${
-                                              isStudent 
-                                                ? "bg-indigo-600 border border-indigo-500" 
-                                                : msg.sender === "Instructor"
-                                                ? "bg-amber-600 border border-amber-500"
-                                                : "bg-purple-600 border border-purple-500"
-                                            }`}>
-                                              {msg.avatarText}
+                                  <div className="space-y-3 max-h-[380px] overflow-y-auto pr-2 border-y border-white/[0.05] py-4">
+                                    {(selectedCourseTicket.messages || []).map((msg: any) => {
+                                      const isMine = msg.senderRole === "Student";
+                                      return (
+                                        <div
+                                          key={msg.id}
+                                          className={`p-4 rounded-2xl border ${
+                                            isMine
+                                              ? "bg-indigo-600/10 border-indigo-500/25 ml-6"
+                                              : "bg-white/[0.02] border-white/[0.06] mr-6"
+                                          }`}
+                                        >
+                                          <div className="flex items-center justify-between gap-2 mb-1.5">
+                                            <div className="flex items-center gap-2">
+                                              <span className="text-xs font-bold text-white">{msg.senderName}</span>
+                                              <span className="text-[9px] font-mono uppercase px-1.5 py-0.5 rounded bg-white/10 text-white/70">
+                                                {msg.senderRole}
+                                              </span>
                                             </div>
-
-                                            {/* Message Content Bubble */}
-                                            <div className="space-y-1.5 text-left">
-                                              <div className={`flex items-center gap-2 ${isStudent ? "justify-end" : "justify-start"}`}>
-                                                <span className="text-xs font-bold text-white/90">{msg.senderName}</span>
-                                                <span className="text-[8px] px-1 py-0.2 rounded bg-white/[0.04] text-white/40 font-mono uppercase tracking-wider">
-                                                  {msg.sender}
-                                                </span>
-                                              </div>
-
-                                              <div className={`p-3 rounded-2xl text-xs leading-relaxed space-y-2 border ${
-                                                isStudent 
-                                                  ? "bg-indigo-600/10 border-indigo-500/20 rounded-tr-none text-indigo-100" 
-                                                  : "bg-white/[0.02] border-white/[0.04] rounded-tl-none text-white/80"
-                                              }`}>
-                                                <p className="whitespace-pre-wrap">{msg.text}</p>
-
-                                                {/* Attachments rendering */}
-                                                {msg.attachments && msg.attachments.length > 0 && (
-                                                  <div className="pt-2 border-t border-white/[0.05] space-y-1 mt-1">
-                                                    <span className="text-[8px] text-white/40 font-mono uppercase tracking-wider block">Attachments:</span>
-                                                    {msg.attachments.map((att, i) => (
-                                                      <button
-                                                        key={i}
-                                                        onClick={() => showCustomToast(`Opening attachment "${att.name}"`, "info")}
-                                                        className="flex items-center gap-1.5 text-[10px] text-indigo-400 hover:text-indigo-300 font-mono transition-colors bg-white/[0.02] border border-white/5 rounded-lg px-2 py-1 w-fit cursor-pointer"
-                                                      >
-                                                        {att.type === "PDF" ? <FileText size={10} className="text-rose-400" /> : <FileImage size={10} className="text-emerald-400" />}
-                                                        <span className="underline">{att.name}</span>
-                                                      </button>
-                                                    ))}
-                                                  </div>
-                                                )}
-                                              </div>
-
-                                              <div className={`text-[8px] text-white/30 font-mono ${isStudent ? "text-right" : "text-left"}`}>
-                                                {msg.time}
-                                              </div>
-                                            </div>
-                                          </div>
-                                        );
-                                      })}
-                                    </div>
-
-                                    {/* REPLY FORM */}
-                                    <div className="space-y-3">
-                                      {/* Attachment preview area */}
-                                      {replyAttachment && (
-                                        <div className="flex items-center justify-between bg-white/[0.02] border border-white/[0.08] rounded-xl px-3 py-1.5 text-xs">
-                                          <div className="flex items-center gap-2">
-                                            {replyAttachment.type === "PDF" ? (
-                                              <FileText className="text-red-400" size={13} />
-                                            ) : (
-                                              <FileImage className="text-emerald-400" size={13} />
-                                            )}
-                                            <span className="text-white/60 font-mono text-[10px] truncate max-w-[220px]">
-                                              {replyAttachment.name}
+                                            <span className="text-[10px] font-mono text-white/35">
+                                              {msg.createdAt ? new Date(msg.createdAt).toLocaleString() : ""}
                                             </span>
                                           </div>
-                                          <button
-                                            onClick={() => setReplyAttachment(null)}
-                                            className="text-white/30 hover:text-rose-400 p-1 rounded transition-colors cursor-pointer"
-                                            title="Remove Attachment"
-                                          >
-                                            <X size={11} />
-                                          </button>
+                                          <p className="text-xs text-white/80 whitespace-pre-wrap leading-relaxed">{msg.message}</p>
+                                          {msg.attachment && (
+                                            <button
+                                              type="button"
+                                              onClick={() => downloadProtectedFile(msg.attachment.url, msg.attachment.fileName).catch((e: any) => showCustomToast(e.message, "warning"))}
+                                              className="mt-2.5 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-[11px] text-indigo-300 font-medium cursor-pointer"
+                                            >
+                                              <Paperclip size={12} />
+                                              <span>{msg.attachment.fileName}</span>
+                                              <Download size={11} />
+                                            </button>
+                                          )}
                                         </div>
-                                      )}
-
-                                      {/* Input controls layout */}
-                                      <div className="flex flex-col sm:flex-row gap-3 items-end">
-                                        <div className="flex-1 w-full text-left space-y-1">
-                                          <textarea
-                                            placeholder={`Write your reply to ${currentConversation.recipient}...`}
-                                            value={discussionReplyText}
-                                            onChange={(e) => setDiscussionReplyText(e.target.value)}
-                                            rows={2}
-                                            className="w-full bg-white/[0.01] border border-white/10 hover:border-white/15 focus:border-indigo-500/40 text-xs text-white rounded-xl px-3.5 py-2.5 outline-none transition-all placeholder-white/20 resize-none font-sans"
-                                          />
-                                        </div>
-
-                                        <div className="flex items-center gap-2 shrink-0 w-full sm:w-auto justify-end">
-                                          {/* Attachment button */}
-                                          <label className="p-3 bg-white/[0.02] border border-white/10 hover:bg-white/[0.05] text-white/70 rounded-xl transition-colors cursor-pointer flex items-center justify-center">
-                                            <Paperclip size={14} />
-                                            <input
-                                              type="file"
-                                              accept="image/*,.pdf"
-                                              className="hidden"
-                                              onChange={handleReplyFileChange}
-                                            />
-                                          </label>
-
-                                          {/* Send Reply Button */}
-                                          <button
-                                            onClick={handleSendReply}
-                                            disabled={isSendingReply}
-                                            className="px-4 py-2.5 bg-indigo-600 hover:bg-indigo-500 disabled:bg-zinc-800 text-white rounded-xl font-bold text-xs transition-colors cursor-pointer flex items-center gap-1.5 shadow-md shadow-indigo-600/10"
-                                          >
-                                            {isSendingReply ? (
-                                              <>
-                                                <RefreshCw className="animate-spin" size={13} />
-                                                <span>Sending...</span>
-                                              </>
-                                            ) : (
-                                              <>
-                                                <Send size={13} className="-rotate-45" />
-                                                <span>Send Reply</span>
-                                              </>
-                                            )}
-                                          </button>
-                                        </div>
-                                      </div>
-                                    </div>
-                                  </div>
-                                </motion.div>
-                              ) : (
-                                /* CONVERSATIONS LIST & STATUS FILTER VIEW */
-                                <motion.div
-                                  key="list-view"
-                                  initial={{ opacity: 0, x: -20 }}
-                                  animate={{ opacity: 1, x: 0 }}
-                                  exit={{ opacity: 0, x: 20 }}
-                                  transition={{ duration: 0.25 }}
-                                  className="space-y-6"
-                                >
-                                  {/* Filter and Action Header */}
-                                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-white/[0.05] pb-5">
-                                    <div className="space-y-1">
-                                      <h2 className="font-sans text-xl font-black text-white tracking-tight flex items-center gap-2">
-                                        <MessageSquare className="text-indigo-400" size={20} />
-                                        <span>Course Discussions</span>
-                                      </h2>
-                                      <p className="text-xs text-white/40 font-sans">
-                                        Post administrative requests, contact your syllabus instructor, or ask academic questions.
-                                      </p>
-                                    </div>
-
-                                    {/* Prominent CTA to start conversation */}
-                                    <button
-                                      onClick={() => setIsNewDiscussionModalOpen(true)}
-                                      className="flex items-center gap-1.5 px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl font-bold text-xs transition-all cursor-pointer shadow-lg shadow-indigo-600/20 self-start sm:self-auto hover:translate-y-[-1px]"
-                                    >
-                                      <PlusCircle size={14} />
-                                      <span>Start Conversation</span>
-                                    </button>
+                                      );
+                                    })}
                                   </div>
 
-                                  {/* Filter Tabs Row */}
-                                  <div className="flex items-center gap-1.5 bg-[#08080c] p-1 border border-white/[0.05] rounded-xl w-fit">
-                                    {(["All", "Replied", "Under Review", "Closed"] as const).map((filter) => (
-                                      <button
-                                        key={filter}
-                                        onClick={() => setActiveDiscussionFilter(filter)}
-                                        className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                                          activeDiscussionFilter === filter
-                                            ? "bg-indigo-600 text-white shadow-sm"
-                                            : "text-white/40 hover:text-white/80"
-                                        }`}
-                                      >
-                                        {filter}
-                                      </button>
-                                    ))}
-                                  </div>
-
-                                  {/* Conversations Render */}
-                                  {filteredConvs.length > 0 ? (
-                                    <div className="grid grid-cols-1 gap-4">
-                                      {filteredConvs.map((conv) => (
-                                        <motion.div
-                                          key={conv.id}
-                                          initial={{ opacity: 0, y: 10 }}
-                                          animate={{ opacity: 1, y: 0 }}
-                                          whileHover={{ y: -2, border: "1px solid rgba(255,255,255,0.12)" }}
-                                          className="bg-[#08080c] border border-white/[0.06] rounded-2xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-md transition-all duration-300 text-left relative overflow-hidden group"
-                                        >
-                                          <div className="space-y-2 flex-1">
-                                            {/* Meta Details Badges */}
-                                            <div className="flex flex-wrap items-center gap-2">
-                                              <span className="text-[10px] font-bold text-indigo-400 font-mono">
-                                                {conv.recipient}
-                                              </span>
-                                              <span className="text-white/20">•</span>
-                                              <span className={`px-2 py-0.5 rounded-full text-[8px] font-extrabold uppercase tracking-wider border ${
-                                                conv.status === "Replied"
-                                                  ? "bg-emerald-500/10 text-emerald-400 border-emerald-500/20"
-                                                  : conv.status === "Under Review"
-                                                  ? "bg-amber-500/10 text-amber-400 border-amber-500/20"
-                                                  : "bg-zinc-500/10 text-zinc-400 border-zinc-500/20"
-                                              }`}>
-                                                {conv.status}
-                                              </span>
-                                            </div>
-
-                                            {/* Conversation Title */}
-                                            <h4 className="font-sans text-sm font-bold text-white tracking-tight leading-snug group-hover:text-indigo-200 transition-colors duration-200">
-                                              {conv.title}
-                                            </h4>
-
-                                            {/* Last activity timestamp */}
-                                            <div className="flex items-center gap-1 text-[9px] text-white/30 font-mono">
-                                              <Clock size={10} />
-                                              <span>Last Activity: {conv.lastActivity}</span>
-                                              <span className="mx-1">•</span>
-                                              <span>{conv.messages.length} message{conv.messages.length !== 1 ? "s" : ""}</span>
-                                            </div>
-                                          </div>
-
-                                          {/* View Action Button */}
-                                          <button
-                                            onClick={() => setSelectedConversationId(conv.id)}
-                                            className="px-4 py-2 bg-white/[0.03] hover:bg-white/[0.08] border border-white/10 rounded-xl text-xs font-bold text-white/90 transition-all cursor-pointer shrink-0 text-center shadow-sm"
-                                          >
-                                            View Thread
-                                          </button>
-                                        </motion.div>
-                                      ))}
+                                  {selectedCourseTicket.status === "Closed" ? (
+                                    <div className="p-3.5 rounded-xl bg-white/[0.02] border border-white/10 text-xs text-white/50 flex items-center gap-2">
+                                      <Lock size={14} className="text-white/40 shrink-0" />
+                                      <span>This ticket has been closed. Please open a new support ticket if you need further assistance.</span>
                                     </div>
                                   ) : (
-                                    /* EMPTY STATE */
-                                    <div className="text-center py-16 border border-dashed border-white/10 rounded-2xl bg-white/[0.01] flex flex-col items-center justify-center space-y-4">
-                                      <div className="h-14 w-14 rounded-full bg-white/[0.02] border border-white/10 flex items-center justify-center text-white/30">
-                                        <MessageSquare size={28} className="stroke-[1.5]" />
-                                      </div>
-                                      <div className="space-y-1.5 max-w-md">
-                                        <h4 className="text-sm font-bold text-white">No discussions found</h4>
-                                        <p className="text-xs text-white/40 leading-relaxed font-sans px-4">
-                                          You haven't started any conversations yet. Click "Start Conversation" to contact your instructor or the academy.
-                                        </p>
+                                    <div className="space-y-3">
+                                      <textarea
+                                        rows={3}
+                                        value={discussionTabReplyText}
+                                        onChange={(e) => setDiscussionTabReplyText(e.target.value)}
+                                        placeholder="Write a follow-up message to your instructor..."
+                                        className="w-full bg-white/[0.02] border border-white/10 rounded-xl p-3 text-xs text-white placeholder-white/30 focus:outline-none focus:border-indigo-500/50 resize-none"
+                                      />
+                                      <div className="flex flex-wrap items-center justify-between gap-2">
+                                        <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/[0.03] hover:bg-white/[0.06] border border-white/10 text-xs text-white/70 cursor-pointer">
+                                          <Paperclip size={13} />
+                                          <span>{ticketReplyFile ? ticketReplyFile.name : "Attach File (Optional)"}</span>
+                                          <input
+                                            type="file"
+                                            className="hidden"
+                                            onChange={(e) => setTicketReplyFile(e.target.files?.[0] || null)}
+                                          />
+                                        </label>
+                                        <button
+                                          type="button"
+                                          onClick={() => handleReplyDiscussionTab(String(selectedCourseTicket.id))}
+                                          disabled={isSendingTabReply || (!discussionTabReplyText.trim() && !ticketReplyFile)}
+                                          className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                                        >
+                                          <Send size={13} />
+                                          <span>{isSendingTabReply ? "Sending..." : "Send Follow-up"}</span>
+                                        </button>
                                       </div>
                                     </div>
                                   )}
-                                </motion.div>
-                              )}
-                            </AnimatePresence>
-
-                            {/* START NEW CONVERSATION MODAL DIALOG */}
-                            <AnimatePresence>
-                              {isNewDiscussionModalOpen && (
-                                <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-                                  {/* Overlay dark backdrop */}
-                                  <motion.div
-                                    initial={{ opacity: 0 }}
-                                    animate={{ opacity: 1 }}
-                                    exit={{ opacity: 0 }}
-                                    onClick={() => setIsNewDiscussionModalOpen(false)}
-                                    className="absolute inset-0 bg-black/80 backdrop-blur-sm"
-                                  />
-
-                                  {/* Dialog content panel */}
-                                  <motion.div
-                                    initial={{ opacity: 0, scale: 0.95, y: 15 }}
-                                    animate={{ opacity: 1, scale: 1, y: 0 }}
-                                    exit={{ opacity: 0, scale: 0.95, y: 15 }}
-                                    className="bg-[#0b0b12] border border-white/10 rounded-2xl w-full max-w-lg p-5 sm:p-6 space-y-5 shadow-2xl relative z-10 text-left font-sans"
-                                  >
-                                    <div className="flex items-center justify-between border-b border-white/[0.05] pb-3">
-                                      <h3 className="font-sans text-base font-black text-white tracking-tight flex items-center gap-2">
-                                        <PlusCircle className="text-indigo-400" size={18} />
-                                        <span>Start New Conversation</span>
-                                      </h3>
-                                      <button
-                                        onClick={() => setIsNewDiscussionModalOpen(false)}
-                                        className="text-white/40 hover:text-white/80 p-1 rounded-lg hover:bg-white/[0.03] transition-colors cursor-pointer"
-                                      >
-                                        <X size={16} />
-                                      </button>
-                                    </div>
-
-                                    <div className="space-y-4">
-                                      {/* Message Title */}
-                                      <div className="space-y-1">
-                                        <label className="text-[10px] text-white/50 font-bold uppercase tracking-wider">
-                                          Message Title
-                                        </label>
-                                        <input
-                                          type="text"
-                                          placeholder="Enter a brief descriptive title..."
-                                          value={newDiscussionTitle}
-                                          onChange={(e) => setNewDiscussionTitle(e.target.value)}
-                                          className="w-full px-3 py-2 bg-white/[0.01] border border-white/10 rounded-xl text-xs text-white focus:outline-none focus:border-indigo-500/50 transition-all font-sans placeholder-white/20"
-                                        />
-                                      </div>
-
-                                      {/* Recipient selection */}
-                                      <div className="space-y-1">
-                                        <label className="text-[10px] text-white/50 font-bold uppercase tracking-wider">
-                                          Recipient Support Team
-                                        </label>
-                                        <select
-                                          value={newDiscussionRecipient}
-                                          onChange={(e) => setNewDiscussionRecipient(e.target.value as any)}
-                                          className="w-full px-3 py-2 bg-[#12121c] border border-white/10 rounded-xl text-xs text-white focus:outline-none focus:border-indigo-500/50 transition-all font-sans cursor-pointer"
-                                        >
-                                          <option value="Course Instructor">Course Instructor ({selectedCourse.instructor})</option>
-                                          <option value="Academy Administrator">Academy Support / Administrator</option>
-                                        </select>
-                                      </div>
-
-                                      {/* Message description body */}
-                                      <div className="space-y-1">
-                                        <label className="text-[10px] text-white/50 font-bold uppercase tracking-wider">
-                                          Message Body
-                                        </label>
-                                        <textarea
-                                          placeholder="Type details of your question or assistance required..."
-                                          value={newDiscussionMessage}
-                                          onChange={(e) => setNewDiscussionMessage(e.target.value)}
-                                          rows={4}
-                                          className="w-full px-3 py-2 bg-white/[0.01] border border-white/10 rounded-xl text-xs text-white focus:outline-none focus:border-indigo-500/50 transition-all font-sans placeholder-white/20 resize-none"
-                                        />
-                                      </div>
-
-                                      {/* File Attachment preview and selector */}
-                                      <div className="space-y-2">
-                                        <label className="text-[10px] text-white/50 font-bold uppercase tracking-wider block">
-                                          Attachments (Image or PDF)
-                                        </label>
-
-                                        {newDiscussionAttachment ? (
-                                          <div className="flex items-center justify-between bg-white/[0.02] border border-white/[0.08] rounded-xl px-3 py-2 text-xs">
-                                            <div className="flex items-center gap-2">
-                                              {newDiscussionAttachment.type === "PDF" ? (
-                                                <FileText className="text-red-400" size={14} />
-                                              ) : (
-                                                <FileImage className="text-emerald-400" size={14} />
-                                              )}
-                                              <span className="text-white/60 font-mono text-[11px] truncate max-w-[200px]">
-                                                {newDiscussionAttachment.name}
-                                              </span>
-                                            </div>
-                                            <button
-                                              onClick={() => setNewDiscussionAttachment(null)}
-                                              className="text-white/30 hover:text-rose-400 p-1 rounded transition-colors cursor-pointer"
-                                            >
-                                              <X size={12} />
-                                            </button>
-                                          </div>
-                                        ) : (
-                                          <label className="border border-dashed border-white/10 hover:border-white/20 bg-white/[0.01] rounded-xl p-3 flex flex-col items-center justify-center gap-1 cursor-pointer transition-all">
-                                            <Upload size={14} className="text-white/30" />
-                                            <span className="text-[10px] text-white/40 font-bold uppercase tracking-wider">
-                                              Choose file to attach
-                                            </span>
-                                            <span className="text-[8px] text-white/20 font-mono">
-                                              Supports PDF or Images
-                                            </span>
-                                            <input
-                                              type="file"
-                                              accept="image/*,.pdf"
-                                              className="hidden"
-                                              onChange={handleNewConvFileChange}
-                                            />
-                                          </label>
-                                        )}
-                                      </div>
-                                    </div>
-
-                                    {/* Modal footer CTAs */}
-                                    <div className="flex items-center justify-end gap-3 pt-3 border-t border-white/[0.05]">
-                                      <button
-                                        onClick={() => setIsNewDiscussionModalOpen(false)}
-                                        className="px-3.5 py-2 bg-white/[0.03] hover:bg-white/[0.06] text-white rounded-xl text-xs font-bold transition-all border border-white/10 cursor-pointer"
-                                      >
-                                        Cancel
-                                      </button>
-                                      <button
-                                        onClick={handleStartNewConversation}
-                                        className="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs font-bold transition-all cursor-pointer shadow-md shadow-indigo-600/10"
-                                      >
-                                        Send Message
-                                      </button>
-                                    </div>
-                                  </motion.div>
                                 </div>
-                              )}
-                            </AnimatePresence>
-
-                            {/* CONFIRM CLOSE CONVERSATION MODAL */}
-                            <AnimatePresence>
-                              {confirmingCloseConvId && (
-                                <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-                                  {/* Overlay dark backdrop */}
-                                  <motion.div
-                                    initial={{ opacity: 0 }}
-                                    animate={{ opacity: 1 }}
-                                    exit={{ opacity: 0 }}
-                                    onClick={() => setConfirmingCloseConvId(null)}
-                                    className="absolute inset-0 bg-black/85 backdrop-blur-sm"
-                                  />
-
-                                  {/* Dialog content panel */}
-                                  <motion.div
-                                    initial={{ opacity: 0, scale: 0.95, y: 15 }}
-                                    animate={{ opacity: 1, scale: 1, y: 0 }}
-                                    exit={{ opacity: 0, scale: 0.95, y: 15 }}
-                                    className="bg-[#0b0b12] border border-white/10 rounded-2xl w-full max-w-md p-5 sm:p-6 space-y-5 shadow-2xl relative z-10 text-center font-sans"
+                              </div>
+                            ) : courseTickets.length > 0 ? (
+                              <div className="grid grid-cols-1 gap-3">
+                                {courseTickets.map((t) => (
+                                  <div
+                                    key={t.id}
+                                    onClick={() => loadTicketDetail(String(t.id))}
+                                    className="bg-[#08080c] border border-white/[0.06] hover:border-indigo-500/35 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 cursor-pointer transition-all"
                                   >
-                                    <div className="h-12 w-12 rounded-full bg-rose-500/10 text-rose-400 border border-rose-500/20 flex items-center justify-center mx-auto">
-                                      <AlertCircle size={24} />
+                                    <div className="space-y-1.5">
+                                      <div className="flex flex-wrap items-center gap-2">
+                                        <span className="font-mono text-[10px] font-bold text-indigo-400">{t.ticketNumber}</span>
+                                        <span className={`px-2 py-0.5 rounded-full text-[9px] font-bold uppercase border ${ticketStatusBadge(t.status)}`}>
+                                          {t.status}
+                                        </span>
+                                      </div>
+                                      <h4 className="text-sm font-bold text-white">{t.subject}</h4>
+                                      <div className="text-[11px] text-white/40 flex items-center gap-2">
+                                        <span>Instructor: {t.teacherName}</span>
+                                        <span>•</span>
+                                        <span>{t.messageCount || 1} message{(t.messageCount || 1) !== 1 ? "s" : ""}</span>
+                                      </div>
                                     </div>
-
-                                    <div className="space-y-2">
-                                      <h3 className="font-sans text-base font-black text-white tracking-tight">
-                                        Close Conversation?
-                                      </h3>
-                                      <p className="text-xs text-white/50 leading-relaxed max-w-xs mx-auto">
-                                        Are you sure you want to close this discussion? This marks it as resolved. If you send a new message, it will automatically reopen.
-                                      </p>
-                                    </div>
-
-                                    <div className="flex items-center justify-center gap-3 pt-2">
-                                      <button
-                                        onClick={() => setConfirmingCloseConvId(null)}
-                                        className="flex-1 py-2 px-4 bg-white/[0.03] hover:bg-white/[0.06] text-white rounded-xl text-xs font-bold transition-all border border-white/10 cursor-pointer text-center"
-                                      >
-                                        Cancel
-                                      </button>
-                                      <button
-                                        onClick={() => {
-                                          if (confirmingCloseConvId) {
-                                            const updated = conversations.map(c => {
-                                              if (c.id === confirmingCloseConvId) {
-                                                return { ...c, status: "Closed" as const };
-                                              }
-                                              return c;
-                                            });
-                                            setConversations(updated);
-                                            setConfirmingCloseConvId(null);
-                                            setSelectedConversationId(null); // Return to list view
-                                            showCustomToast("Conversation marked as closed.", "success");
-                                          }
-                                        }}
-                                        className="flex-1 py-2 px-4 bg-rose-600 hover:bg-rose-500 text-white rounded-xl text-xs font-bold transition-all cursor-pointer shadow-md shadow-rose-600/15 text-center"
-                                      >
-                                        Yes, Close Thread
-                                      </button>
-                                    </div>
-                                  </motion.div>
-                                </div>
-                              )}
-                            </AnimatePresence>
+                                    <span className="px-3.5 py-2 rounded-xl bg-white/[0.03] border border-white/10 text-xs font-bold text-white/80 shrink-0">
+                                      Open Ticket
+                                    </span>
+                                  </div>
+                                ))}
+                              </div>
+                            ) : (
+                              <div className="text-center py-14 border border-dashed border-white/10 rounded-2xl bg-white/[0.01] space-y-2">
+                                <MessageSquare size={26} className="mx-auto text-white/25" />
+                                <h4 className="text-sm font-bold text-white">No support tickets for this course yet</h4>
+                                <p className="text-xs text-white/40 max-w-sm mx-auto">
+                                  Click "Open Support Ticket" to send a private question directly to your course instructor.
+                                </p>
+                              </div>
+                            )}
                           </div>
                         );
                       })()}
@@ -6681,23 +6261,13 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
           {activeTab === "courses" && !selectedCourseId && (() => {
             const filteredCourses = courses.filter(c => courseFilter === "All" || c.status === courseFilter);
 
-            const getGridClass = (count: number) => {
-              if (count >= 3) {
-                return "grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 w-full";
-              } else if (count === 2) {
-                return "grid grid-cols-1 md:grid-cols-2 gap-6 max-w-4xl mx-auto w-full";
-              } else {
-                return "grid grid-cols-1 max-w-md mx-auto w-full";
-              }
-            };
-
             return (
               <div className="space-y-6 animate-fade-in text-left pb-10 w-full">
                 {/* Header Section */}
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-5 border-b border-white/[0.04] pb-6">
                   <div className="space-y-1">
                     <h2 className="font-sans text-2xl font-black text-white tracking-tight">My Courses</h2>
-                    <p className="text-xs text-white/50">Manage and join your active enrolled academic courses.</p>
+                    <p className="text-xs text-white/50">Manage and join your approved enrolled academic courses.</p>
                   </div>
 
                   {/* Filter tabs */}
@@ -6719,7 +6289,7 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                   </div>
                 </div>
 
-                {/* Grid Layout of Course Cards */}
+                {/* Grid Layout of Course Cards: strictly 3 per row on desktop, 2 on tablet, 1 on mobile */}
                 {isLoadingCourses ? (
                   <div className="text-center py-16 border border-white/[0.06] rounded-3xl bg-[#08080c] flex flex-col items-center justify-center space-y-3">
                     <RefreshCw size={28} className="text-indigo-400 animate-spin" />
@@ -6742,7 +6312,7 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                     </button>
                   </div>
                 ) : filteredCourses.length > 0 ? (
-                  <div className={getGridClass(filteredCourses.length)}>
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 w-full">
                     {filteredCourses.map((course) => (
                       <motion.div
                         key={course.id}
@@ -6750,20 +6320,20 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                         animate={{ opacity: 1, y: 0 }}
                         transition={{ duration: 0.4 }}
                         whileHover={{ y: -5, scale: 1.015 }}
-                        className="bg-[#08080c] border border-white/[0.06] rounded-3xl overflow-hidden shadow-[0_15px_35px_rgba(0,0,0,0.6)] hover:shadow-[0_20px_40px_rgba(99,102,241,0.05)] hover:border-white/[0.1] transition-all flex flex-col justify-between text-left group w-full"
+                        className="bg-[#08080c] border border-white/[0.06] rounded-3xl overflow-hidden shadow-[0_15px_35px_rgba(0,0,0,0.6)] hover:shadow-[0_20px_40px_rgba(99,102,241,0.05)] hover:border-white/[0.1] transition-all flex flex-col justify-between text-left group w-full min-w-0"
                       >
-                        {/* Thumbnail */}
-                        <div className="relative h-44 w-full overflow-hidden shrink-0 bg-[#0d0d14]">
+                        {/* Thumbnail - full uncropped display */}
+                        <div className="relative h-44 w-full overflow-hidden shrink-0 bg-[#0d0d14] flex items-center justify-center p-2">
                           <img 
                             src={course.thumbnail} 
                             alt={course.title} 
-                            className="h-full w-full object-cover group-hover:scale-105 transition-transform duration-500"
+                            className="max-h-full max-w-full w-full h-full object-contain transition-transform duration-500"
                             referrerPolicy="no-referrer"
                           />
-                          <div className="absolute inset-0 bg-gradient-to-t from-[#08080c] via-transparent to-transparent" />
+                          <div className="absolute inset-0 bg-gradient-to-t from-[#08080c]/70 via-transparent to-transparent pointer-events-none" />
                           
                           {/* Badge overlay */}
-                          <div className="absolute top-4 left-4 flex items-center gap-1.5">
+                          <div className="absolute top-3 left-3 flex items-center gap-1.5">
                             {renderStatusBadge(course.status as any)}
                             {course.categoryName && (
                               <span className="px-2.5 py-1 rounded-full text-[9px] font-bold uppercase tracking-wider bg-black/70 text-indigo-300 border border-white/10 backdrop-blur-md">
@@ -6836,7 +6406,7 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                               </div>
                             </div>
 
-                            {/* Join Class button */}
+                            {/* Enter Course button */}
                             <motion.button
                               whileHover={{ scale: 1.02, y: -1 }}
                               whileTap={{ scale: 0.98 }}
@@ -6855,7 +6425,7 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                   <div className="text-center py-16 border border-dashed border-white/10 rounded-3xl bg-white/[0.01]">
                     <BookOpen size={40} className="mx-auto text-white/20 mb-3 animate-pulse" />
                     <p className="text-sm font-semibold text-white/50">
-                      {courses.length === 0 ? "You are not enrolled in any courses yet." : `No courses found matching "${courseFilter}"`}
+                      {courses.length === 0 ? "You have no approved course enrollments yet." : `No courses found matching "${courseFilter}"`}
                     </p>
                     {courseFilter !== "All" && (
                       <button
@@ -6865,6 +6435,77 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                         Reset Filter
                       </button>
                     )}
+                  </div>
+                )}
+
+                {/* Pending / Rejected Enrollment Requests (No workspace access until approved by Admin) */}
+                {enrollmentRequests.length > 0 && (
+                  <div className="space-y-4 pt-4 border-t border-white/[0.05]">
+                    <div className="space-y-1">
+                      <h3 className="font-sans text-base font-black text-white tracking-tight">Enrollment Requests</h3>
+                      <p className="text-xs text-white/40">
+                        Course access unlocks automatically once an administrator approves your enrollment request.
+                      </p>
+                    </div>
+                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 w-full">
+                      {enrollmentRequests.map((req: any) => {
+                        const isRejected = req.enrollmentStatus === "Rejected";
+                        return (
+                          <div
+                            key={req.enrollmentId || req.id}
+                            className="bg-[#08080c] border border-white/[0.06] rounded-3xl overflow-hidden flex flex-col justify-between text-left w-full"
+                          >
+                            <div className="relative h-36 w-full bg-[#0d0d14] flex items-center justify-center p-2">
+                              {req.thumbnail ? (
+                                <img
+                                  src={req.thumbnail}
+                                  alt={req.title}
+                                  className="max-h-full max-w-full w-full h-full object-contain opacity-80"
+                                  referrerPolicy="no-referrer"
+                                />
+                              ) : (
+                                <BookOpen size={28} className="text-white/20" />
+                              )}
+                              <div className="absolute top-3 left-3">
+                                <span
+                                  className={`px-2.5 py-1 rounded-full text-[9px] font-bold uppercase tracking-wider border ${
+                                    isRejected
+                                      ? "bg-rose-500/15 text-rose-300 border-rose-500/30"
+                                      : "bg-amber-500/15 text-amber-300 border-amber-500/30"
+                                  }`}
+                                >
+                                  {isRejected ? "Rejected" : "Pending Approval"}
+                                </span>
+                              </div>
+                            </div>
+                            <div className="p-5 space-y-3">
+                              <div>
+                                <span className="text-[10px] text-indigo-400 font-bold uppercase tracking-wider block">
+                                  {req.instructor || "Academy Instructor"}
+                                </span>
+                                <h4 className="font-sans text-sm font-black text-white mt-0.5">{req.title}</h4>
+                              </div>
+                              <div className="text-[11px] text-white/45 space-y-1">
+                                <p>Requested: {req.requestedAt ? new Date(req.requestedAt).toLocaleDateString() : "Recently"}</p>
+                                {isRejected && req.rejectionReason && (
+                                  <p className="text-rose-300/90 bg-rose-500/10 border border-rose-500/20 rounded-xl p-2.5 mt-2">
+                                    Reason: {req.rejectionReason}
+                                  </p>
+                                )}
+                              </div>
+                              <div className="pt-2 border-t border-white/[0.05] flex items-center gap-2 text-[11px] text-white/40">
+                                <Lock size={12} className="shrink-0" />
+                                <span>
+                                  {isRejected
+                                    ? "Enrollment was not approved."
+                                    : "Awaiting administrator approval to unlock course workspace."}
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
                   </div>
                 )}
               </div>
@@ -8224,32 +7865,39 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
             </div>
           )}
 
-          {/* DISCUSSIONS TAB */}
+          {/* PRIVATE SUPPORT TICKETS TAB */}
           {activeTab === "discussions" && (
             <div className="space-y-6 animate-fade-in text-left">
               {/* Header */}
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-white/[0.05] pb-4">
                 <div className="space-y-1">
-                  <span className="text-[10px] text-indigo-400 font-bold uppercase tracking-wider block font-mono">Collaborative Learning</span>
+                  <span className="text-[10px] text-indigo-400 font-bold uppercase tracking-wider block font-mono">
+                    Private Student-to-Teacher Support
+                  </span>
                   <h2 className="font-sans text-xl sm:text-2xl font-black text-white tracking-tight flex items-center gap-2">
                     <MessageSquare className="text-indigo-400" size={24} />
-                    <span>Course Discussions & Q&A</span>
+                    <span>Course Support Tickets</span>
                   </h2>
                   <p className="text-xs text-white/40 max-w-2xl leading-relaxed">
-                    Collaborate with peers, ask questions about lectures or assignments, and receive prompt replies from course instructors.
+                    Open private support tickets for your approved enrolled courses. Each ticket is routed directly to your course instructor and remains confidential.
                   </p>
                 </div>
                 <button
                   onClick={() => {
-                    setNewDiscCourseId(courses[0]?.id || "");
+                    if (courses.length === 0) {
+                      showCustomToast("You need an approved course enrollment before opening a support ticket.", "warning");
+                      return;
+                    }
+                    setNewDiscCourseId(String(courses[0]?.id || ""));
                     setNewDiscTitle("");
                     setNewDiscBody("");
+                    setNewTicketFile(null);
                     setShowCreateDiscussionModal(true);
                   }}
                   className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs transition-all shadow-lg shadow-indigo-600/20 flex items-center gap-1.5 self-start sm:self-center cursor-pointer shrink-0"
                 >
                   <Plus size={14} />
-                  <span>New Discussion</span>
+                  <span>New Support Ticket</span>
                 </button>
               </div>
 
@@ -8260,23 +7908,23 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                   <select
                     value={discussionTabFilterCourse}
                     onChange={(e) => setDiscussionTabFilterCourse(e.target.value)}
-                    className="bg-white/[0.02] border border-white/10 rounded-xl px-3 py-1.5 text-xs text-white focus:outline-none focus:border-indigo-500/50"
+                    className="bg-[#0a0a10] border border-white/10 rounded-xl px-3 py-1.5 text-xs text-white focus:outline-none focus:border-indigo-500/50"
                   >
-                    <option value="all">All My Courses</option>
+                    <option value="all">All My Approved Courses</option>
                     {courses.map((c) => (
-                      <option key={c.id} value={c.id}>{c.title}</option>
+                      <option key={c.id} value={String(c.id)}>{c.title}</option>
                     ))}
                   </select>
                 </div>
 
                 <div className="flex items-center gap-2">
                   <span className="text-xs text-white/40 font-bold">Status:</span>
-                  <div className="flex rounded-xl bg-white/[0.02] border border-white/5 p-1 gap-1">
-                    {(["all", "Open", "Resolved"] as const).map((st) => (
+                  <div className="flex flex-wrap rounded-xl bg-white/[0.02] border border-white/5 p-1 gap-1">
+                    {(["all", "Open", "Waiting for Teacher", "Waiting for Student", "Resolved", "Closed"] as const).map((st) => (
                       <button
                         key={st}
                         onClick={() => setDiscussionTabFilterStatus(st)}
-                        className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all ${
+                        className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${
                           discussionTabFilterStatus === st
                             ? "bg-indigo-600 text-white"
                             : "text-white/40 hover:text-white"
@@ -8289,15 +7937,29 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                 </div>
               </div>
 
-              {/* Discussions Content Layout */}
+              {/* Tickets Layout */}
               {(() => {
-                const filtered = conversations.filter(c => {
-                  if (discussionTabFilterCourse !== "all" && c.courseId !== discussionTabFilterCourse) return false;
-                  if (discussionTabFilterStatus !== "all" && c.status !== discussionTabFilterStatus) return false;
+                const filtered = supportTickets.filter((t) => {
+                  if (discussionTabFilterCourse !== "all" && String(t.courseId) !== String(discussionTabFilterCourse)) return false;
+                  if (discussionTabFilterStatus !== "all" && t.status !== discussionTabFilterStatus) return false;
                   return true;
                 });
 
-                const activeThread = filtered.find(c => c.id === selectedDiscussionTabId) || filtered[0];
+                const ticketStatusStyle = (st: string) => {
+                  if (st === "Resolved") return "bg-emerald-500/15 text-emerald-400 border-emerald-500/30";
+                  if (st === "Closed") return "bg-zinc-500/15 text-zinc-400 border-zinc-500/30";
+                  if (st === "Waiting for Student") return "bg-amber-500/15 text-amber-400 border-amber-500/30";
+                  if (st === "Waiting for Teacher") return "bg-blue-500/15 text-blue-400 border-blue-500/30";
+                  return "bg-indigo-500/15 text-indigo-400 border-indigo-500/30";
+                };
+
+                if (isLoadingTickets) {
+                  return (
+                    <div className="py-16 text-center border border-white/[0.06] rounded-3xl bg-[#08080c] text-xs text-white/50">
+                      Loading your support tickets...
+                    </div>
+                  );
+                }
 
                 if (filtered.length === 0) {
                   return (
@@ -8305,9 +7967,9 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                       <div className="h-12 w-12 rounded-full bg-white/[0.03] border border-white/10 flex items-center justify-center mx-auto text-white/30">
                         <MessageSquare size={22} />
                       </div>
-                      <h4 className="text-sm font-bold text-white">No Discussions in this Category</h4>
+                      <h4 className="text-sm font-bold text-white">No Support Tickets Found</h4>
                       <p className="text-xs text-white/40 max-w-sm mx-auto">
-                        Have a question regarding your coursework? Click "New Discussion" to start a thread with your instructor.
+                        Need private help with a lecture, assignment, or exam? Click "New Support Ticket" to message your course instructor directly.
                       </p>
                     </div>
                   );
@@ -8315,14 +7977,14 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
 
                 return (
                   <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-                    {/* Left Threads Column */}
+                    {/* Left Tickets Column */}
                     <div className="lg:col-span-1 space-y-2.5">
-                      {filtered.map((thread) => {
-                        const isSelected = activeThread?.id === thread.id;
+                      {filtered.map((ticket) => {
+                        const isSelected = String(activeTicketDetail?.id || selectedDiscussionTabId) === String(ticket.id);
                         return (
                           <div
-                            key={thread.id}
-                            onClick={() => setSelectedDiscussionTabId(thread.id)}
+                            key={ticket.id}
+                            onClick={() => loadTicketDetail(String(ticket.id))}
                             className={`p-4 rounded-2xl border transition-all cursor-pointer text-left ${
                               isSelected
                                 ? "bg-white/[0.04] border-indigo-500/40 shadow-lg"
@@ -8330,122 +7992,151 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                             }`}
                           >
                             <div className="flex items-center justify-between gap-2 mb-1.5">
-                              <span className="text-[9px] font-mono text-indigo-400 font-bold bg-indigo-500/10 px-2 py-0.5 rounded-full truncate max-w-[140px]">
-                                {thread.courseTitle || "Course"}
+                              <span className="text-[10px] font-mono text-indigo-400 font-bold">
+                                {ticket.ticketNumber}
                               </span>
-                              <span className="text-[9px] font-mono text-white/30">{thread.lastActivity}</span>
+                              <span className={`text-[9px] font-bold px-2 py-0.5 rounded-full border ${ticketStatusStyle(ticket.status)}`}>
+                                {ticket.status}
+                              </span>
                             </div>
                             <h4 className="text-xs font-bold text-white leading-tight line-clamp-1">
-                              {thread.title}
+                              {ticket.subject}
                             </h4>
-                            <p className="text-[11px] text-white/40 mt-1 line-clamp-2 leading-relaxed">
-                              {thread.messages?.[0]?.text || "Discussion thread..."}
+                            <p className="text-[10px] text-indigo-300/80 mt-1 truncate">
+                              {ticket.courseTitle}
                             </p>
+                            {ticket.lastMessage && (
+                              <p className="text-[11px] text-white/40 mt-1 line-clamp-2 leading-relaxed">
+                                {ticket.lastMessage}
+                              </p>
+                            )}
                             <div className="mt-2 pt-2 border-t border-white/[0.04] flex items-center justify-between text-[10px] text-white/40">
-                              <span>By: <strong className="text-white/70">{thread.studentName}</strong></span>
-                              <span className="font-mono">{thread.messages?.length || 1} messages</span>
+                              <span>Teacher: <strong className="text-white/70">{ticket.teacherName}</strong></span>
+                              <span className="font-mono">{ticket.messageCount || 1} msg</span>
                             </div>
                           </div>
                         );
                       })}
                     </div>
 
-                    {/* Right Active Thread Detail Column */}
+                    {/* Right Active Ticket Conversation */}
                     <div className="lg:col-span-2 bg-[#08080c] border border-white/[0.06] rounded-3xl p-6 flex flex-col justify-between min-h-[500px]">
-                      {activeThread ? (
-                        <div className="space-y-6">
+                      {activeTicketDetail ? (
+                        <div className="space-y-5">
                           <div className="border-b border-white/[0.05] pb-4 space-y-2">
-                            <div className="flex items-center justify-between">
-                              <span className="text-[10px] font-mono text-indigo-400 font-bold bg-indigo-500/10 px-2.5 py-1 rounded-full border border-indigo-500/20">
-                                {activeThread.courseTitle}
-                              </span>
-                              <span className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full ${
-                                activeThread.status === "Resolved"
-                                  ? "bg-emerald-500/15 text-emerald-400 border border-emerald-500/30"
-                                  : "bg-indigo-500/15 text-indigo-400 border border-indigo-500/30"
-                              }`}>
-                                {activeThread.status}
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex items-center gap-2">
+                                <span className="text-[10px] font-mono text-indigo-300 font-bold bg-indigo-500/10 px-2.5 py-1 rounded-full border border-indigo-500/20">
+                                  {activeTicketDetail.ticketNumber}
+                                </span>
+                                <span className="text-[11px] text-white/60 font-medium">
+                                  {activeTicketDetail.courseTitle}
+                                </span>
+                              </div>
+                              <span className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full border ${ticketStatusStyle(activeTicketDetail.status)}`}>
+                                {activeTicketDetail.status}
                               </span>
                             </div>
                             <h3 className="font-sans text-base font-bold text-white">
-                              {activeThread.title}
+                              {activeTicketDetail.subject}
                             </h3>
+                            <p className="text-[11px] text-white/40">
+                              Assigned Instructor: <span className="text-white/80 font-semibold">{activeTicketDetail.teacherName}</span>
+                            </p>
                           </div>
 
-                          {/* Message List */}
-                          <div className="space-y-4 max-h-[380px] overflow-y-auto pr-2 scrollbar-thin">
-                            {activeThread.messages?.map((msg: any) => {
-                              const isInstructor = msg.sender === "Instructor" || msg.sender === "Academy Admin";
+                          {/* Messages Stream */}
+                          <div className="space-y-3.5 max-h-[380px] overflow-y-auto pr-2 scrollbar-thin">
+                            {(activeTicketDetail.messages || []).map((msg: any) => {
+                              const isStaff = msg.senderRole !== "Student";
                               return (
                                 <div
                                   key={msg.id}
                                   className={`p-4 rounded-2xl border ${
-                                    isInstructor
+                                    isStaff
                                       ? "bg-indigo-950/20 border-indigo-500/25 ml-4"
                                       : "bg-white/[0.02] border-white/[0.05] mr-4"
                                   }`}
                                 >
                                   <div className="flex items-center justify-between mb-2">
                                     <div className="flex items-center gap-2">
-                                      <div className={`h-6 w-6 rounded-full flex items-center justify-center text-[10px] font-bold ${
-                                        isInstructor
-                                          ? "bg-indigo-500 text-white"
-                                          : "bg-white/10 text-white/70"
-                                      }`}>
-                                        {msg.avatarText || "ST"}
-                                      </div>
-                                      <span className="text-xs font-bold text-white">
-                                        {msg.senderName}
+                                      <span className="text-xs font-bold text-white">{msg.senderName}</span>
+                                      <span className="text-[9px] bg-white/10 text-indigo-300 font-mono px-1.5 py-0.5 rounded font-bold uppercase">
+                                        {msg.senderRole}
                                       </span>
-                                      {isInstructor && (
-                                        <span className="text-[9px] bg-indigo-500/20 text-indigo-300 font-mono px-1.5 py-0.2 rounded font-bold">
-                                          Instructor
-                                        </span>
-                                      )}
                                     </div>
-                                    <span className="text-[10px] font-mono text-white/30">{msg.time}</span>
+                                    <span className="text-[10px] font-mono text-white/30">
+                                      {msg.createdAt ? new Date(msg.createdAt).toLocaleString() : ""}
+                                    </span>
                                   </div>
-                                  <p className="text-xs text-white/80 leading-relaxed whitespace-pre-wrap pl-8">
-                                    {msg.text}
+                                  <p className="text-xs text-white/80 leading-relaxed whitespace-pre-wrap">
+                                    {msg.message}
                                   </p>
+                                  {msg.attachment && (
+                                    <button
+                                      type="button"
+                                      onClick={() => downloadProtectedFile(msg.attachment.url, msg.attachment.fileName).catch((e: any) => showCustomToast(e.message, "warning"))}
+                                      className="mt-2.5 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-[11px] text-indigo-300 cursor-pointer"
+                                    >
+                                      <Paperclip size={12} />
+                                      <span>{msg.attachment.fileName}</span>
+                                      <Download size={11} />
+                                    </button>
+                                  )}
                                 </div>
                               );
                             })}
                           </div>
 
-                          {/* Reply Box */}
-                          <div className="pt-4 border-t border-white/[0.05] space-y-2.5">
-                            <textarea
-                              rows={3}
-                              value={discussionTabReplyText}
-                              onChange={(e) => setDiscussionTabReplyText(e.target.value)}
-                              placeholder="Write your reply or inquiry..."
-                              className="w-full bg-white/[0.02] border border-white/10 rounded-2xl p-3 text-xs text-white placeholder-white/30 focus:outline-none focus:border-indigo-500/50 resize-none"
-                            />
-                            <div className="flex justify-end">
-                              <button
-                                onClick={() => handleReplyDiscussionTab(activeThread.id)}
-                                disabled={isSendingTabReply || !discussionTabReplyText.trim()}
-                                className="px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer"
-                              >
-                                {isSendingTabReply ? (
-                                  <>
-                                    <RefreshCw className="animate-spin" size={13} />
-                                    <span>Sending...</span>
-                                  </>
-                                ) : (
-                                  <>
-                                    <Send size={13} />
-                                    <span>Post Reply</span>
-                                  </>
-                                )}
-                              </button>
+                          {/* Follow-up Reply Box */}
+                          {activeTicketDetail.status === "Closed" ? (
+                            <div className="pt-4 border-t border-white/[0.05] flex items-center gap-2 text-xs text-white/50">
+                              <Lock size={14} className="shrink-0" />
+                              <span>This ticket is closed and no longer accepts replies. Open a new ticket for additional questions.</span>
                             </div>
-                          </div>
+                          ) : (
+                            <div className="pt-4 border-t border-white/[0.05] space-y-2.5">
+                              <textarea
+                                rows={3}
+                                value={discussionTabReplyText}
+                                onChange={(e) => setDiscussionTabReplyText(e.target.value)}
+                                placeholder="Write your follow-up message to the instructor..."
+                                className="w-full bg-white/[0.02] border border-white/10 rounded-2xl p-3 text-xs text-white placeholder-white/30 focus:outline-none focus:border-indigo-500/50 resize-none"
+                              />
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/[0.03] hover:bg-white/[0.06] border border-white/10 text-xs text-white/70 cursor-pointer">
+                                  <Paperclip size={13} />
+                                  <span>{ticketReplyFile ? ticketReplyFile.name : "Attach File (Optional)"}</span>
+                                  <input
+                                    type="file"
+                                    className="hidden"
+                                    onChange={(e) => setTicketReplyFile(e.target.files?.[0] || null)}
+                                  />
+                                </label>
+                                <button
+                                  onClick={() => handleReplyDiscussionTab(String(activeTicketDetail.id))}
+                                  disabled={isSendingTabReply || (!discussionTabReplyText.trim() && !ticketReplyFile)}
+                                  className="px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer"
+                                >
+                                  {isSendingTabReply ? (
+                                    <>
+                                      <RefreshCw className="animate-spin" size={13} />
+                                      <span>Sending...</span>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Send size={13} />
+                                      <span>Send Follow-up</span>
+                                    </>
+                                  )}
+                                </button>
+                              </div>
+                            </div>
+                          )}
                         </div>
                       ) : (
                         <div className="m-auto text-center text-white/40 text-xs">
-                          Select a conversation thread to read messages.
+                          Select a support ticket from the list to view the private conversation.
                         </div>
                       )}
                     </div>
@@ -8619,11 +8310,11 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                   <div className="flex items-center justify-between border-b border-white/[0.08] pb-3">
                     <h3 className="text-base font-bold text-white flex items-center gap-2">
                       <MessageSquare size={18} className="text-indigo-400" />
-                      <span>Start New Discussion Thread</span>
+                      <span>Open Private Support Ticket</span>
                     </h3>
                     <button
                       onClick={() => setShowCreateDiscussionModal(false)}
-                      className="p-1 rounded-lg border border-white/10 text-white/40 hover:text-white"
+                      className="p-1 rounded-lg border border-white/10 text-white/40 hover:text-white cursor-pointer"
                     >
                       <X size={16} />
                     </button>
@@ -8631,65 +8322,80 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
 
                   <form onSubmit={handleCreateNewDiscussion} className="space-y-4 text-xs">
                     <div>
-                      <label className="text-white/70 block mb-1 font-bold">Select Course</label>
+                      <label className="text-white/70 block mb-1 font-bold">Select Approved Course</label>
                       <select
                         value={newDiscCourseId}
                         onChange={(e) => setNewDiscCourseId(e.target.value)}
                         required
-                        className="w-full bg-white/[0.02] border border-white/10 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-indigo-500/50"
+                        className="w-full bg-[#0e0f15] border border-white/10 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-indigo-500/50"
                       >
                         {courses.map((c) => (
-                          <option key={c.id} value={c.id}>{c.title}</option>
+                          <option key={c.id} value={String(c.id)}>{c.title}</option>
                         ))}
                       </select>
                     </div>
 
                     <div>
-                      <label className="text-white/70 block mb-1 font-bold">Discussion Title / Topic</label>
+                      <label className="text-white/70 block mb-1 font-bold">Ticket Subject</label>
                       <input
                         type="text"
                         value={newDiscTitle}
                         onChange={(e) => setNewDiscTitle(e.target.value)}
                         required
-                        placeholder="e.g. Question about state machines in Lecture 4"
+                        placeholder="e.g. Question about Lecture 4 assignment"
                         className="w-full bg-white/[0.02] border border-white/10 rounded-xl px-3 py-2 text-white placeholder-white/30 focus:outline-none focus:border-indigo-500/50"
                       />
                     </div>
 
                     <div>
-                      <label className="text-white/70 block mb-1 font-bold">Message Details</label>
+                      <label className="text-white/70 block mb-1 font-bold">Message</label>
                       <textarea
                         rows={4}
                         value={newDiscBody}
                         onChange={(e) => setNewDiscBody(e.target.value)}
                         required
-                        placeholder="Explain your inquiry in detail..."
+                        placeholder="Describe your question clearly for your course instructor..."
                         className="w-full bg-white/[0.02] border border-white/10 rounded-xl px-3 py-2 text-white placeholder-white/30 focus:outline-none focus:border-indigo-500/50 leading-relaxed resize-none"
                       />
+                    </div>
+
+                    <div>
+                      <label className="text-white/70 block mb-1 font-bold">Optional Attachment</label>
+                      <label className="flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl border border-dashed border-white/15 bg-white/[0.02] hover:border-indigo-500/40 cursor-pointer">
+                        <span className="text-white/60 truncate">
+                          {newTicketFile ? newTicketFile.name : "Choose PDF, image, document, or ZIP (max 10MB)"}
+                        </span>
+                        <Upload size={14} className="text-indigo-400 shrink-0" />
+                        <input
+                          type="file"
+                          className="hidden"
+                          onChange={(e) => setNewTicketFile(e.target.files?.[0] || null)}
+                        />
+                      </label>
                     </div>
 
                     <div className="flex items-center justify-end gap-2 pt-2 border-t border-white/[0.05]">
                       <button
                         type="button"
                         onClick={() => setShowCreateDiscussionModal(false)}
-                        className="px-4 py-2 rounded-xl border border-white/10 text-white/60 hover:text-white text-xs font-bold"
+                        className="px-4 py-2 rounded-xl border border-white/10 text-white/60 hover:text-white text-xs font-bold cursor-pointer"
                       >
                         Cancel
                       </button>
                       <button
                         type="submit"
                         disabled={isCreatingDiscussion}
-                        className="px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold transition-all shadow-md shadow-indigo-600/20 disabled:opacity-50 flex items-center gap-1.5"
+                        className="px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold transition-all shadow-md shadow-indigo-600/20 disabled:opacity-50 flex items-center gap-1.5 cursor-pointer"
                       >
                         {isCreatingDiscussion ? (
                           <>
                             <RefreshCw className="animate-spin" size={13} />
-                            <span>Posting...</span>
+                            <span>Submitting...</span>
                           </>
                         ) : (
                           <>
                             <Send size={13} />
-                            <span>Post Discussion</span>
+                            <span>Submit Ticket</span>
                           </>
                         )}
                       </button>

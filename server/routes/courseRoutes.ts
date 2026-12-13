@@ -142,7 +142,7 @@ router.post("/:id/enroll", requireAuth, async (req: Request, res: Response) => {
   try {
     const courseId = req.params.id;
     const studentId = req.user!.id;
-    const { seasonId } = req.body;
+    const { seasonId, notes } = req.body;
 
     // Check course exists & is active
     const [courses]: [any[], any] = await query("SELECT * FROM courses WHERE id = ? AND deleted_at IS NULL", [courseId]);
@@ -152,71 +152,113 @@ router.post("/:id/enroll", requireAuth, async (req: Request, res: Response) => {
 
     const course = courses[0];
 
-    // Prevent duplicate enrollment
-    const [existing]: [any[], any] = await query("SELECT id FROM enrollments WHERE student_id = ? AND course_id = ?", [studentId, courseId]);
+    // Check existing enrollment state
+    const [existing]: [any[], any] = await query(
+      "SELECT id, status FROM enrollments WHERE student_id = ? AND course_id = ? LIMIT 1",
+      [studentId, courseId]
+    );
     if (existing.length > 0) {
-      return res.status(400).json({
-        success: false,
-        error: { code: "ALREADY_ENROLLED", message: "You are already enrolled in this course." }
-      });
-    }
-
-    // Check season capacity if season specified
-    if (seasonId) {
-      const [seasonRows]: [any[], any] = await query("SELECT * FROM course_seasons WHERE id = ? LIMIT 1", [seasonId]);
-      if (seasonRows.length > 0) {
-        const season = seasonRows[0];
-        const [enrolledCount]: [any[], any] = await query("SELECT COUNT(*) as count FROM enrollments WHERE season_id = ?", [seasonId]);
-        if (season.max_capacity && enrolledCount[0].count >= season.max_capacity) {
-          return res.status(400).json({
-            success: false,
-            error: { code: "CAPACITY_REACHED", message: "This course cohort has reached maximum capacity." }
-          });
+      const existingStatus = String(existing[0].status || "");
+      if (existingStatus === "Active" || existingStatus === "Completed") {
+        return res.status(400).json({
+          success: false,
+          error: { code: "ALREADY_ENROLLED", message: "You are already enrolled in this course." }
+        });
+      }
+      if (existingStatus === "Pending") {
+        return res.status(400).json({
+          success: false,
+          error: { code: "ALREADY_PENDING", message: "Your enrollment request for this course is already pending administrator approval." }
+        });
+      }
+      // Allow re-requesting if previously Rejected/Dropped/Inactive
+      await query(
+        `UPDATE enrollments
+         SET status = 'Pending', season_id = ?, joined_date = CURDATE(), notes = ?, rejection_reason = NULL, reviewed_by = NULL, reviewed_at = NULL
+         WHERE id = ?`,
+        [seasonId || null, notes ? String(notes).trim() : null, existing[0].id]
+      );
+    } else {
+      // Check season capacity if season specified (count only approved enrollments)
+      if (seasonId) {
+        const [seasonRows]: [any[], any] = await query("SELECT * FROM course_seasons WHERE id = ? LIMIT 1", [seasonId]);
+        if (seasonRows.length > 0) {
+          const season = seasonRows[0];
+          const [enrolledCount]: [any[], any] = await query(
+            "SELECT COUNT(*) as count FROM enrollments WHERE season_id = ? AND status IN ('Active', 'Completed')",
+            [seasonId]
+          );
+          if (season.max_capacity && enrolledCount[0].count >= season.max_capacity) {
+            return res.status(400).json({
+              success: false,
+              error: { code: "CAPACITY_REACHED", message: "This course cohort has reached maximum capacity." }
+            });
+          }
         }
       }
+
+      // Always create enrollment in Pending state until Administrator approves
+      await query(
+        `INSERT INTO enrollments (student_id, course_id, season_id, status, joined_date, progress, attendance_percentage, avg_grade, notes)
+         VALUES (?, ?, ?, 'Pending', CURDATE(), 0, 0.00, 0.00, ?)`,
+        [studentId, courseId, seasonId || null, notes ? String(notes).trim() : null]
+      );
     }
 
-    // If free course, activate immediately; otherwise set Pending until payment
-    const isFree = !course.price || course.price.toLowerCase().includes("free") || course.price === "$0";
-    const status = isFree ? "Active" : "Pending";
-
-    await query(
-      `INSERT INTO enrollments (student_id, course_id, season_id, status, joined_date, progress, attendance_percentage, avg_grade)
-       VALUES (?, ?, ?, ?, CURDATE(), 0, 0.00, 0.00)`,
-      [studentId, courseId, seasonId || null, status]
-    );
-
-    // Ensure enrolled user has Student role if they were a basic User (role_id = 4)
+    // Ensure requesting user has Student role if they were a basic User (role_id = 4)
     await query("UPDATE users SET role_id = 3 WHERE id = ? AND role_id = 4", [studentId]);
 
-    // Synchronize students_count in course from actual enrollments
+    // Keep students_count synchronized strictly with Approved (Active / Completed) enrollments
     await query(`
       UPDATE courses
       SET students_count = (
-        SELECT COUNT(*) FROM enrollments e INNER JOIN users u ON e.student_id = u.id WHERE e.course_id = ? AND u.deleted_at IS NULL
+        SELECT COUNT(*) FROM enrollments e INNER JOIN users u ON e.student_id = u.id
+        WHERE e.course_id = ? AND e.status IN ('Active', 'Completed') AND u.deleted_at IS NULL
       )
       WHERE id = ?
     `, [courseId, courseId]);
 
-    // Create notification for student
+    // Notify student that request is awaiting approval
     await query(
-      `INSERT INTO notifications (user_id, type, title, message, link)
-       VALUES (?, 'Enrollment', ?, ?, '#dashboard')`,
-      [studentId, `Enrolled in ${course.title}`, `Welcome to ${course.title}! Your curriculum and sessions are now accessible.`]
+      `INSERT INTO notifications (user_id, recipient_id, type, title, message, link, is_read, read_status)
+       VALUES (?, ?, 'Enrollment', ?, ?, '#dashboard', 0, 0)`,
+      [
+        studentId,
+        studentId,
+        `Enrollment Request Submitted: ${course.title}`,
+        `Your enrollment request for ${course.title} is pending Administrator approval. You will receive access once approved.`
+      ]
+    ).catch(() => {});
+
+    // Notify Administrators of the new student enrollment request
+    const [admins]: [any[], any] = await query(
+      `SELECT u.id FROM users u INNER JOIN roles r ON u.role_id = r.id WHERE r.name = 'Administrator' AND u.deleted_at IS NULL`
     );
+    for (const adm of admins) {
+      await query(
+        `INSERT INTO notifications (user_id, recipient_id, type, title, message, link, is_read, read_status)
+         VALUES (?, ?, 'EnrollmentRequest', ?, ?, '#admin', 0, 0)`,
+        [
+          adm.id,
+          adm.id,
+          `New Enrollment Request: ${course.title}`,
+          `${req.user!.name} (${req.user!.email}) requested enrollment in ${course.title}.`
+        ]
+      ).catch(() => {});
+    }
 
     return res.status(201).json({
       success: true,
       data: {
-        enrolled: true,
+        enrolled: false,
         courseId,
-        status,
-        message: isFree ? "Enrolled successfully!" : "Enrollment registered. Payment confirmation pending."
+        status: "Pending",
+        message: "Enrollment request submitted! Access will be granted once an Administrator approves your request."
       }
     });
   } catch (err: any) {
     console.error("[Enrollment Error]:", err);
-    return res.status(500).json({ success: false, error: { code: "SERVER_ERROR", message: "Failed to complete enrollment." } });
+    return res.status(500).json({ success: false, error: { code: "SERVER_ERROR", message: "Failed to submit enrollment request." } });
   }
 });
 
@@ -288,56 +330,100 @@ router.post("/:id/registrations", optionalAuth, async (req: Request, res: Respon
       }
     }
 
-    // Prevent duplicate registrations
+    // Prevent duplicate registrations or handle Rejected re-application
     const [existingEnrollment]: [any[], any] = await query(
       "SELECT id, status FROM enrollments WHERE student_id = ? AND course_id = ? LIMIT 1",
       [studentId, courseId]
     );
 
+    const regNotes = `Level: ${experienceLevel || "Intermediate"}. Notes: ${notes || ""}`.trim();
+
     if (existingEnrollment.length > 0) {
-      return res.status(200).json({
-        success: true,
-        data: {
-          registrationId: existingEnrollment[0].id,
-          studentId,
-          courseId,
-          alreadyRegistered: true,
-          message: "You are already registered for this course."
-        }
-      });
+      const existingStatus = String(existingEnrollment[0].status || "");
+      if (existingStatus === "Active" || existingStatus === "Completed") {
+        return res.status(200).json({
+          success: true,
+          data: {
+            registrationId: existingEnrollment[0].id,
+            studentId,
+            courseId,
+            status: existingStatus,
+            alreadyRegistered: true,
+            message: "You are already enrolled in this course."
+          }
+        });
+      }
+      if (existingStatus === "Pending") {
+        return res.status(200).json({
+          success: true,
+          data: {
+            registrationId: existingEnrollment[0].id,
+            studentId,
+            courseId,
+            status: "Pending",
+            alreadyRegistered: true,
+            message: "Your enrollment request is already pending Administrator approval."
+          }
+        });
+      }
+      // Re-submit previously Rejected registration
+      await query(
+        `UPDATE enrollments
+         SET status = 'Pending', joined_date = CURDATE(), notes = ?, rejection_reason = NULL, reviewed_by = NULL, reviewed_at = NULL
+         WHERE id = ?`,
+        [regNotes, existingEnrollment[0].id]
+      );
+    } else {
+      // Persist registration in Pending status until approved by Administrator
+      await query(
+        `INSERT INTO enrollments (student_id, course_id, status, joined_date, progress, attendance_percentage, avg_grade, notes)
+         VALUES (?, ?, 'Pending', CURDATE(), 0, 0.00, 0.00, ?)`,
+        [studentId, courseId, regNotes]
+      );
     }
 
-    // Persist registration in MySQL
-    const regNotes = `Level: ${experienceLevel || "Intermediate"}. Notes: ${notes || ""}`.trim();
-    await query(
-      `INSERT INTO enrollments (student_id, course_id, status, joined_date, progress, attendance_percentage, avg_grade, notes)
-       VALUES (?, ?, 'Active', CURDATE(), 0, 0.00, 0.00, ?)`,
-      [studentId, courseId, regNotes]
-    );
-
-    // Update course student count from actual enrollments
+    // Update course student count strictly from Approved enrollments
     await query(`
       UPDATE courses
       SET students_count = (
-        SELECT COUNT(*) FROM enrollments e INNER JOIN users u ON e.student_id = u.id WHERE e.course_id = ? AND u.deleted_at IS NULL
+        SELECT COUNT(*) FROM enrollments e INNER JOIN users u ON e.student_id = u.id
+        WHERE e.course_id = ? AND e.status IN ('Active', 'Completed') AND u.deleted_at IS NULL
       )
       WHERE id = ?
     `, [courseId, courseId]);
 
-    // Notify student
+    // Notify student that request is awaiting approval
     await query(
-      `INSERT INTO notifications (user_id, type, title, message, link)
-       VALUES (?, 'Registration', 'Course Registration Received', ?, '#dashboard')`,
-      [studentId, `Your registration for ${courses[0].title} has been received and confirmed.`]
+      `INSERT INTO notifications (user_id, recipient_id, type, title, message, link, is_read, read_status)
+       VALUES (?, ?, 'Registration', 'Enrollment Request Received', ?, '#dashboard', 0, 0)`,
+      [studentId, studentId, `Your enrollment request for ${courses[0].title} has been submitted and is awaiting Administrator approval.`]
+    ).catch(() => {});
+
+    // Notify Administrators
+    const [admins]: [any[], any] = await query(
+      `SELECT u.id FROM users u INNER JOIN roles r ON u.role_id = r.id WHERE r.name = 'Administrator' AND u.deleted_at IS NULL`
     );
+    for (const adm of admins) {
+      await query(
+        `INSERT INTO notifications (user_id, recipient_id, type, title, message, link, is_read, read_status)
+         VALUES (?, ?, 'EnrollmentRequest', ?, ?, '#admin', 0, 0)`,
+        [
+          adm.id,
+          adm.id,
+          `New Enrollment Request: ${courses[0].title}`,
+          `${effectiveName} (${effectiveEmail}) submitted a course enrollment request for ${courses[0].title}.`
+        ]
+      ).catch(() => {});
+    }
 
     return res.status(201).json({
       success: true,
       data: {
-        registrationId: `reg-${Date.now()}`,
+        registrationId: existingEnrollment[0]?.id || `reg-${Date.now()}`,
         studentId,
         courseId,
-        message: "Registration received successfully!"
+        status: "Pending",
+        message: "Enrollment request submitted! An Administrator will review and approve your access."
       }
     });
   } catch (err: any) {

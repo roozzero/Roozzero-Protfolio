@@ -1,0 +1,905 @@
+# Roozzero Academy — Student, Admin and Teacher Panel Corrections
+
+You are modifying the existing Roozzero Academy project. Use the current source code as the implementation baseline.
+
+## 1. Mandatory Technical Constraints
+
+Preserve the existing architecture:
+
+- React + TypeScript frontend
+- Node.js + Express backend
+- MySQL database
+- Existing authentication and role-based authorization
+- Existing API client and routing structure
+- Existing dark UI design and visual identity
+
+Do NOT:
+- Convert anything to PHP.
+- Replace MySQL with SQLite.
+- Reset or recreate the database.
+- Delete existing users, courses, enrollments, attendance records, resources, assignments, or sessions.
+- Replace real API functionality with mock data.
+- Introduce unnecessary libraries or frameworks.
+- Perform unrelated refactoring.
+
+Inspect the existing source code, database schema, and migrations before implementing changes.
+
+Important files to inspect include:
+
+- `src/components/UserDashboard.tsx`
+- `src/components/TeacherDashboard.tsx`
+- `src/components/AcademicTab.tsx`
+- `src/components/AdminDashboard.tsx`
+- `src/components/AdminDashboard/OverviewTab.tsx`
+- `src/lib/api.ts`
+- `server/routes/studentRoutes.ts`
+- `server/routes/teacherRoutes.ts`
+- `server/routes/adminRoutes.ts`
+- `server/routes/courseRoutes.ts`
+- `server/middleware/upload.ts`
+- `database/schema.sql`
+- All relevant migrations
+
+Implement the following requirements carefully.
+
+---
+
+# PHASE 1 — STUDENT PANEL
+
+## 1. Permanently Fix Notification Read Status
+
+### Current problem
+
+A student marks a notification as read, but after refreshing the page:
+
+- The notification becomes unread again.
+- Its unread badge appears again in the sidebar.
+
+### Current implementation to inspect
+
+In `UserDashboard.tsx`:
+
+- `fetchStudentNotifications`
+- `handleMarkNotificationRead`
+- `handleMarkAllNotificationsRead`
+
+In `server/routes/studentRoutes.ts`:
+
+- `GET /api/student/notifications`
+- `PATCH /api/student/notifications/:id/read`
+- `PATCH /api/student/notifications/read-all`
+
+The current frontend updates local state before the backend confirms persistence and only logs API errors.
+
+### Required behavior
+
+Fix the issue at the database and API levels.
+
+When a student marks a notification as read:
+
+1. Send the request to the backend.
+2. Verify that the notification belongs to the authenticated student.
+3. Persist the read state in MySQL.
+4. Update `is_read`, and any existing read-status/read-timestamp fields consistently.
+5. Return the persisted notification state.
+6. Update the frontend using the confirmed server response.
+7. Recalculate the unread count.
+8. Ensure the sidebar badge updates immediately.
+
+When the page is refreshed:
+
+- The notification must remain read.
+- The unread badge must remain accurate.
+- The notification must not become unread again.
+
+Apply the same persistence rules to Mark All as Read.
+
+### Database investigation
+
+Inspect the actual `notifications` schema.
+
+Check whether the application has multiple fields representing read status, such as:
+
+- `is_read`
+- `read_status`
+- `read_at`
+
+Make sure the GET endpoint uses the authoritative persisted read state consistently.
+
+Do not allow conflicting values between these fields.
+
+If necessary, create a safe migration or repair the existing update/query logic.
+
+Important:
+- Do not update notifications belonging to other students.
+- Do not mark notifications as read if the backend request fails.
+- Do not silently ignore persistence errors.
+- Do not create duplicate notifications during page refresh.
+
+## 2. Remove Refresh Control from Notifications
+
+In the Student Panel Notifications section:
+
+- Completely remove the visible Refresh button/control.
+- Remove its associated icon and unnecessary UI spacing.
+- Preserve notification loading and synchronization functionality.
+- Notifications should still load automatically when the panel opens and follow the existing data-refresh lifecycle.
+- Do not remove the backend notification endpoint.
+
+## 3. My Courses — Three Cards Per Row
+
+In the Student Panel's My Courses section:
+
+Display exactly three course cards per row on desktop-sized screens.
+
+Requirements:
+
+- Use a three-column responsive grid on desktop.
+- Keep card widths equal.
+- Keep consistent card gaps.
+- Preserve existing card design and content.
+- Ensure course images, titles, status labels, and action buttons fit correctly.
+- Avoid horizontal overflow.
+- On smaller screens, gracefully reduce the number of columns to two or one.
+
+Use a responsive layout similar to:
+
+- Desktop: 3 columns
+- Tablet: 2 columns
+- Mobile: 1 column
+
+Do not alter course data or enrollment logic.
+
+---
+
+# PHASE 2 — ADMIN PANEL
+
+## 4. Correct Course Card Image Display
+
+### Current problem
+
+In the Admin Panel course catalog, course images are displayed partially or cropped.
+
+This must be corrected precisely.
+
+Inspect the actual course card image element and its parent container in `AcademicTab.tsx`.
+
+Requirements:
+
+- Display the complete original course image.
+- Do not cut off the top, bottom, left, or right of the image.
+- Do not stretch or distort image proportions.
+- Use a consistent image container aspect ratio.
+- Use `object-fit: contain` or the appropriate equivalent.
+- Center the image inside the container.
+- Preserve consistent card dimensions even when source images have different aspect ratios.
+- Use a suitable background behind transparent or differently proportioned images.
+- Prevent image overflow.
+- Preserve the existing card typography, information, and action buttons.
+
+Do not simply increase the image height while retaining cropping behavior.
+
+The actual image content must be fully visible.
+
+## 5. Match Admin Course Workspace Tabs to Teacher Design
+
+In the Admin Panel Course Workspace, the tabs and navigation controls currently differ in size from the Teacher Panel.
+
+Use the Teacher Course Workspace tab design as the visual reference.
+
+Requirements:
+
+- Match tab height.
+- Match horizontal and vertical padding.
+- Match font size and weight.
+- Match icon size.
+- Match border radius.
+- Match spacing between tabs.
+- Match active and inactive visual states.
+- Match responsive wrapping behavior.
+
+The Admin Course Workspace should visually match the Teacher Course Workspace.
+
+Do not remove Admin-specific functionality or permissions.
+
+Reuse a shared component or consistent styling only if it fits the existing architecture.
+
+## 6. Restrict Join Class to the Scheduled Date and Time
+
+In the Admin Course Workspace section:
+
+`Course Live Class Sessions`
+
+The Join Class button must only become available during the scheduled class date and time.
+
+### Required behavior
+
+Before the scheduled date:
+- Join Class must be disabled.
+- Display a clear message indicating that the class has not started yet.
+
+On a different calendar date:
+- Join Class must remain disabled.
+- Display the message:
+
+"Your class is not scheduled for today."
+
+On the scheduled date but before the scheduled start time:
+- Keep Join Class disabled.
+- Display the scheduled start time.
+
+During the scheduled session:
+- Enable Join Class.
+- Allow the authorized user to enter the live class.
+
+After the scheduled session ends:
+- Disable Join Class.
+- Display an appropriate ended/expired status.
+
+### Time calculation
+
+Inspect the existing session fields and date/time storage.
+
+Use the actual saved session date, start time, and duration/end time.
+
+Important:
+- Do not use the browser's date alone without considering the stored session timezone.
+- Avoid inconsistent UTC/local-time comparisons.
+- Use one consistent timezone strategy across Admin and Teacher interfaces.
+- Do not hardcode session dates or times.
+- Do not enable the button simply because a session has status `Scheduled`.
+
+The frontend must display the correct state, and the backend must also validate session availability and authorization before providing access to the live-class link.
+
+Apply the same scheduled-time logic wherever the Admin can join a course session.
+
+---
+
+# PHASE 3 — ADMIN COURSE RESOURCES
+
+## 7. Make Admin Resources Exactly Consistent with Teacher Resources
+
+The Resources section in the Admin Course Workspace must work and look exactly like the corresponding Resources section in the Teacher Course Workspace.
+
+First inspect the Teacher implementation in `TeacherDashboard.tsx` and the existing Admin implementation in `AcademicTab.tsx`.
+
+Requirements:
+
+- Match the layout and visual structure.
+- Match resource cards and list styling.
+- Match resource information and metadata.
+- Match file and URL presentation.
+- Match empty states and loading states.
+- Match resource creation and editing forms where applicable.
+- Match attachment presentation and download/open behavior.
+
+The Admin should retain appropriate administrative permissions.
+
+The Admin must be able to view and manage all resources for the selected course.
+
+Do not create a second independent resource system.
+
+Reuse the existing resource APIs, database tables, and upload architecture.
+
+Ensure changes remain visible to authorized enrolled students according to existing publication/visibility rules.
+
+---
+
+# PHASE 4 — ADMIN DASHBOARD PENDING REQUESTS
+
+## 8. Display Actual Student Enrollment Requests
+
+### Current problem
+
+In the Admin Dashboard, the `Pending Requests` section does not display a student enrollment request even though a student has registered for a course.
+
+Inspect:
+
+- `AdminDashboard.tsx`
+- `OverviewTab.tsx`
+- `adminApi.getEnrollments()`
+- `adminApi.getDashboard()`
+- Existing course registration and enrollment endpoints
+- Enrollment-related database tables and statuses
+
+The current Overview implementation filters the `requests` array using:
+
+`requests.filter((r) => r.status === "Pending")`
+
+This may exclude enrollment requests if they are stored in a different data collection or use a different status field.
+
+### Required behavior
+
+The Pending Requests section must display all relevant pending approval requests, including:
+
+- Student course enrollment requests
+- Teacher course proposals
+- Other existing approval requests supported by the project
+
+Each request must display the appropriate information:
+
+For student enrollment requests:
+- Student name
+- Student email, where available
+- Requested course
+- Request date
+- Request status
+- Approve and Reject actions
+
+For teacher course proposals:
+- Teacher name
+- Proposed course title
+- Submission date
+- Request status
+- Review action
+
+Do not mix unrelated request types without identifying their type.
+
+### Important
+
+Use real database records.
+
+Do not create fake pending requests to populate the dashboard.
+
+Do not simply change the frontend filter if the backend never returns enrollment requests.
+
+Ensure the API returns the correct request collections and statuses.
+
+After approving or rejecting a request:
+- Persist the decision in MySQL.
+- Update the dashboard immediately.
+- Remove the resolved request from Pending Requests.
+- Preserve an appropriate audit/history record.
+
+---
+
+# PHASE 5 — ADMIN-APPROVED STUDENT ENROLLMENT
+
+## 9. Require Administrator Approval Before Course Access
+
+### Current problem
+
+A student can register for a course and may gain access before an administrator approves the enrollment.
+
+This behavior must be corrected.
+
+### Required enrollment lifecycle
+
+A student's course registration must initially create a pending enrollment request.
+
+The lifecycle should be:
+
+`Requested → Pending Approval → Approved → Enrolled`
+
+If rejected:
+
+`Requested → Pending Approval → Rejected`
+
+### Student behavior
+
+When a student submits a course registration request:
+
+- Save the request in MySQL.
+- Set its status to Pending Approval.
+- Do not grant course access yet.
+- Do not include the course in the student's active enrolled courses.
+- Do not expose the course syllabus, resources, assignments, sessions, exams, or other protected content.
+- Display a clear pending approval status in the student interface.
+- Allow the student to see the request status.
+
+The student must not enter the course workspace until the administrator approves the request.
+
+### Administrator behavior
+
+The administrator must be able to:
+
+- View pending enrollment requests.
+- Approve a request.
+- Reject a request.
+- Review the student and course information.
+
+When approved:
+
+- Update the enrollment status in MySQL.
+- Grant access to the student.
+- Make the course available in My Courses.
+- Allow access to the appropriate course content.
+
+When rejected:
+
+- Persist the rejected status.
+- Do not grant course access.
+- Display the rejection status to the student.
+
+### Backend authorization — critical
+
+Do not rely on hiding course cards in React.
+
+Every student-specific course endpoint must verify that the authenticated student has an approved/active enrollment before returning protected course content.
+
+Review all relevant endpoints, including:
+
+- Student course list
+- Student course details
+- Course syllabus
+- Course sessions
+- Course resources
+- Course assignments
+- Exams
+- Any other endpoint that returns protected course information
+
+Prevent direct API access by students with pending or rejected enrollment requests.
+
+### Existing records
+
+Inspect the existing enrollment schema and migration history before changing anything.
+
+Preserve all existing real enrollment records.
+
+Do not convert existing approved enrollments into pending requests.
+
+Do not create duplicate enrollment rows.
+
+Use the existing enrollment and registration architecture wherever possible.
+
+If a separate request state is required, implement it using a safe migration and preserve historical records.
+
+---
+
+# PHASE 6 — TEACHER PANEL
+
+## 10. Correct Teacher Course Card Image Display
+
+Apply the same complete-image correction described for Admin Course Cards.
+
+Inspect the course card component in `TeacherDashboard.tsx`.
+
+Requirements:
+
+- Display the entire course image.
+- Prevent cropping.
+- Preserve original proportions.
+- Use a consistent aspect ratio.
+- Use `object-fit: contain` where appropriate.
+- Keep all course cards consistent in height.
+- Preserve existing course information and actions.
+
+Admin and Teacher course cards must follow the same image presentation rules.
+
+## 11. Class Sessions & Live Classroom
+
+### A. Join Class Availability
+
+In the Teacher Panel section:
+
+`Class Sessions & Live Classroom`
+
+Apply exactly the same date/time availability rules defined for the Admin Panel.
+
+Join Class must only be enabled during the actual scheduled session window.
+
+Before the session:
+- Disable Join Class.
+- Show the scheduled date and time.
+
+If the session is scheduled for another day:
+- Show:
+
+"Your class is not scheduled for today."
+
+During the valid session window:
+- Enable Join Class.
+
+After the session ends:
+- Disable Join Class.
+- Display the session-ended state.
+
+Use the actual database session date, start time, and duration.
+
+Use the same timezone strategy as the Admin Panel.
+
+The backend must validate access before allowing the teacher to enter the session.
+
+### B. Edit and Delete Class Sessions
+
+Add complete Edit and Delete actions to the Teacher Class Sessions interface.
+
+Requirements:
+
+- The teacher can edit sessions belonging to courses assigned to them.
+- The teacher can delete their own authorized sessions.
+- The teacher cannot edit or delete another teacher's sessions.
+- The teacher cannot create or modify sessions for unauthorized courses.
+- Preserve existing student enrollment and course relationships.
+- Use existing APIs where possible.
+- If endpoints are missing, add properly authorized endpoints.
+
+Editing should allow the teacher to update the existing supported session fields, such as:
+
+- Session title
+- Date
+- Start time
+- Duration
+- Meeting URL
+- Description, if supported
+
+Deleting must require confirmation.
+
+Persist all changes in MySQL.
+
+Update the UI immediately after successful operations.
+
+### C. Match Admin Session Display
+
+The Teacher `Class Sessions & Live Classroom` section must use the same layout and visual presentation as the Admin `Course Live Class Sessions` section.
+
+Match:
+- Session cards or rows
+- Information layout
+- Date/time presentation
+- Status badges
+- Join Class button
+- Edit and Delete actions
+- Empty state
+- Responsive behavior
+
+Do not copy Admin-only permissions into the Teacher Panel.
+
+The Teacher must only manage sessions for authorized courses.
+
+---
+
+## 12. Add Resources from the Teacher's Local System
+
+In the Teacher Panel's:
+
+`Add Course Resource`
+
+Allow the teacher to upload files directly from their local computer.
+
+The current form must not be limited to entering a URL.
+
+### Supported resource types
+
+Support appropriate common educational file types, such as:
+
+- PDF
+- DOC / DOCX
+- PPT / PPTX
+- XLS / XLSX
+- ZIP
+- Images
+- Audio files
+- Video files
+
+The exact supported extensions and MIME types must be validated by the backend.
+
+### Required form fields
+
+Where appropriate, allow:
+
+- Resource title
+- Description
+- Resource category/type
+- File upload
+- Optional external URL
+- Visibility/publication status
+
+### Upload behavior
+
+- Use the existing upload middleware and storage architecture.
+- Store files on the server using safe unique filenames.
+- Persist file metadata and the correct storage reference in MySQL.
+- Enforce upload size limits.
+- Validate MIME types and extensions on the backend.
+- Prevent executable or dangerous file uploads.
+- Do not trust only the file extension supplied by the browser.
+- Handle upload failures without creating incomplete resource records.
+- Allow the teacher to view or download their uploaded resource.
+- Allow the teacher to edit or delete resources they own, subject to existing permissions.
+
+Do not store file contents as base64 inside ordinary database text columns.
+
+Do not use temporary browser object URLs as permanent file references.
+
+Ensure uploaded resources become visible to enrolled students only when their visibility/publication rules allow it.
+
+---
+
+## 13. Improve Create Assignment — Attachments and Educational Materials
+
+In the Teacher Panel's:
+
+`Create Assignment`
+
+The teacher must be able to attach the files and materials required for an assignment.
+
+The current form must support more than plain text instructions.
+
+### Assignment fields
+
+Preserve existing fields and add suitable attachment support:
+
+- Assignment title
+- Instructions/description
+- Course association
+- Start date, if supported
+- Due date
+- Maximum score
+- Submission type
+- Publication/visibility status
+- Attachments
+
+### Supported attachments
+
+Allow suitable educational file types, including:
+
+- PDF documents
+- Word documents
+- PowerPoint presentations
+- Excel files
+- Images
+- Audio
+- Video
+- ZIP archives
+
+Use the existing upload system where possible.
+
+Allow multiple attachments when the existing architecture can support them safely.
+
+For each attachment, persist:
+- Original display filename
+- Server storage reference
+- MIME type
+- File size
+- Upload date
+
+Display uploaded attachments in the assignment details.
+
+Allow authorized teachers to remove or replace attachments when editing an assignment.
+
+### Security and data integrity
+
+- Validate file types and sizes on the backend.
+- Prevent executable and dangerous uploads.
+- Verify that the teacher owns or is assigned to the course.
+- Do not lose existing assignment submissions when an assignment is edited.
+- Do not overwrite existing student submissions or grades.
+- Ensure students can only access published assignments for approved enrollments.
+
+Do not claim video playback support unless the uploaded file can actually be served correctly by the application.
+
+---
+
+## 14. Convert Course Discussion Topics into a Student-to-Teacher Ticket System
+
+### Current problem
+
+The Teacher Panel currently has a section for:
+
+`Start Course Discussion Topic`
+
+This should become a structured ticket-based communication system.
+
+Students must be able to ask questions about their enrolled courses, and teachers must be able to respond.
+
+### Student behavior
+
+For each approved/enrolled course, provide an option to create a support question or ticket.
+
+The student ticket form should contain:
+
+- Subject/title
+- Question/message
+- Course association
+- Optional attachment, if supported
+
+After submission:
+- Persist the ticket in MySQL.
+- Assign it to the appropriate course teacher.
+- Display it in the student's ticket list.
+- Generate a unique ticket identifier.
+- Display its status.
+
+Ticket statuses should include appropriate states such as:
+
+- Open
+- Waiting for Teacher
+- Waiting for Student
+- Resolved
+- Closed
+
+Use the existing messaging or discussion architecture if it can support this workflow without duplicating unrelated functionality.
+
+### Teacher behavior
+
+In the Teacher Panel, provide a ticket inbox for the teacher's assigned courses.
+
+The teacher should be able to:
+
+- View incoming student questions.
+- Open the full ticket conversation.
+- Reply to the student.
+- View previous replies.
+- See the ticket status.
+- Change the ticket status according to the supported workflow.
+- Close or resolve a ticket.
+
+Teachers must only access tickets for courses assigned to them.
+
+### Student follow-up
+
+Students must be able to:
+
+- Open their own tickets.
+- Read teacher replies.
+- Send follow-up messages.
+- See status changes.
+- See the correct reply history after refreshing the page.
+
+### Data and notifications
+
+- Persist every ticket message in MySQL.
+- Preserve conversation history.
+- Associate every message with its sender and ticket.
+- Notify the teacher when a student creates a ticket.
+- Notify the student when the teacher replies.
+- Update unread counts based on persisted data.
+- Do not expose one student's ticket to another student.
+
+### Important distinction
+
+This is a support-ticket system, not a public discussion board.
+
+A student's question and the teacher's response must remain private to the student, the assigned teacher, and authorized administrators.
+
+Do not expose private ticket conversations publicly to all enrolled students.
+
+---
+
+# BACKEND, DATABASE AND SECURITY REQUIREMENTS
+
+For every requested feature:
+
+1. Inspect the existing MySQL schema.
+2. Reuse existing tables and endpoints when appropriate.
+3. Add backward-compatible migrations only when required.
+4. Preserve all existing data.
+5. Use parameterized SQL.
+6. Use transactions for multi-step operations when appropriate.
+7. Enforce authentication and authorization in backend routes.
+8. Verify course enrollment before returning student course content.
+9. Verify teacher course ownership before allowing teacher operations.
+10. Verify ticket participation before returning ticket messages.
+11. Validate all uploaded files on the server.
+12. Avoid silent database error handling.
+13. Return meaningful API errors.
+14. Keep API response structures consistent with the existing frontend API client.
+
+Do not implement a frontend-only solution for a requirement that needs backend enforcement.
+
+---
+
+# FRONTEND DESIGN REQUIREMENTS
+
+Preserve the existing Roozzero Academy design.
+
+- Keep the current dark visual theme.
+- Keep existing typography and colors.
+- Preserve the current card design and spacing.
+- Maintain responsive layouts.
+- Keep the existing navigation and sidebar conventions.
+- Avoid unnecessary redesign.
+- Ensure all buttons and actions have real behavior.
+- Add appropriate loading, success, error, and empty states.
+- Update data after successful mutations without requiring a full page refresh.
+- Do not show success messages before the backend confirms persistence.
+
+---
+
+# TESTING REQUIREMENTS
+
+Run all available project checks.
+
+## Student Notifications
+
+- Mark one notification as read.
+- Refresh the page.
+- Confirm that it remains read.
+- Confirm that the sidebar badge stays accurate.
+- Mark all notifications as read.
+- Refresh and verify again.
+- Verify that a failed API request does not falsely mark a notification as read.
+
+## Student My Courses
+
+- Verify three columns on desktop.
+- Verify two columns on tablet.
+- Verify one column on mobile.
+- Confirm that no horizontal overflow occurs.
+
+## Course Images
+
+- Test images with portrait, landscape, and square dimensions.
+- Verify that the entire image is visible in both Admin and Teacher course cards.
+- Confirm that no image is distorted or cropped.
+
+## Class Sessions
+
+- Test a session scheduled for another day.
+- Test a session scheduled for today but later.
+- Test a session currently in progress.
+- Test an expired session.
+- Confirm Join Class is enabled only during the correct session window.
+- Test backend authorization.
+- Test teacher editing and deleting their own sessions.
+- Verify that a teacher cannot modify another teacher's session.
+
+## Pending Requests
+
+- Create a real student enrollment request.
+- Confirm it appears in Admin Dashboard Pending Requests.
+- Confirm the student and course details are correct.
+- Approve the request.
+- Confirm that it disappears from Pending Requests and becomes an approved enrollment.
+- Test rejection and verify the student does not receive course access.
+
+## Enrollment Access
+
+- Pending student cannot access protected course content.
+- Rejected student cannot access protected course content.
+- Approved student can access the course.
+- Direct API requests must enforce the same rules.
+
+## Resources and Assignments
+
+- Upload valid files.
+- Test invalid extensions.
+- Test oversized files.
+- Confirm files are stored correctly.
+- Confirm metadata is saved in MySQL.
+- Confirm authorized students can access published materials.
+- Confirm unauthorized users cannot access protected files.
+
+## Tickets
+
+- Student creates a ticket.
+- Assigned teacher sees it.
+- Teacher replies.
+- Student sees the reply after refreshing.
+- Ticket history remains intact.
+- Unrelated students cannot access the ticket.
+- Unassigned teachers cannot access the ticket.
+
+## Build and Code Quality
+
+Run:
+- TypeScript checks
+- Lint
+- Production build
+- Relevant backend tests
+- API authorization tests
+- Database migration checks
+
+Do not claim local XAMPP/MySQL verification unless it was actually performed.
+
+---
+
+# FINAL IMPLEMENTATION REPORT
+
+When finished, provide a structured report containing:
+
+1. Exact frontend files changed.
+2. Exact backend files changed.
+3. New or modified API endpoints.
+4. Database tables and columns affected.
+5. Migration files created.
+6. Notification read-state fix details.
+7. Course enrollment approval workflow details.
+8. Class session availability and editing behavior.
+9. Resource and assignment upload behavior.
+10. Ticket workflow and permissions.
+11. Test commands executed and actual results.
+12. Features that still require manual verification in local XAMPP.
+
+Do not modify unrelated parts of the application.

@@ -3,9 +3,18 @@ import path from "path";
 import fs from "fs";
 import { query } from "../db/pool";
 import { requireAuth } from "../middleware/auth";
+import { UPLOAD_ROOT } from "../middleware/upload";
 
 const router = Router();
-const UPLOAD_ROOT = path.join(process.cwd(), process.env.UPLOAD_DIR || "uploads");
+
+function resolveSafeUploadPath(rawPath: string): string | null {
+  const safeRelPath = String(rawPath || "").replace(/^\/+uploads\/+/, "").replace(/^\/+/, "");
+  if (!safeRelPath || safeRelPath.includes("\0")) return null;
+  const absolutePath = path.resolve(UPLOAD_ROOT, safeRelPath);
+  if (!absolutePath.startsWith(UPLOAD_ROOT + path.sep)) return null;
+  if (!fs.existsSync(absolutePath)) return null;
+  return absolutePath;
+}
 
 // -------------------------------------------------------------
 // GET /api/files/submissions/:id (Protected)
@@ -29,8 +38,6 @@ router.get("/submissions/:id", requireAuth, async (req: Request, res: Response) 
     }
 
     const sub = rows[0];
-
-    // Authorization check: must be owner student, teacher of course, or admin
     const isOwner = sub.student_id === userId;
     const isTeacher = sub.teacher_id === userId;
     const isAdmin = role === "Administrator" || role === "admin";
@@ -53,11 +60,8 @@ router.get("/submissions/:id", requireAuth, async (req: Request, res: Response) 
       });
     }
 
-    // Secure path resolution to prevent path traversal
-    const safeRelPath = targetFilePath.replace(/^\/uploads\//, "");
-    const absolutePath = path.resolve(UPLOAD_ROOT, safeRelPath);
-
-    if (!absolutePath.startsWith(UPLOAD_ROOT) || !fs.existsSync(absolutePath)) {
+    const absolutePath = resolveSafeUploadPath(targetFilePath);
+    if (!absolutePath) {
       return res.status(404).json({ success: false, error: { code: "FILE_MISSING", message: "Physical file could not be found." } });
     }
 
@@ -77,23 +81,31 @@ router.get("/resources/:id", requireAuth, async (req: Request, res: Response) =>
     const userId = req.user!.id;
     const role = req.user!.roleName;
 
-    const [rows]: [any[], any] = await query("SELECT * FROM resources WHERE id = ? AND deleted_at IS NULL", [resId]);
+    const [rows]: [any[], any] = await query(
+      `SELECT r.*, c.teacher_id as course_teacher_id
+       FROM resources r
+       LEFT JOIN courses c ON r.course_id = c.id
+       WHERE r.id = ? AND r.deleted_at IS NULL`,
+      [resId]
+    );
     if (rows.length === 0) {
       return res.status(404).json({ success: false, error: { code: "NOT_FOUND", message: "Resource not found." } });
     }
 
     const resource = rows[0];
-
-    // Authorization: student must be enrolled, or teacher owns course, or admin
     const isAdmin = role === "Administrator" || role === "admin";
-    const isTeacher = resource.teacher_id === userId;
-    const [enrollment]: [any[], any] = await query("SELECT id FROM enrollments WHERE student_id = ? AND course_id = ? AND status = 'Active'", [userId, resource.course_id]);
-    const isEnrolled = enrollment.length > 0;
+    const isTeacher = resource.teacher_id === userId || resource.course_teacher_id === userId;
 
-    if (!isAdmin && !isTeacher && !isEnrolled) {
+    const [enrollment]: [any[], any] = await query(
+      "SELECT id FROM enrollments WHERE student_id = ? AND course_id = ? AND status IN ('Active', 'Completed')",
+      [userId, resource.course_id]
+    );
+    const isApprovedStudent = enrollment.length > 0 && resource.visibility !== "Hidden";
+
+    if (!isAdmin && !isTeacher && !isApprovedStudent) {
       return res.status(403).json({
         success: false,
-        error: { code: "FORBIDDEN", message: "You must be actively enrolled in this course to download its resources." }
+        error: { code: "FORBIDDEN", message: "You must have an approved enrollment in this course to download its resources." }
       });
     }
 
@@ -109,16 +121,115 @@ router.get("/resources/:id", requireAuth, async (req: Request, res: Response) =>
       return res.redirect(String(resolvedTarget));
     }
 
-    const safeRelPath = String(resolvedTarget).replace(/^\/uploads\//, "");
-    const absolutePath = path.resolve(UPLOAD_ROOT, safeRelPath);
-
-    if (!absolutePath.startsWith(UPLOAD_ROOT) || !fs.existsSync(absolutePath)) {
+    const absolutePath = resolveSafeUploadPath(String(resolvedTarget));
+    if (!absolutePath) {
       return res.status(404).json({ success: false, error: { code: "FILE_MISSING", message: "Resource file is not found on disk." } });
     }
 
     return res.download(absolutePath, resource.file_name || path.basename(absolutePath));
   } catch (err: any) {
     console.error("[Download Resource Error]:", err);
+    return res.status(500).json({ success: false, error: { code: "SERVER_ERROR", message: err.message } });
+  }
+});
+
+// -------------------------------------------------------------
+// GET /api/files/assignments/:fileId (Protected assignment attachments)
+// -------------------------------------------------------------
+router.get("/assignments/:fileId", requireAuth, async (req: Request, res: Response) => {
+  try {
+    const fileId = req.params.fileId;
+    const userId = req.user!.id;
+    const role = req.user!.roleName;
+
+    const [rows]: [any[], any] = await query(
+      `SELECT af.*, a.course_id, a.status as assignment_status, c.teacher_id
+       FROM assignment_files af
+       INNER JOIN assignments a ON af.assignment_id = a.id
+       INNER JOIN courses c ON a.course_id = c.id
+       WHERE af.id = ? AND a.deleted_at IS NULL
+       LIMIT 1`,
+      [fileId]
+    );
+    if (rows.length === 0) {
+      return res.status(404).json({ success: false, error: { code: "NOT_FOUND", message: "Assignment attachment not found." } });
+    }
+
+    const fileRow = rows[0];
+    const isAdmin = role === "Administrator" || role === "admin";
+    const isTeacher = fileRow.teacher_id === userId;
+
+    const [enrollment]: [any[], any] = await query(
+      "SELECT id FROM enrollments WHERE student_id = ? AND course_id = ? AND status IN ('Active', 'Completed')",
+      [userId, fileRow.course_id]
+    );
+    const isApprovedStudent = enrollment.length > 0 && fileRow.assignment_status === "Published";
+
+    if (!isAdmin && !isTeacher && !isApprovedStudent) {
+      return res.status(403).json({
+        success: false,
+        error: { code: "FORBIDDEN", message: "You are not authorized to download this assignment material." }
+      });
+    }
+
+    const absolutePath = resolveSafeUploadPath(String(fileRow.file_path || fileRow.file_url || ""));
+    if (!absolutePath) {
+      return res.status(404).json({ success: false, error: { code: "FILE_MISSING", message: "Attachment file is missing from storage." } });
+    }
+
+    return res.download(absolutePath, fileRow.file_name || path.basename(absolutePath));
+  } catch (err: any) {
+    console.error("[Download Assignment File Error]:", err);
+    return res.status(500).json({ success: false, error: { code: "SERVER_ERROR", message: err.message } });
+  }
+});
+
+// -------------------------------------------------------------
+// GET /api/files/tickets/:messageId (Protected ticket attachments)
+// -------------------------------------------------------------
+router.get("/tickets/:messageId", requireAuth, async (req: Request, res: Response) => {
+  try {
+    const messageId = req.params.messageId;
+    const userId = req.user!.id;
+    const role = req.user!.roleName;
+
+    const [rows]: [any[], any] = await query(
+      `SELECT m.*, t.student_id, t.teacher_id, c.teacher_id as course_teacher_id
+       FROM course_ticket_messages m
+       INNER JOIN course_tickets t ON m.ticket_id = t.id
+       INNER JOIN courses c ON t.course_id = c.id
+       WHERE m.id = ? AND t.deleted_at IS NULL
+       LIMIT 1`,
+      [messageId]
+    );
+    if (rows.length === 0) {
+      return res.status(404).json({ success: false, error: { code: "NOT_FOUND", message: "Ticket attachment not found." } });
+    }
+
+    const row = rows[0];
+    const isAdmin = role === "Administrator" || role === "admin";
+    const isStudent = row.student_id === userId;
+    const isTeacher = row.teacher_id === userId || row.course_teacher_id === userId;
+
+    if (!isAdmin && !isStudent && !isTeacher) {
+      return res.status(403).json({
+        success: false,
+        error: { code: "FORBIDDEN", message: "You are not authorized to access this ticket attachment." }
+      });
+    }
+
+    if (!row.attachment_path) {
+      return res.status(404).json({ success: false, error: { code: "NO_FILE", message: "No attachment exists on this message." } });
+    }
+
+    const absolutePath = resolveSafeUploadPath(String(row.attachment_path));
+    if (!absolutePath) {
+      return res.status(404).json({ success: false, error: { code: "FILE_MISSING", message: "Attachment file is missing from storage." } });
+    }
+
+    return res.download(absolutePath, row.attachment_name || path.basename(absolutePath));
+  } catch (err: any) {
+    console.error("[Download Ticket Attachment Error]:", err);
     return res.status(500).json({ success: false, error: { code: "SERVER_ERROR", message: err.message } });
   }
 });

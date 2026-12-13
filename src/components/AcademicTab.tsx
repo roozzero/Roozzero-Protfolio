@@ -10,6 +10,7 @@ import {
 import { CourseRequest, Enrollment, AdminUser } from "./AdminDashboard/types";
 import { Course, Student } from "../types/teacher";
 import { adminApi, teacherApi } from "../lib/api";
+import { getSessionAvailability } from "../lib/sessionWindow";
 import ImageCropperModal from "./common/ImageCropperModal";
 import CourseSyllabusModal, { SyllabusItem } from "./common/CourseSyllabusModal";
 import DeleteConfirmModal from "./common/DeleteConfirmModal";
@@ -35,6 +36,8 @@ interface AcademicTabProps {
   onUpdateEnrollmentStatus?: (id: string, status: "Enrolled" | "Completed" | "Dropped") => void;
   onApproveRequest?: (id: string) => Promise<any> | void;
   onRejectRequest?: (id: string, notes?: string) => Promise<any> | void;
+  onApproveEnrollment?: (id: string) => Promise<any> | void;
+  onRejectEnrollment?: (id: string, reason?: string) => Promise<any> | void;
   onAddSeason?: (season: any) => void;
   onReloadData?: () => void;
   showCustomToast?: (msg: string, type?: "success" | "info" | "warning") => void;
@@ -59,6 +62,8 @@ export default function AcademicTab({
   onUpdateEnrollmentStatus,
   onApproveRequest,
   onRejectRequest,
+  onApproveEnrollment,
+  onRejectEnrollment,
   onReloadData,
   showCustomToast
 }: AcademicTabProps) {
@@ -103,6 +108,52 @@ export default function AcademicTab({
       setDetailError(err?.message || "Failed to load course workspace data from database.");
     } finally {
       setIsLoadingDetail(false);
+    }
+  };
+
+  const handleJoinAdminSession = async (sess: any) => {
+    const avail = getSessionAvailability(sess);
+    if (!avail.canJoin) {
+      showCustomToast?.(avail.message, "warning");
+      return;
+    }
+    try {
+      const res = await adminApi.joinSession(String(sess.id));
+      const targetUrl = res?.data?.link || sess.link;
+      if (targetUrl) {
+        window.open(targetUrl, "_blank", "noopener,noreferrer");
+      } else {
+        showCustomToast?.("No live classroom link configured for this session.", "warning");
+      }
+    } catch (err: any) {
+      showCustomToast?.(err?.message || avail.message, "warning");
+    }
+  };
+
+  const handleDownloadProtected = async (url: string, fallbackName: string) => {
+    if (!url) return;
+    if (/^https?:\/\//i.test(url)) {
+      window.open(url, "_blank", "noopener,noreferrer");
+      return;
+    }
+    try {
+      const token = localStorage.getItem("roozzero_token") || localStorage.getItem("roozzero_auth_token") || "";
+      const resp = await fetch(url, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+      if (!resp.ok) {
+        const errBody = await resp.json().catch(() => ({}));
+        throw new Error(errBody?.message || "Failed to download file.");
+      }
+      const blob = await resp.blob();
+      const blobUrl = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = blobUrl;
+      a.download = fallbackName;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(blobUrl);
+    } catch (err: any) {
+      showCustomToast?.(err?.message || "Failed to download file.", "warning");
     }
   };
 
@@ -1267,21 +1318,21 @@ export default function AcademicTab({
             </div>
           )}
 
-          {/* Course Workspace Sub-Tabs */}
-          <div className="flex border-b border-white/[0.05] gap-4 sm:gap-6 text-xs overflow-x-auto scrollbar-none">
+          {/* Course Workspace Sub-Tabs — Identical styling & spacing to Teacher Course Workspace */}
+          <div className="flex border-b border-white/[0.06] gap-4 sm:gap-5 text-xs overflow-x-auto scrollbar-none">
             {[
-              { id: "overview" as const, label: "Course & Instructor", icon: BookOpen, alertBadge: false },
+              { id: "overview" as const, label: "Course Info", icon: BookOpen, alertBadge: false },
               { id: "students" as const, label: `Enrolled Students (${courseDetailData?.students?.length ?? currentCourse.studentsCount ?? 0})`, icon: Users, alertBadge: false },
               {
                 id: "syllabus" as const,
-                label: `Syllabus Curriculum (${(courseDetailData?.syllabus || currentCourse.syllabusJson || currentCourse.syllabus || []).length})`,
+                label: `Syllabus (${(courseDetailData?.syllabus || currentCourse.syllabusJson || currentCourse.syllabus || []).length})`,
                 icon: Layers,
                 alertBadge: Boolean(courseDetailData?.pendingSyllabusRevision || currentCourse.hasPendingSyllabusRevision)
               },
               { id: "sessions" as const, label: `Class Sessions (${currentCourseSessions.length})`, icon: Calendar, alertBadge: false },
               { id: "resources" as const, label: `Resources (${currentCourseResources.length})`, icon: FileText, alertBadge: false },
               { id: "assignments" as const, label: `Assignments (${currentCourseAssignments.length})`, icon: ClipboardList, alertBadge: false },
-              { id: "discussions" as const, label: `Discussions (${currentCourseDiscussions.length})`, icon: MessageSquare, alertBadge: false },
+              { id: "discussions" as const, label: `Support Tickets (${currentCourseDiscussions.length})`, icon: MessageSquare, alertBadge: false },
               { id: "feedback" as const, label: `Feedback (${currentCourseAdminFeedback.length + currentCourseStudentFeedback.length})`, icon: MessageCircle, alertBadge: false }
             ].map((tab) => {
               const Icon = tab.icon;
@@ -1289,23 +1340,21 @@ export default function AcademicTab({
               return (
                 <button
                   key={tab.id}
+                  type="button"
                   onClick={() => setCourseWorkspaceTab(tab.id)}
-                  className={`pb-3 font-bold tracking-wide uppercase transition-all relative flex items-center gap-1.5 shrink-0 cursor-pointer ${
-                    isActive ? "text-indigo-400" : "text-white/40 hover:text-white"
+                  className={`pb-3 font-bold tracking-wide transition-all relative flex items-center gap-1.5 shrink-0 cursor-pointer ${
+                    isActive ? "text-indigo-400" : "text-white/45 hover:text-white"
                   }`}
                 >
                   <Icon size={14} />
                   <span>{tab.label}</span>
                   {tab.alertBadge && (
-                    <span className="px-1.5 py-0.5 rounded-full bg-amber-500/20 border border-amber-500/40 text-amber-300 text-[9px] font-extrabold normal-case">
-                      Pending Review
+                    <span className="px-1.5 py-0.5 rounded-full bg-amber-500/20 border border-amber-500/40 text-amber-300 text-[9px] font-bold">
+                      Pending
                     </span>
                   )}
                   {isActive && (
-                    <motion.div
-                      layoutId="courseWorkspaceTabIndicator"
-                      className="absolute bottom-0 left-0 right-0 h-[2px] bg-indigo-400"
-                    />
+                    <div className="absolute bottom-0 left-0 right-0 h-[2px] bg-indigo-400" />
                   )}
                 </button>
               );
@@ -1788,19 +1837,35 @@ export default function AcademicTab({
                               </span>
                             </td>
                             <td className="py-3.5 px-4">
-                              {sess.link ? (
-                                <a
-                                  href={sess.link}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 text-[10px] font-bold"
-                                >
-                                  <Video size={11} />
-                                  <span>Join Class</span>
-                                </a>
-                              ) : (
-                                <span className="text-white/30 font-mono text-[10px]">No link</span>
-                              )}
+                              {(() => {
+                                const avail = getSessionAvailability(sess);
+                                if (!sess.link) {
+                                  return <span className="text-white/30 font-mono text-[10px]">No link</span>;
+                                }
+                                return (
+                                  <div className="space-y-1">
+                                    <button
+                                      type="button"
+                                      disabled={!avail.canJoin}
+                                      onClick={() => handleJoinAdminSession(sess)}
+                                      title={avail.message}
+                                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[10px] font-bold border transition-all ${
+                                        avail.canJoin
+                                          ? "bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border-emerald-500/30 cursor-pointer"
+                                          : "bg-white/[0.03] text-white/35 border-white/10 cursor-not-allowed"
+                                      }`}
+                                    >
+                                      <Video size={11} />
+                                      <span>{avail.canJoin ? "Join Class" : avail.label}</span>
+                                    </button>
+                                    {!avail.canJoin && (
+                                      <div className="text-[9px] text-amber-300/75 max-w-[180px] leading-tight">
+                                        {avail.message}
+                                      </div>
+                                    )}
+                                  </div>
+                                );
+                              })()}
                             </td>
                             <td className="py-3.5 px-4 text-right">
                               <div className="flex items-center justify-end gap-1.5">
@@ -1862,26 +1927,26 @@ export default function AcademicTab({
                   <p className="text-xs">No resources uploaded for this course yet. Click &ldquo;Add Resource&rdquo; to attach files or links.</p>
                 </div>
               ) : (
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-stretch">
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 items-stretch">
                   {currentCourseResources.map((resItem: any) => (
                     <div
                       key={resItem.id}
-                      className="p-5 rounded-3xl bg-[#08080c] border border-white/[0.06] flex flex-col justify-between gap-4 hover:border-white/10 transition-all"
+                      className="p-5 rounded-2xl bg-[#08080c] border border-white/[0.06] flex flex-col justify-between gap-4 hover:border-white/15 transition-all"
                     >
                       <div className="space-y-2.5">
                         <div className="flex items-start justify-between gap-3">
                           <div className="flex items-center gap-2.5 min-w-0">
                             <div className="h-9 w-9 rounded-xl bg-indigo-500/15 border border-indigo-500/30 flex items-center justify-center text-indigo-300 shrink-0">
-                              {resItem.externalUrl ? <Link2 size={16} /> : <FileText size={16} />}
+                              {resItem.externalUrl && !resItem.filePath ? <Link2 size={16} /> : <FileText size={16} />}
                             </div>
                             <div className="min-w-0">
                               <h4 dir="auto" className="text-xs font-bold text-white truncate">
                                 {resItem.title}
                               </h4>
-                              <div className="flex flex-wrap items-center gap-2 text-[10px] font-mono text-white/45 mt-0.5">
+                              <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono text-white/45 mt-0.5">
                                 <span className="uppercase text-indigo-300 font-bold">{resItem.fileType || "file"}</span>
+                                {resItem.category && <span>&bull; {resItem.category}</span>}
                                 {resItem.fileSize && <span>&bull; {resItem.fileSize}</span>}
-                                {resItem.uploadedAt && <span>&bull; {resItem.uploadedAt}</span>}
                               </div>
                             </div>
                           </div>
@@ -1897,6 +1962,12 @@ export default function AcademicTab({
                           </span>
                         </div>
 
+                        {resItem.fileName && (
+                          <div className="text-[10px] font-mono text-white/50 truncate bg-white/[0.02] border border-white/[0.05] rounded-lg px-2.5 py-1">
+                            {resItem.fileName}
+                          </div>
+                        )}
+
                         {resItem.description && (
                           <p dir="auto" className="text-[11px] text-white/65 leading-relaxed">
                             {resItem.description}
@@ -1905,21 +1976,26 @@ export default function AcademicTab({
                       </div>
 
                       <div className="pt-3 border-t border-white/[0.04] flex items-center justify-between gap-2">
-                        {resItem.downloadUrl ? (
-                          <a
-                            href={resItem.downloadUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-indigo-300 text-[11px] font-bold transition-all"
+                        {resItem.downloadUrl || resItem.externalUrl ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleDownloadProtected(
+                                resItem.downloadUrl || resItem.externalUrl,
+                                resItem.fileName || resItem.title
+                              )
+                            }
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-indigo-300 text-[11px] font-bold transition-all cursor-pointer"
                           >
-                            {resItem.externalUrl ? <ExternalLink size={12} /> : <Download size={12} />}
-                            <span>{resItem.externalUrl ? "Open Resource Link" : "Download File"}</span>
-                          </a>
+                            {resItem.externalUrl && !resItem.filePath ? <ExternalLink size={12} /> : <Download size={12} />}
+                            <span>{resItem.externalUrl && !resItem.filePath ? "Open Link" : "Download File"}</span>
+                          </button>
                         ) : (
                           <span className="text-[10px] font-mono text-white/30">No file attached</span>
                         )}
 
                         <div className="flex items-center gap-1.5">
+                          <span className="text-[9px] font-mono text-white/30 hidden sm:inline">{resItem.uploadedAt || ""}</span>
                           <button
                             type="button"
                             onClick={() => handleOpenEditResource(resItem)}
@@ -2052,6 +2128,24 @@ export default function AcademicTab({
                           <p dir="auto" className="text-xs text-white/65 whitespace-pre-wrap leading-relaxed">
                             {asg.instructions}
                           </p>
+                        </div>
+                      )}
+
+                      {Array.isArray(asg.attachments) && asg.attachments.length > 0 && (
+                        <div className="flex flex-wrap gap-2">
+                          {asg.attachments.map((att: any) => (
+                            <button
+                              key={att.id}
+                              type="button"
+                              onClick={() => handleDownloadProtected(att.url, att.fileName)}
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-white/[0.03] hover:bg-white/[0.07] border border-white/10 text-[11px] text-indigo-300 font-medium cursor-pointer"
+                            >
+                              <Paperclip size={11} />
+                              <span>{att.fileName}</span>
+                              {att.fileSize && <span className="text-white/40 font-mono text-[10px]">({att.fileSize})</span>}
+                              <Download size={11} />
+                            </button>
+                          ))}
                         </div>
                       )}
 
@@ -2525,12 +2619,12 @@ export default function AcademicTab({
                         className="bg-[#08080c] border border-white/[0.06] rounded-3xl p-5 hover:border-white/15 transition-all flex flex-col justify-between group relative h-full"
                       >
                         <div className="space-y-3.5">
-                          {/* Course Cover Image Banner (object-contain to show full artwork without cropping) */}
-                          <div className="relative aspect-[16/10] w-full rounded-2xl bg-zinc-950/90 border border-white/5 overflow-hidden flex items-center justify-center">
+                          {/* Course Cover Image Banner (object-contain to show full uncropped original artwork) */}
+                          <div className="relative aspect-[16/10] w-full rounded-2xl bg-zinc-950/90 border border-white/5 overflow-hidden flex items-center justify-center p-2">
                             <img 
                               src={course.image || course.courseImage || "https://images.unsplash.com/photo-1555066931-4365d14bab8c?q=80&w=600&auto=format&fit=crop"} 
                               alt={course.title || course.courseName}
-                              className="w-full h-full object-contain transition-transform duration-300 group-hover:scale-[1.02]"
+                              className="max-w-full max-h-full w-full h-full object-contain transition-transform duration-300"
                             />
 
                             {/* Code Badge */}
@@ -2759,19 +2853,35 @@ export default function AcademicTab({
                               </span>
                             </td>
                             <td className="py-3.5 px-4">
-                              {sess.link ? (
-                                <a
-                                  href={sess.link}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 text-[10px] font-bold"
-                                >
-                                  <Video size={11} />
-                                  <span>Join Class</span>
-                                </a>
-                              ) : (
-                                <span className="text-white/30 font-mono text-[10px]">—</span>
-                              )}
+                              {(() => {
+                                const avail = getSessionAvailability(sess);
+                                if (!sess.link) {
+                                  return <span className="text-white/30 font-mono text-[10px]">—</span>;
+                                }
+                                return (
+                                  <div className="space-y-1">
+                                    <button
+                                      type="button"
+                                      disabled={!avail.canJoin}
+                                      onClick={() => handleJoinAdminSession(sess)}
+                                      title={avail.message}
+                                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[10px] font-bold border transition-all ${
+                                        avail.canJoin
+                                          ? "bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border-emerald-500/30 cursor-pointer"
+                                          : "bg-white/[0.03] text-white/35 border-white/10 cursor-not-allowed"
+                                      }`}
+                                    >
+                                      <Video size={11} />
+                                      <span>{avail.canJoin ? "Join Class" : avail.label}</span>
+                                    </button>
+                                    {!avail.canJoin && (
+                                      <div className="text-[9px] text-amber-300/75 max-w-[180px] leading-tight">
+                                        {avail.message}
+                                      </div>
+                                    )}
+                                  </div>
+                                );
+                              })()}
                             </td>
                             <td className="py-3.5 px-4 text-right">
                               <div className="flex items-center justify-end gap-1.5">
@@ -2916,34 +3026,69 @@ export default function AcademicTab({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-white/[0.02]">
-                    {enrollments.map((en: any) => (
-                      <tr key={en.id} className="hover:bg-white/[0.01] transition-all">
-                        <td className="py-3.5 font-bold text-white">
-                          <div>{en.studentName || en.student_name}</div>
-                          {(en.studentEmail || en.student_email) && (
-                            <div className="text-[10px] font-mono text-white/40 font-normal">{en.studentEmail || en.student_email}</div>
-                          )}
-                        </td>
-                        <td className="py-3.5 font-mono text-[11px] text-white/60">
-                          {(en.studentPhone || en.student_phone || en.phone || "").trim() || "Not provided"}
-                        </td>
-                        <td className="py-3.5 font-mono text-indigo-400 text-[10px]">{en.courseTitle || en.course_title}</td>
-                        <td className="py-3.5">
-                          <span className={`px-2 py-0.5 rounded-full text-[9px] font-mono ${
-                            en.paymentStatus === "Paid" ? "bg-emerald-500/10 text-emerald-400 border border-emerald-500/20" : "bg-amber-500/10 text-amber-400 border border-amber-500/20"
-                          }`}>
-                            {en.paymentStatus || "Paid"}
-                          </span>
-                        </td>
-                        <td className="py-3.5 text-center font-mono">{en.progress || 0}%</td>
-                        <td className="py-3.5 font-mono text-[10px] text-white/40">
-                          {(en.joinedDate || en.enrollmentDate)
-                            ? new Date(en.joinedDate || en.enrollmentDate).toLocaleDateString()
-                            : "Recent"}
-                        </td>
-                        <td className="py-3.5 text-right font-bold text-white/70">{en.courseStatus || en.status || "Enrolled"}</td>
-                      </tr>
-                    ))}
+                    {enrollments.map((en: any) => {
+                      const st = en.status || en.courseStatus || "Pending";
+                      const isPending = String(st).toLowerCase() === "pending";
+                      const isRejected = String(st).toLowerCase() === "rejected";
+                      return (
+                        <tr key={en.id} className="hover:bg-white/[0.01] transition-all">
+                          <td className="py-3.5 font-bold text-white">
+                            <div>{en.studentName || en.student_name}</div>
+                            {(en.studentEmail || en.student_email) && (
+                              <div className="text-[10px] font-mono text-white/40 font-normal">{en.studentEmail || en.student_email}</div>
+                            )}
+                          </td>
+                          <td className="py-3.5 font-mono text-[11px] text-white/60">
+                            {(en.studentPhone || en.student_phone || en.phone || "").trim() || "Not provided"}
+                          </td>
+                          <td className="py-3.5 font-mono text-indigo-400 text-[10px]">{en.courseTitle || en.course_title}</td>
+                          <td className="py-3.5">
+                            <span className={`px-2 py-0.5 rounded-full text-[9px] font-mono ${
+                              en.paymentStatus === "Paid" ? "bg-emerald-500/10 text-emerald-400 border border-emerald-500/20" : "bg-amber-500/10 text-amber-400 border border-amber-500/20"
+                            }`}>
+                              {en.paymentStatus || "Pending"}
+                            </span>
+                          </td>
+                          <td className="py-3.5 text-center font-mono">{en.progress || 0}%</td>
+                          <td className="py-3.5 font-mono text-[10px] text-white/40">
+                            {(en.joinedDate || en.enrollmentDate)
+                              ? new Date(en.joinedDate || en.enrollmentDate).toLocaleDateString()
+                              : "Recent"}
+                          </td>
+                          <td className="py-3.5 text-right">
+                            <div className="inline-flex items-center justify-end gap-2">
+                              <span className={`px-2 py-0.5 rounded-full text-[9px] font-mono font-bold border ${
+                                isPending
+                                  ? "bg-amber-500/15 text-amber-300 border-amber-500/30"
+                                  : isRejected
+                                  ? "bg-rose-500/15 text-rose-300 border-rose-500/30"
+                                  : "bg-emerald-500/15 text-emerald-300 border-emerald-500/30"
+                              }`}>
+                                {isPending ? "Pending Approval" : st}
+                              </span>
+                              {isPending && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => onApproveEnrollment?.(String(en.id))}
+                                    className="px-2.5 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-black font-bold text-[10px] cursor-pointer"
+                                  >
+                                    Approve
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => onRejectEnrollment?.(String(en.id), "Rejected by administrator")}
+                                    className="px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500 text-rose-300 hover:text-white border border-rose-500/30 font-bold text-[10px] cursor-pointer"
+                                  >
+                                    Reject
+                                  </button>
+                                </>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
                     {enrollments.length === 0 && (
                       <tr>
                         <td colSpan={7} className="py-10 text-center text-white/35 font-mono text-xs">

@@ -3,7 +3,8 @@ import crypto from "crypto";
 import path from "path";
 import { query } from "../db/pool";
 import { requireAuth, requireRole } from "../middleware/auth";
-import { uploadSubmission, uploadProfile } from "../middleware/upload";
+import { uploadSubmission, uploadProfile, uploadTicketAttachment, handleUpload, cleanupUploadedFiles, formatBytesLabel } from "../middleware/upload";
+import { evaluateSessionAvailability } from "../utils/sessionWindow";
 
 const router = Router();
 
@@ -197,7 +198,8 @@ router.get("/courses", async (req: Request, res: Response) => {
       SELECT c.id, c.title, c.code, c.description, c.short_description, c.syllabus_json,
              c.image, c.price, c.sessions_count, c.start_date, c.end_date, c.status as course_status,
              c.category_id, COALESCE(cat.name, 'Computer Science') as category_name,
-             e.status as enrollment_status, e.progress, e.attendance_percentage, e.avg_grade, e.joined_date,
+             e.id as enrollment_id, e.status as enrollment_status, e.progress, e.attendance_percentage, e.avg_grade,
+             e.joined_date, e.notes as enrollment_notes, e.rejection_reason, e.reviewed_at,
              u.name as teacher_name, u.email as teacher_email
       FROM enrollments e
       INNER JOIN courses c ON e.course_id = c.id
@@ -207,7 +209,15 @@ router.get("/courses", async (req: Request, res: Response) => {
       ORDER BY e.joined_date DESC
     `, [studentId]);
 
-    const courseIds = rows.map((r: any) => r.id);
+    // Strictly separate approved courses (Active / Completed) from Pending / Rejected requests
+    const approvedRows = rows.filter((r: any) =>
+      ["Active", "Completed"].includes(String(r.enrollment_status || ""))
+    );
+    const requestRows = rows.filter((r: any) =>
+      ["Pending", "Rejected"].includes(String(r.enrollment_status || ""))
+    );
+
+    const courseIds = approvedRows.map((r: any) => r.id);
     const lessonsByCourse: Record<string, any[]> = {};
     const sessionsByCourse: Record<string, any[]> = {};
     const attendanceByCourse: Record<string, string[]> = {};
@@ -233,7 +243,7 @@ router.get("/courses", async (req: Request, res: Response) => {
 
       try {
         const [sessionRows]: [any[], any] = await query(
-          `SELECT id, course_id, title, date, time, duration, status, link
+          `SELECT id, course_id, title, date, time, duration, timezone, status, link
            FROM sessions
            WHERE course_id IN (${placeholders}) AND deleted_at IS NULL
            ORDER BY date ASC, time ASC`,
@@ -268,7 +278,7 @@ router.get("/courses", async (req: Request, res: Response) => {
       }
     }
 
-    const enriched = rows.map((r: any) => {
+    const enriched = approvedRows.map((r: any) => {
       const cid = String(r.id);
       const courseLessons = lessonsByCourse[cid] || [];
       const courseSessions = sessionsByCourse[cid] || [];
@@ -307,7 +317,23 @@ router.get("/courses", async (req: Request, res: Response) => {
       };
     });
 
-    return res.json({ success: true, data: enriched });
+    const enrollmentRequests = requestRows.map((r: any) => ({
+      enrollmentId: r.enrollment_id,
+      courseId: r.id,
+      title: r.title,
+      code: r.code || "",
+      thumbnail: r.image || "",
+      categoryName: r.category_name || "Computer Science",
+      instructor: r.teacher_name || "Course Instructor",
+      status: r.enrollment_status,
+      requestedAt: r.joined_date
+        ? (r.joined_date instanceof Date ? r.joined_date.toISOString().split("T")[0] : String(r.joined_date).split("T")[0])
+        : "",
+      rejectionReason: r.rejection_reason || null,
+      reviewedAt: r.reviewed_at || null
+    }));
+
+    return res.json({ success: true, data: enriched, enrollmentRequests });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: { code: "SERVER_ERROR", message: err.message } });
   }
@@ -343,10 +369,17 @@ router.get("/courses/:id", async (req: Request, res: Response) => {
     }
 
     const courseRow = rows[0];
-    if (!isAdmin && !courseRow.enrollment_status) {
+    const enrollmentStatus = String(courseRow.enrollment_status || "");
+    if (!isAdmin && !["Active", "Completed"].includes(enrollmentStatus)) {
+      const msg =
+        enrollmentStatus === "Pending"
+          ? "Your enrollment request is pending Administrator approval. Course content will unlock once approved."
+          : enrollmentStatus === "Rejected"
+            ? "Your enrollment request for this course was not approved."
+            : "You must have an approved enrollment in this course to access its syllabus and curriculum.";
       return res.status(403).json({
         success: false,
-        error: { code: "FORBIDDEN", message: "You must be enrolled in this course to access its syllabus and curriculum." }
+        error: { code: "ENROLLMENT_NOT_APPROVED", message: msg }
       });
     }
 
@@ -408,31 +441,107 @@ router.get("/sessions", async (req: Request, res: Response) => {
   try {
     const studentId = req.user!.id;
     const [rows]: [any[], any] = await query(`
-      SELECT s.id, s.course_id, s.title, s.description, s.date, s.time, s.duration, s.link, s.status,
+      SELECT s.id, s.course_id, s.title, s.description, s.date, s.time, s.duration, s.timezone, s.link, s.status,
              c.title as course_title,
              att.status as attendance_status
       FROM sessions s
       INNER JOIN enrollments e ON s.course_id = e.course_id
       INNER JOIN courses c ON s.course_id = c.id
       LEFT JOIN session_attendance att ON s.id = att.session_id AND att.student_id = ?
-      WHERE e.student_id = ? AND e.status = 'Active' AND s.deleted_at IS NULL
+      WHERE e.student_id = ? AND e.status IN ('Active', 'Completed') AND s.deleted_at IS NULL
       ORDER BY s.date ASC, s.time ASC
     `, [studentId, studentId]);
 
-    const formatted = rows.map(r => ({
-      id: r.id,
-      courseId: r.course_id,
-      courseTitle: r.course_title,
-      title: r.title,
-      date: r.date ? r.date.toISOString().split("T")[0] : "",
-      time: r.time,
-      duration: r.duration,
-      link: r.link,
-      status: r.status,
-      attendanceStatus: r.attendance_status || "Pending"
-    }));
+    const formatted = rows.map(r => {
+      const dateStr = r.date
+        ? (r.date instanceof Date ? r.date.toISOString().split("T")[0] : String(r.date).split("T")[0])
+        : "";
+      const availability = evaluateSessionAvailability({
+        date: dateStr,
+        time: r.time,
+        duration: r.duration,
+        status: r.status,
+        timezone: r.timezone
+      });
+      return {
+        id: r.id,
+        courseId: r.course_id,
+        courseTitle: r.course_title,
+        title: r.title,
+        description: r.description || "",
+        date: dateStr,
+        time: r.time,
+        duration: r.duration,
+        timezone: availability.timezone,
+        link: availability.canJoin ? r.link : "",
+        hasLink: Boolean(r.link),
+        status: r.status,
+        availability,
+        attendanceStatus: r.attendance_status || "Pending"
+      };
+    });
 
     return res.json({ success: true, data: formatted });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: { code: "SERVER_ERROR", message: err.message } });
+  }
+});
+
+// -------------------------------------------------------------
+// GET /api/student/sessions/:id/join (Server-validated scheduled window join)
+// -------------------------------------------------------------
+router.get("/sessions/:id/join", async (req: Request, res: Response) => {
+  try {
+    const studentId = req.user!.id;
+    const sessionId = req.params.id;
+    const isAdmin = req.user!.roleName === "Administrator";
+
+    const [rows]: [any[], any] = await query(
+      `SELECT s.*, e.status as enrollment_status
+       FROM sessions s
+       LEFT JOIN enrollments e ON e.course_id = s.course_id AND e.student_id = ?
+       WHERE s.id = ? AND s.deleted_at IS NULL
+       LIMIT 1`,
+      [studentId, sessionId]
+    );
+    if (rows.length === 0) {
+      return res.status(404).json({ success: false, error: { code: "NOT_FOUND", message: "Class session not found." } });
+    }
+    const sess = rows[0];
+    if (!isAdmin && !["Active", "Completed"].includes(String(sess.enrollment_status || ""))) {
+      return res.status(403).json({
+        success: false,
+        error: { code: "ENROLLMENT_NOT_APPROVED", message: "Approved course enrollment is required to join this class." }
+      });
+    }
+
+    const availability = evaluateSessionAvailability({
+      date: sess.date,
+      time: sess.time,
+      duration: sess.duration,
+      status: sess.status,
+      timezone: sess.timezone
+    });
+
+    if (!availability.canJoin) {
+      return res.status(403).json({
+        success: false,
+        error: { code: "SESSION_NOT_AVAILABLE", message: availability.message },
+        availability
+      });
+    }
+
+    if (!sess.link) {
+      return res.status(400).json({
+        success: false,
+        error: { code: "NO_MEETING_LINK", message: "No live meeting link has been configured for this session." }
+      });
+    }
+
+    return res.json({
+      success: true,
+      data: { sessionId: sess.id, link: sess.link, availability }
+    });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: { code: "SERVER_ERROR", message: err.message } });
   }
@@ -445,7 +554,7 @@ router.get("/assignments", async (req: Request, res: Response) => {
   try {
     const studentId = req.user!.id;
     const [assignments]: [any[], any] = await query(`
-      SELECT a.id, a.course_id, a.title, a.description, a.instructions, a.publish_date, a.due_date, a.max_points, a.status,
+      SELECT a.id, a.course_id, a.title, a.description, a.instructions, a.start_date, a.publish_date, a.due_date, a.max_points, a.submission_type, a.status,
              a.attachment_url, a.attachment_name,
              c.title as course_title,
              sub.id as submission_id, sub.submitted_at, sub.github_url, sub.status as submission_status, sub.grade, sub.feedback,
@@ -454,9 +563,39 @@ router.get("/assignments", async (req: Request, res: Response) => {
       INNER JOIN enrollments e ON a.course_id = e.course_id
       INNER JOIN courses c ON a.course_id = c.id
       LEFT JOIN assignment_submissions sub ON a.id = sub.assignment_id AND sub.student_id = ?
-      WHERE e.student_id = ? AND a.status = 'Published' AND a.deleted_at IS NULL
+      WHERE e.student_id = ? AND e.status IN ('Active', 'Completed') AND a.status = 'Published' AND a.deleted_at IS NULL
       ORDER BY a.due_date ASC
     `, [studentId, studentId]);
+
+    const assignmentIds = assignments.map((a: any) => a.id);
+    const filesByAssignment: Record<string, any[]> = {};
+    if (assignmentIds.length > 0) {
+      const ph = assignmentIds.map(() => "?").join(",");
+      try {
+        const [fileRows]: [any[], any] = await query(
+          `SELECT id, assignment_id, file_name, file_type, mime_type, file_size, created_at
+           FROM assignment_files
+           WHERE assignment_id IN (${ph})
+           ORDER BY created_at ASC`,
+          assignmentIds
+        );
+        for (const f of fileRows) {
+          const aid = String(f.assignment_id);
+          if (!filesByAssignment[aid]) filesByAssignment[aid] = [];
+          filesByAssignment[aid].push({
+            id: f.id,
+            fileName: f.file_name,
+            fileType: f.file_type || "file",
+            mimeType: f.mime_type || null,
+            fileSize: f.file_size || "",
+            uploadedAt: f.created_at || null,
+            downloadUrl: `/api/files/assignments/${f.id}`
+          });
+        }
+      } catch {
+        // Ignore if assignment_files table is empty or unavailable
+      }
+    }
 
     const formatted = assignments.map(a => ({
       id: a.id,
@@ -465,12 +604,15 @@ router.get("/assignments", async (req: Request, res: Response) => {
       title: a.title,
       description: a.description || "",
       instructions: a.instructions || "",
+      startDate: a.start_date ? (a.start_date instanceof Date ? a.start_date.toISOString().split("T")[0] : String(a.start_date).split("T")[0]) : "",
       publishDate: a.publish_date ? (a.publish_date instanceof Date ? a.publish_date.toISOString().split("T")[0] : String(a.publish_date).split("T")[0]) : "",
       dueDate: a.due_date ? (a.due_date instanceof Date ? a.due_date.toISOString().split("T")[0] : String(a.due_date).split("T")[0]) : "",
       maxPoints: a.max_points,
+      submissionType: a.submission_type || "File & Link",
       status: a.status,
       attachmentUrl: a.attachment_url || null,
       attachmentName: a.attachment_name || null,
+      attachments: filesByAssignment[String(a.id)] || [],
       mySubmission: a.submission_id ? {
         id: a.submission_id,
         submittedAt: a.submitted_at,
@@ -650,7 +792,7 @@ router.get("/resources", async (req: Request, res: Response) => {
       FROM resources r
       INNER JOIN enrollments e ON r.course_id = e.course_id
       INNER JOIN courses c ON r.course_id = c.id
-      WHERE e.student_id = ? AND r.visibility = 'Visible' AND r.deleted_at IS NULL
+      WHERE e.student_id = ? AND e.status IN ('Active', 'Completed') AND r.visibility = 'Visible' AND r.deleted_at IS NULL
       ORDER BY r.uploaded_at DESC, r.created_at DESC
     `, [studentId]);
 
@@ -822,11 +964,11 @@ router.get("/courses/:id/feedback", async (req: Request, res: Response) => {
 
     if (!isAdmin) {
       const [enr]: [any[], any] = await query(
-        "SELECT id FROM enrollments WHERE student_id = ? AND course_id = ?",
+        "SELECT id FROM enrollments WHERE student_id = ? AND course_id = ? AND status IN ('Active', 'Completed')",
         [studentId, courseId]
       );
       if (enr.length === 0) {
-        return res.status(403).json({ success: false, error: { code: "FORBIDDEN", message: "You must be enrolled in this course to view feedback." } });
+        return res.status(403).json({ success: false, error: { code: "ENROLLMENT_NOT_APPROVED", message: "You must have an approved enrollment in this course to view feedback." } });
       }
     }
 
@@ -866,11 +1008,11 @@ router.post("/courses/:id/feedback", async (req: Request, res: Response) => {
     }
 
     const [enr]: [any[], any] = await query(
-      "SELECT id FROM enrollments WHERE student_id = ? AND course_id = ?",
+      "SELECT id FROM enrollments WHERE student_id = ? AND course_id = ? AND status IN ('Active', 'Completed')",
       [studentId, courseId]
     );
     if (enr.length === 0) {
-      return res.status(403).json({ success: false, error: { code: "FORBIDDEN", message: "Only enrolled students can submit feedback for this course." } });
+      return res.status(403).json({ success: false, error: { code: "ENROLLMENT_NOT_APPROVED", message: "Only students with approved enrollment can submit feedback for this course." } });
     }
 
     const feedbackId = `fb-${Date.now()}-${crypto.randomBytes(3).toString("hex")}`;
@@ -1022,7 +1164,9 @@ router.get("/notifications", async (req: Request, res: Response) => {
 
     const [rows]: [any[], any] = await query(
       `SELECT id, user_id, recipient_id, type, title, message, link,
-              COALESCE(is_read, 0) as is_read, priority, created_at
+              COALESCE(is_read, 0) as is_read,
+              COALESCE(read_status, 0) as read_status,
+              read_at, priority, created_at
        FROM notifications
        WHERE user_id = ? OR recipient_id = ?
        ORDER BY created_at DESC
@@ -1030,20 +1174,31 @@ router.get("/notifications", async (req: Request, res: Response) => {
       [userId, userId]
     );
 
-    const formatted = rows.map((n: any) => ({
-      id: n.id,
-      user_id: n.user_id || n.recipient_id,
-      type: n.type || "System",
-      title: n.title || "Notification",
-      message: n.message || "",
-      link: n.link || "",
-      priority: n.priority || "Medium",
-      is_read: Boolean(n.is_read),
-      read: Boolean(n.is_read),
-      created_at: n.created_at
-    }));
+    const formatted = rows.map((n: any) => {
+      const isReadBool = Boolean(
+        Number(n.is_read) === 1 ||
+        Number(n.read_status) === 1 ||
+        String(n.read_status || "").toLowerCase() === "read" ||
+        n.read_at
+      );
+      return {
+        id: n.id,
+        user_id: n.user_id || n.recipient_id,
+        type: n.type || "System",
+        title: n.title || "Notification",
+        message: n.message || "",
+        link: n.link || "",
+        priority: n.priority || "Medium",
+        is_read: isReadBool,
+        read: isReadBool,
+        read_at: n.read_at || null,
+        created_at: n.created_at
+      };
+    });
 
-    return res.json({ success: true, data: formatted });
+    const unreadCount = formatted.filter((n: any) => !n.is_read).length;
+
+    return res.json({ success: true, data: formatted, unreadCount });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: { code: "SERVER_ERROR", message: err.message } });
   }
@@ -1056,11 +1211,17 @@ router.patch("/notifications/read-all", async (req: Request, res: Response) => {
   try {
     const userId = req.user!.id;
     await query(
-      "UPDATE notifications SET is_read = 1, read_status = 'Read', read_at = NOW() WHERE user_id = ? OR recipient_id = ?",
+      "UPDATE notifications SET is_read = 1, read_status = 1, read_at = NOW() WHERE (user_id = ? OR recipient_id = ?) AND (COALESCE(is_read, 0) = 0 OR COALESCE(read_status, 0) = 0 OR read_at IS NULL)",
       [userId, userId]
     );
-    return res.json({ success: true, message: "All notifications marked as read." });
+    return res.json({
+      success: true,
+      data: { unreadCount: 0 },
+      unreadCount: 0,
+      message: "All notifications marked as read."
+    });
   } catch (err: any) {
+    console.error("[Mark All Notifications Read Error]:", err);
     return res.status(500).json({ success: false, error: { code: "SERVER_ERROR", message: err.message } });
   }
 });
@@ -1072,12 +1233,403 @@ router.patch("/notifications/:id/read", async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const userId = req.user!.id;
-    await query(
-      "UPDATE notifications SET is_read = 1, read_status = 'Read', read_at = NOW() WHERE id = ? AND (user_id = ? OR recipient_id = ?)",
+
+    const [existing]: [any[], any] = await query(
+      "SELECT id FROM notifications WHERE id = ? AND (user_id = ? OR recipient_id = ?) LIMIT 1",
       [id, userId, userId]
     );
-    return res.json({ success: true, message: "Notification marked as read." });
+    if (existing.length === 0) {
+      return res.status(404).json({
+        success: false,
+        error: { code: "NOT_FOUND", message: "Notification not found or access denied." }
+      });
+    }
+
+    await query(
+      "UPDATE notifications SET is_read = 1, read_status = 1, read_at = NOW() WHERE id = ? AND (user_id = ? OR recipient_id = ?)",
+      [id, userId, userId]
+    );
+
+    const [unreadRows]: [any[], any] = await query(
+      "SELECT COUNT(*) as count FROM notifications WHERE (user_id = ? OR recipient_id = ?) AND COALESCE(is_read, 0) = 0 AND read_at IS NULL",
+      [userId, userId]
+    );
+    const unreadCount = Number(unreadRows[0]?.count || 0);
+
+    return res.json({
+      success: true,
+      data: { id, is_read: true, read: true },
+      unreadCount,
+      message: "Notification marked as read."
+    });
   } catch (err: any) {
+    console.error("[Mark Notification Read Error]:", err);
+    return res.status(500).json({ success: false, error: { code: "SERVER_ERROR", message: err.message } });
+  }
+});
+
+// -------------------------------------------------------------
+// PRIVATE STUDENT-TO-TEACHER COURSE SUPPORT TICKETS
+// -------------------------------------------------------------
+
+// GET /api/student/tickets
+router.get("/tickets", async (req: Request, res: Response) => {
+  try {
+    const studentId = req.user!.id;
+    const courseIdFilter = req.query.courseId ? String(req.query.courseId) : null;
+
+    let sql = `
+      SELECT t.id, t.ticket_number, t.course_id, t.student_id, t.teacher_id, t.subject, t.status,
+             t.student_unread_count, t.teacher_unread_count, t.last_message_at, t.created_at, t.updated_at,
+             c.title as course_title,
+             u.name as teacher_name, u.email as teacher_email
+      FROM course_tickets t
+      INNER JOIN courses c ON t.course_id = c.id
+      INNER JOIN enrollments e ON e.course_id = t.course_id AND e.student_id = t.student_id AND e.status IN ('Active', 'Completed')
+      LEFT JOIN users u ON t.teacher_id = u.id
+      WHERE t.student_id = ? AND t.deleted_at IS NULL
+    `;
+    const params: any[] = [studentId];
+    if (courseIdFilter && courseIdFilter !== "all") {
+      sql += " AND t.course_id = ?";
+      params.push(courseIdFilter);
+    }
+    sql += " ORDER BY t.last_message_at DESC, t.created_at DESC";
+
+    const [tickets]: [any[], any] = await query(sql, params);
+
+    const ticketIds = tickets.map((t: any) => t.id);
+    const messagesByTicket: Record<string, any[]> = {};
+    if (ticketIds.length > 0) {
+      const ph = ticketIds.map(() => "?").join(",");
+      const [msgRows]: [any[], any] = await query(
+        `SELECT id, ticket_id, sender_id, sender_name, sender_role, message,
+                attachment_name, attachment_path, attachment_mime, attachment_size, created_at
+         FROM course_ticket_messages
+         WHERE ticket_id IN (${ph})
+         ORDER BY created_at ASC`,
+        ticketIds
+      );
+      for (const m of msgRows) {
+        const tid = String(m.ticket_id);
+        if (!messagesByTicket[tid]) messagesByTicket[tid] = [];
+        messagesByTicket[tid].push({
+          id: m.id,
+          senderId: m.sender_id,
+          senderName: m.sender_name,
+          senderRole: m.sender_role,
+          message: m.message,
+          attachmentName: m.attachment_name || null,
+          attachmentMime: m.attachment_mime || null,
+          attachmentSize: m.attachment_size || null,
+          attachmentUrl: m.attachment_path ? `/api/files/tickets/${m.id}` : null,
+          createdAt: m.created_at
+        });
+      }
+    }
+
+    const formatted = tickets.map((t: any) => ({
+      id: t.id,
+      ticketNumber: t.ticket_number,
+      courseId: t.course_id,
+      courseTitle: t.course_title,
+      studentId: t.student_id,
+      teacherId: t.teacher_id,
+      teacherName: t.teacher_name || "Course Instructor",
+      subject: t.subject,
+      status: t.status,
+      unreadCount: Number(t.student_unread_count || 0),
+      lastMessageAt: t.last_message_at || t.created_at,
+      createdAt: t.created_at,
+      messages: messagesByTicket[String(t.id)] || []
+    }));
+
+    return res.json({ success: true, data: formatted });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: { code: "SERVER_ERROR", message: err.message } });
+  }
+});
+
+// POST /api/student/tickets
+router.post("/tickets", handleUpload(uploadTicketAttachment.single("attachment")), async (req: Request, res: Response) => {
+  const file = req.file;
+  try {
+    const studentId = req.user!.id;
+    const studentName = req.user!.name || "Student";
+    const { courseId, subject, message } = req.body;
+
+    if (!courseId || !subject || !String(subject).trim() || !message || !String(message).trim()) {
+      cleanupUploadedFiles(file);
+      return res.status(400).json({
+        success: false,
+        error: { code: "VALIDATION_ERROR", message: "Course, subject, and message are required." }
+      });
+    }
+
+    // Verify approved enrollment in target course
+    const [enrRows]: [any[], any] = await query(
+      `SELECT c.id, c.title, c.teacher_id
+       FROM enrollments e
+       INNER JOIN courses c ON e.course_id = c.id
+       WHERE e.student_id = ? AND e.course_id = ? AND e.status IN ('Active', 'Completed') AND c.deleted_at IS NULL
+       LIMIT 1`,
+      [studentId, courseId]
+    );
+
+    if (enrRows.length === 0) {
+      cleanupUploadedFiles(file);
+      return res.status(403).json({
+        success: false,
+        error: { code: "ENROLLMENT_NOT_APPROVED", message: "You must have an approved enrollment in this course to open a support ticket." }
+      });
+    }
+
+    const course = enrRows[0];
+    const ticketId = `tkt-${Date.now()}-${crypto.randomBytes(4).toString("hex")}`;
+    const year = new Date().getFullYear();
+    const ticketNumber = `TKT-${year}-${crypto.randomBytes(3).toString("hex").toUpperCase()}`;
+    const msgId = `tmsg-${Date.now()}-${crypto.randomBytes(4).toString("hex")}`;
+
+    await query(
+      `INSERT INTO course_tickets (id, ticket_number, course_id, student_id, teacher_id, subject, status, student_unread_count, teacher_unread_count, last_message_at)
+       VALUES (?, ?, ?, ?, ?, ?, 'Waiting for Teacher', 0, 1, NOW())`,
+      [ticketId, ticketNumber, courseId, studentId, course.teacher_id || null, String(subject).trim()]
+    );
+
+    const attachmentPath = file ? path.join("tickets", file.filename) : null;
+    const attachmentSize = file ? formatBytesLabel(file.size) : null;
+
+    await query(
+      `INSERT INTO course_ticket_messages (id, ticket_id, sender_id, sender_name, sender_role, message, attachment_name, attachment_path, attachment_mime, attachment_size, is_read)
+       VALUES (?, ?, ?, ?, 'Student', ?, ?, ?, ?, ?, 0)`,
+      [
+        msgId,
+        ticketId,
+        studentId,
+        studentName,
+        String(message).trim(),
+        file ? file.originalname : null,
+        attachmentPath,
+        file ? file.mimetype : null,
+        attachmentSize
+      ]
+    );
+
+    // Notify assigned teacher
+    if (course.teacher_id) {
+      await query(
+        `INSERT INTO notifications (user_id, recipient_id, type, title, message, link, is_read, read_status)
+         VALUES (?, ?, 'Ticket', ?, ?, '#teacher', 0, 0)`,
+        [
+          course.teacher_id,
+          course.teacher_id,
+          `New Course Ticket (${ticketNumber}): ${String(subject).trim()}`,
+          `${studentName} opened a support ticket in ${course.title}.`
+        ]
+      ).catch(() => {});
+    }
+
+    return res.status(201).json({
+      success: true,
+      data: {
+        id: ticketId,
+        ticketNumber,
+        courseId,
+        courseTitle: course.title,
+        studentId,
+        teacherId: course.teacher_id || null,
+        subject: String(subject).trim(),
+        status: "Waiting for Teacher",
+        unreadCount: 0,
+        createdAt: new Date().toISOString(),
+        messages: [
+          {
+            id: msgId,
+            senderId: studentId,
+            senderName: studentName,
+            senderRole: "Student",
+            message: String(message).trim(),
+            attachmentName: file ? file.originalname : null,
+            attachmentMime: file ? file.mimetype : null,
+            attachmentSize,
+            attachmentUrl: attachmentPath ? `/api/files/tickets/${msgId}` : null,
+            createdAt: new Date().toISOString()
+          }
+        ]
+      }
+    });
+  } catch (err: any) {
+    cleanupUploadedFiles(file);
+    return res.status(500).json({ success: false, error: { code: "SERVER_ERROR", message: err.message } });
+  }
+});
+
+// GET /api/student/tickets/:id
+router.get("/tickets/:id", async (req: Request, res: Response) => {
+  try {
+    const studentId = req.user!.id;
+    const isAdmin = req.user!.roleName === "Administrator";
+    const ticketId = req.params.id;
+
+    const [rows]: [any[], any] = await query(
+      `SELECT t.*, c.title as course_title, u.name as teacher_name
+       FROM course_tickets t
+       INNER JOIN courses c ON t.course_id = c.id
+       LEFT JOIN users u ON t.teacher_id = u.id
+       WHERE t.id = ? AND t.deleted_at IS NULL
+       LIMIT 1`,
+      [ticketId]
+    );
+    if (rows.length === 0) {
+      return res.status(404).json({ success: false, error: { code: "NOT_FOUND", message: "Ticket not found." } });
+    }
+    const ticket = rows[0];
+    if (!isAdmin && ticket.student_id !== studentId) {
+      return res.status(403).json({ success: false, error: { code: "FORBIDDEN", message: "You are not authorized to view this ticket." } });
+    }
+
+    if (ticket.student_id === studentId && Number(ticket.student_unread_count || 0) > 0) {
+      await query("UPDATE course_tickets SET student_unread_count = 0 WHERE id = ?", [ticketId]).catch(() => {});
+    }
+
+    const [messages]: [any[], any] = await query(
+      `SELECT id, ticket_id, sender_id, sender_name, sender_role, message,
+              attachment_name, attachment_path, attachment_mime, attachment_size, created_at
+       FROM course_ticket_messages
+       WHERE ticket_id = ?
+       ORDER BY created_at ASC`,
+      [ticketId]
+    );
+
+    return res.json({
+      success: true,
+      data: {
+        id: ticket.id,
+        ticketNumber: ticket.ticket_number,
+        courseId: ticket.course_id,
+        courseTitle: ticket.course_title,
+        studentId: ticket.student_id,
+        teacherId: ticket.teacher_id,
+        teacherName: ticket.teacher_name || "Course Instructor",
+        subject: ticket.subject,
+        status: ticket.status,
+        unreadCount: 0,
+        lastMessageAt: ticket.last_message_at || ticket.created_at,
+        createdAt: ticket.created_at,
+        messages: messages.map((m: any) => ({
+          id: m.id,
+          senderId: m.sender_id,
+          senderName: m.sender_name,
+          senderRole: m.sender_role,
+          message: m.message,
+          attachmentName: m.attachment_name || null,
+          attachmentMime: m.attachment_mime || null,
+          attachmentSize: m.attachment_size || null,
+          attachmentUrl: m.attachment_path ? `/api/files/tickets/${m.id}` : null,
+          createdAt: m.created_at
+        }))
+      }
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: { code: "SERVER_ERROR", message: err.message } });
+  }
+});
+
+// POST /api/student/tickets/:id/reply
+router.post("/tickets/:id/reply", handleUpload(uploadTicketAttachment.single("attachment")), async (req: Request, res: Response) => {
+  const file = req.file;
+  try {
+    const studentId = req.user!.id;
+    const studentName = req.user!.name || "Student";
+    const ticketId = req.params.id;
+    const { message } = req.body;
+
+    if (!message || !String(message).trim()) {
+      cleanupUploadedFiles(file);
+      return res.status(400).json({ success: false, error: { code: "VALIDATION_ERROR", message: "Reply message is required." } });
+    }
+
+    const [rows]: [any[], any] = await query(
+      `SELECT t.*, c.title as course_title
+       FROM course_tickets t
+       INNER JOIN courses c ON t.course_id = c.id
+       WHERE t.id = ? AND t.deleted_at IS NULL
+       LIMIT 1`,
+      [ticketId]
+    );
+    if (rows.length === 0) {
+      cleanupUploadedFiles(file);
+      return res.status(404).json({ success: false, error: { code: "NOT_FOUND", message: "Ticket not found." } });
+    }
+    const ticket = rows[0];
+    if (ticket.student_id !== studentId) {
+      cleanupUploadedFiles(file);
+      return res.status(403).json({ success: false, error: { code: "FORBIDDEN", message: "You are not authorized to reply to this ticket." } });
+    }
+    if (ticket.status === "Closed") {
+      cleanupUploadedFiles(file);
+      return res.status(400).json({ success: false, error: { code: "TICKET_CLOSED", message: "This ticket is closed and cannot receive new replies." } });
+    }
+
+    const msgId = `tmsg-${Date.now()}-${crypto.randomBytes(4).toString("hex")}`;
+    const attachmentPath = file ? path.join("tickets", file.filename) : null;
+    const attachmentSize = file ? formatBytesLabel(file.size) : null;
+
+    await query(
+      `INSERT INTO course_ticket_messages (id, ticket_id, sender_id, sender_name, sender_role, message, attachment_name, attachment_path, attachment_mime, attachment_size, is_read)
+       VALUES (?, ?, ?, ?, 'Student', ?, ?, ?, ?, ?, 0)`,
+      [
+        msgId,
+        ticketId,
+        studentId,
+        studentName,
+        String(message).trim(),
+        file ? file.originalname : null,
+        attachmentPath,
+        file ? file.mimetype : null,
+        attachmentSize
+      ]
+    );
+
+    await query(
+      `UPDATE course_tickets
+       SET status = 'Waiting for Teacher', teacher_unread_count = COALESCE(teacher_unread_count, 0) + 1, last_message_at = NOW(), updated_at = NOW()
+       WHERE id = ?`,
+      [ticketId]
+    );
+
+    if (ticket.teacher_id) {
+      await query(
+        `INSERT INTO notifications (user_id, recipient_id, type, title, message, link, is_read, read_status)
+         VALUES (?, ?, 'Ticket', ?, ?, '#teacher', 0, 0)`,
+        [
+          ticket.teacher_id,
+          ticket.teacher_id,
+          `Student Reply (${ticket.ticket_number}): ${ticket.subject}`,
+          `${studentName} replied to ticket ${ticket.ticket_number} in ${ticket.course_title}.`
+        ]
+      ).catch(() => {});
+    }
+
+    return res.status(201).json({
+      success: true,
+      data: {
+        id: msgId,
+        ticketId,
+        senderId: studentId,
+        senderName: studentName,
+        senderRole: "Student",
+        message: String(message).trim(),
+        attachmentName: file ? file.originalname : null,
+        attachmentMime: file ? file.mimetype : null,
+        attachmentSize,
+        attachmentUrl: attachmentPath ? `/api/files/tickets/${msgId}` : null,
+        createdAt: new Date().toISOString(),
+        ticketStatus: "Waiting for Teacher"
+      }
+    });
+  } catch (err: any) {
+    cleanupUploadedFiles(file);
     return res.status(500).json({ success: false, error: { code: "SERVER_ERROR", message: err.message } });
   }
 });
