@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from "react";
 import { motion, AnimatePresence } from "motion/react";
+import { CourseCoverImage } from "../common/CourseCoverImage";
 import {
   Plus, Trash2, Edit3, Save, BookOpen, User, DollarSign, Calendar, ChevronDown, ChevronUp,
   AlertTriangle, Sparkles, Check, CheckCircle2, RotateCcw, Image as ImageIcon, Clock,
@@ -1669,10 +1670,13 @@ export default function HomepageManagementTab({ showCustomToast }: HomepageManag
                     className="p-4 flex items-center justify-between cursor-pointer select-none"
                   >
                     <div className="flex items-center gap-3.5 min-w-0">
-                      <div className="relative w-16 h-11 rounded-lg overflow-hidden border border-white/10 shrink-0 bg-[#0d0d14]">
-                        <div className="absolute inset-0 flex items-center justify-center p-0.5">
-                          <img src={cls.courseImage} alt={cls.courseName} referrerPolicy="no-referrer" className="w-full h-full object-contain object-center" />
-                        </div>
+                      <div className="w-16 shrink-0">
+                        <CourseCoverImage
+                          src={cls.courseImage}
+                          alt={cls.courseName}
+                          aspectClass="aspect-[16/10]"
+                          roundedClass="rounded-lg"
+                        />
                       </div>
                       <div className="min-w-0">
                         <div className="flex items-center gap-2">

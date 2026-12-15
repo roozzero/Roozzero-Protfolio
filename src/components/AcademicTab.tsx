@@ -1361,7 +1361,7 @@ export default function AcademicTab({
                   <CourseCoverImage
                     src={currentCourse.image || currentCourse.courseImage}
                     alt={currentCourse.title || currentCourse.courseName}
-                    heightClass="h-48 sm:h-52"
+                    aspectClass="aspect-[16/10]"
                     roundedClass="rounded-2xl"
                   />
 
@@ -2653,7 +2653,7 @@ export default function AcademicTab({
                           <CourseCoverImage
                             src={course.image || course.courseImage}
                             alt={course.title || course.courseName}
-                            heightClass="h-44 sm:h-48"
+                            aspectClass="aspect-[16/10]"
                             roundedClass="rounded-2xl"
                           >
                             {/* Code Badge */}
@@ -2666,7 +2666,7 @@ export default function AcademicTab({
                               type="button"
                               onClick={(e) => handleTogglePublish(course, e)}
                               disabled={publishingCourseId === course.id}
-                              className={`absolute top-3 right-3 px-2.5 py-1 rounded-full text-[9px] font-bold tracking-wider uppercase border backdrop-blur-md transition-all cursor-pointer flex items-center gap-1.5 shadow-lg ${
+                              className={`absolute top-3 right-3 z-10 px-2.5 py-1 rounded-full text-[9px] font-bold tracking-wider uppercase border backdrop-blur-md transition-all cursor-pointer flex items-center gap-1.5 shadow-lg ${
                                 isPub
                                   ? "bg-emerald-500/90 hover:bg-emerald-400 text-black border-emerald-400/50"
                                   : "bg-black/80 hover:bg-black text-zinc-400 hover:text-white border-white/20"
@@ -2678,7 +2678,7 @@ export default function AcademicTab({
                             </button>
 
                             {/* Teacher Proposal / Rejected / Pending Syllabus Revision indicator badges */}
-                            <div className="absolute bottom-3 left-3 right-3 flex flex-wrap items-center gap-1.5 pointer-events-none">
+                            <div className="absolute bottom-3 left-3 right-3 z-10 flex flex-wrap items-center gap-1.5 pointer-events-none">
                               {course.approvalStatus === "Rejected" ? (
                                 <span className="bg-rose-600/90 text-white px-2 py-0.5 rounded-md text-[9px] font-bold font-mono">
                                   Rejected Proposal
@@ -3438,11 +3438,12 @@ export default function AcademicTab({
 
                   <div className="flex flex-col sm:flex-row items-center gap-3">
                     {courseForm.image ? (
-                      <div className="relative aspect-[16/10] w-36 rounded-xl overflow-hidden border border-white/10 bg-zinc-950/90 shrink-0 flex items-center justify-center">
-                        <img
+                      <div className="w-36 shrink-0">
+                        <CourseCoverImage
                           src={courseForm.image}
                           alt="Cover Preview"
-                          className="w-full h-full object-contain"
+                          aspectClass="aspect-[16/10]"
+                          roundedClass="rounded-xl"
                         />
                       </div>
                     ) : (

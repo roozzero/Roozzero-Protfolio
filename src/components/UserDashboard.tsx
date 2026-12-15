@@ -4205,63 +4205,75 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                   </AnimatePresence>
                 </div>
 
-                {/* Course Header */}
-                <div className="space-y-4">
-                  {/* Back button */}
-                  <button
-                    onClick={() => {
-                      setSelectedCourseId(null);
-                      setCourseDetailsTab("Overview"); // Reset to Overview tab when navigating back
-                    }}
-                    className="inline-flex items-center gap-2 text-white/50 hover:text-white font-sans text-xs font-semibold uppercase tracking-wider transition-colors self-start cursor-pointer group"
-                  >
-                    <ArrowLeft size={14} className="group-hover:-translate-x-1 transition-transform" />
-                    <span>Back to Courses</span>
-                  </button>
-
-                  {/* Course Title */}
-                  <div className="space-y-2 text-left">
-                    <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[10px] font-bold uppercase tracking-wider bg-indigo-500/10 text-indigo-400 border border-indigo-500/20 shadow-[0_0_12px_rgba(99,102,241,0.15)]">
-                      {selectedCourse.instructor}
-                    </span>
-                    <h1 className="font-sans text-2xl sm:text-4xl font-black text-white tracking-tight leading-tight">
-                      {selectedCourse.title}
-                    </h1>
-                  </div>
-
-                  {/* Tab Navigation - Sticky on desktop */}
-                  <div className="lg:sticky lg:top-0 z-30 backdrop-blur-md lg:bg-[#040407]/85 py-3 border-b border-white/[0.04] -mx-4 px-4 sm:-mx-8 sm:px-8 overflow-x-auto scrollbar-none flex items-center gap-1.5 transition-all">
-                    {[
-                      "Overview",
-                      "Schedule",
-                      "Assignments",
-                      "Resources",
-                      "Discussion",
-                      "Feedback",
-                      "Attendance"
-                    ].map((tab) => {
-                      const isActive = courseDetailsTab === tab;
-                      return (
-                        <button
-                          key={tab}
-                          onClick={() => setCourseDetailsTab(tab)}
-                          className="relative px-3.5 py-2 rounded-xl text-xs font-bold tracking-wide transition-all shrink-0 cursor-pointer"
-                          style={{ WebkitTapHighlightColor: "transparent" }}
-                        >
-                          {isActive && (
-                            <motion.div
-                              layoutId="activeCourseTabIndicator"
-                              className="absolute inset-0 bg-indigo-600 rounded-xl shadow-lg shadow-indigo-600/20"
-                              transition={{ type: "spring", stiffness: 380, damping: 30 }}
-                            />
-                          )}
-                          <span className={`relative z-10 transition-colors duration-200 ${isActive ? "text-white" : "text-white/40 hover:text-white/80"}`}>
-                            {tab === "Discussion" ? "Support Tickets" : tab}
+                {/* Course Workspace Header (Aligned with Teacher Course Workspace) */}
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-white/[0.06]">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedCourseId(null);
+                        setCourseDetailsTab("Overview");
+                      }}
+                      className="p-2.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-white/80 hover:text-white transition-all cursor-pointer flex items-center gap-1.5 text-xs font-bold shrink-0"
+                    >
+                      <ArrowLeft size={14} />
+                      <span>All Courses</span>
+                    </button>
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-[10px] font-mono uppercase px-2 py-0.5 rounded-full bg-indigo-500/15 text-indigo-300 border border-indigo-500/30 font-bold">
+                          {selectedCourse.instructor}
+                        </span>
+                        {renderStatusBadge(selectedCourse.status as any)}
+                        {selectedCourse.categoryName && (
+                          <span className="text-[10px] font-mono uppercase px-2 py-0.5 rounded-full bg-white/[0.04] text-white/65 border border-white/10 font-bold">
+                            {selectedCourse.categoryName}
                           </span>
-                        </button>
-                      );
-                    })}
+                        )}
+                      </div>
+                      <h1 dir="auto" className="text-lg sm:text-xl font-extrabold text-white mt-1 truncate">
+                        {selectedCourse.title}
+                      </h1>
+                    </div>
                   </div>
+
+                  <div className="flex items-center gap-3 shrink-0">
+                    <div className="px-3 py-1.5 rounded-xl bg-white/[0.02] border border-white/[0.06] text-[11px] font-mono text-white/65">
+                      Progress: <strong className="text-emerald-400">{selectedCourse.progress}%</strong>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Aligned Horizontal Underline Tab Navigation (Matched with Teacher Course Workspace, Student-Only Tabs) */}
+                <div className="flex border-b border-white/[0.06] gap-4 sm:gap-5 text-xs overflow-x-auto scrollbar-none">
+                  {[
+                    { id: "Overview", label: "Overview", icon: BookOpen },
+                    { id: "Schedule", label: "Schedule", icon: CalendarIcon },
+                    { id: "Assignments", label: "Assignments", icon: ClipboardList },
+                    { id: "Resources", label: "Resources", icon: FileText },
+                    { id: "Discussion", label: "Support Tickets", icon: HelpCircle },
+                    { id: "Feedback", label: "Feedback", icon: MessageSquare },
+                    { id: "Attendance", label: "Attendance", icon: CheckSquare }
+                  ].map((tab) => {
+                    const isActive = courseDetailsTab === tab.id;
+                    const TabIcon = tab.icon;
+                    return (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => setCourseDetailsTab(tab.id)}
+                        className={`pb-3 font-bold tracking-wide transition-all relative flex items-center gap-1.5 whitespace-nowrap cursor-pointer shrink-0 ${
+                          isActive ? "text-indigo-400" : "text-white/45 hover:text-white"
+                        }`}
+                      >
+                        <TabIcon size={14} />
+                        <span>{tab.label}</span>
+                        {isActive && (
+                          <div className="absolute bottom-0 left-0 right-0 h-[2px] bg-indigo-400" />
+                        )}
+                      </button>
+                    );
+                  })}
                 </div>
 
                 {/* Tab Contents */}
@@ -6324,110 +6336,111 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                     </button>
                   </div>
                 ) : filteredCourses.length > 0 ? (
-                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 w-full">
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5 w-full items-stretch">
                     {filteredCourses.map((course) => (
                       <motion.div
                         key={course.id}
-                        initial={{ opacity: 0, y: 15 }}
+                        role="button"
+                        tabIndex={0}
+                        aria-label={`Open course ${course.title}`}
+                        onClick={() => setSelectedCourseId(course.id)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            setSelectedCourseId(course.id);
+                          }
+                        }}
+                        initial={{ opacity: 0, y: 12 }}
                         animate={{ opacity: 1, y: 0 }}
-                        transition={{ duration: 0.4 }}
-                        whileHover={{ y: -5, scale: 1.015 }}
-                        className="bg-[#08080c] border border-white/[0.06] rounded-3xl overflow-hidden shadow-[0_15px_35px_rgba(0,0,0,0.6)] hover:shadow-[0_20px_40px_rgba(99,102,241,0.05)] hover:border-white/[0.1] transition-all flex flex-col justify-between text-left group w-full min-w-0"
+                        transition={{ duration: 0.3 }}
+                        whileHover={{ y: -3 }}
+                        className="bg-[#08080c] border border-white/[0.06] hover:border-indigo-500/40 rounded-3xl overflow-hidden shadow-[0_12px_30px_rgba(0,0,0,0.5)] hover:shadow-[0_18px_36px_rgba(99,102,241,0.12)] transition-all flex flex-col justify-between text-left group w-full min-w-0 cursor-pointer focus:outline-none focus:ring-2 focus:ring-indigo-500/60"
                       >
-                        {/* Thumbnail - full uncropped centered display */}
+                        {/* Thumbnail - unified 16:10 full uncropped centered display */}
                         <CourseCoverImage
                           src={course.thumbnail}
                           alt={course.title}
-                          heightClass="h-44 sm:h-48"
+                          aspectClass="aspect-[16/10]"
                           roundedClass="rounded-none"
                           className="border-0 border-b border-white/[0.05]"
                         >
-                          <div className="absolute inset-0 bg-gradient-to-t from-[#08080c]/60 via-transparent to-transparent pointer-events-none" />
+                          <div className="absolute inset-0 z-[2] bg-gradient-to-t from-[#08080c]/55 via-transparent to-transparent pointer-events-none" />
                           
                           {/* Badge overlay */}
-                          <div className="absolute top-3 left-3 flex items-center gap-1.5 z-10">
+                          <div className="absolute top-2.5 left-2.5 flex items-center gap-1.5 z-10">
                             {renderStatusBadge(course.status as any)}
                             {course.categoryName && (
-                              <span className="px-2.5 py-1 rounded-full text-[9px] font-bold uppercase tracking-wider bg-black/70 text-indigo-300 border border-white/10 backdrop-blur-md">
+                              <span className="px-2 py-0.5 rounded-full text-[9px] font-bold uppercase tracking-wider bg-black/75 text-indigo-300 border border-white/10 backdrop-blur-md">
                                 {course.categoryName}
                               </span>
                             )}
                           </div>
                         </CourseCoverImage>
 
-                        {/* Content Area */}
-                        <div className="p-6 flex-1 flex flex-col justify-between space-y-5">
-                          <div className="space-y-3">
-                            <span className="text-[10px] text-indigo-400 font-bold uppercase tracking-wider block">
-                              {course.instructor}
-                            </span>
-                            <h3 className="font-sans text-base font-black text-white leading-snug group-hover:text-indigo-300 transition-colors">
-                              {course.title}
-                            </h3>
-                            {(course.shortDescription || course.description) && (
-                              <p className="text-xs text-white/50 line-clamp-2 leading-relaxed">
-                                {course.shortDescription || course.description}
-                              </p>
-                            )}
-                            
-                            {/* Dates & Session info */}
-                            <div className="grid grid-cols-2 gap-y-2.5 gap-x-4 pt-3 text-[11px] text-white/50 border-t border-white/[0.04]">
-                              <div>
-                                <span className="block text-[9px] text-white/30 uppercase tracking-wider font-semibold mb-0.5">Start Date</span>
-                                <span className="font-medium text-white/80">{course.startDate}</span>
-                              </div>
-                              <div>
-                                <span className="block text-[9px] text-white/30 uppercase tracking-wider font-semibold mb-0.5">End Date</span>
-                                <span className="font-medium text-white/80">{course.endDate}</span>
-                              </div>
-                              <div>
-                                <span className="block text-[9px] text-white/30 uppercase tracking-wider font-semibold mb-0.5">Total Sessions</span>
-                                <span className="font-semibold text-white/80 font-mono">{course.totalSessions} Sessions</span>
-                              </div>
-                              <div>
-                                <span className="block text-[9px] text-white/30 uppercase tracking-wider font-semibold mb-0.5">Completed</span>
-                                <span className="font-semibold text-white/80 font-mono">{course.completedSessions} Sessions</span>
+                        {/* Compact Balanced Content Area */}
+                        <div className="p-4 sm:p-5 flex-1 flex flex-col justify-between gap-3.5">
+                          <div className="space-y-2.5">
+                            <div>
+                              <span className="text-[10px] text-indigo-400 font-bold uppercase tracking-wider block truncate">
+                                {course.instructor}
+                              </span>
+                              <h3 dir="auto" className="font-sans text-sm sm:text-base font-black text-white leading-snug group-hover:text-indigo-300 transition-colors line-clamp-1 mt-0.5">
+                                {course.title}
+                              </h3>
+                              {(course.shortDescription || course.description) && (
+                                <p dir="auto" className="text-[11px] text-white/50 line-clamp-2 leading-relaxed mt-1">
+                                  {course.shortDescription || course.description}
+                                </p>
+                              )}
+                            </div>
+
+                            {/* Compact Dates & Sessions Summary */}
+                            <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 pt-2.5 text-[11px] text-white/50 border-t border-white/[0.05]">
+                              <div className="flex items-center justify-between gap-1 col-span-2 text-[10px] text-white/55">
+                                <span>{course.startDate} &rarr; {course.endDate}</span>
+                                <span className="font-mono text-white/80 font-semibold">
+                                  {course.completedSessions}/{course.totalSessions} Sessions
+                                </span>
                               </div>
                             </div>
 
                             {/* Next Upcoming Session */}
-                            <div className="p-3 rounded-2xl bg-white/[0.02] border border-white/[0.04] text-[11px]">
-                              <span className="block text-[9px] text-white/30 uppercase tracking-wider font-bold mb-1">Next Session</span>
-                              <div className="flex items-center gap-2 text-white/80">
-                                <Clock size={12} className="text-indigo-400 shrink-0" />
-                                <span className="font-medium truncate">{course.nextSession}</span>
-                              </div>
+                            <div className="px-3 py-2 rounded-xl bg-white/[0.02] border border-white/[0.05] text-[11px] flex items-center gap-2 text-white/75">
+                              <Clock size={12} className="text-indigo-400 shrink-0" />
+                              <span className="truncate">{course.nextSession}</span>
                             </div>
                           </div>
 
-                          <div className="space-y-4">
-                            {/* Course Progress Component */}
-                            <div className="space-y-1.5 pt-2">
+                          <div className="space-y-2.5 pt-1">
+                            {/* Course Progress Bar */}
+                            <div className="space-y-1">
                               <div className="flex justify-between text-[10px] font-bold">
-                                <span className="text-white/40">Syllabus Progress</span>
-                                <span className="text-white/95">{course.progress}%</span>
+                                <span className="text-white/45">Syllabus Progress</span>
+                                <span className="text-white/95 font-mono">{course.progress}%</span>
                               </div>
-                              <div className="h-1.5 w-full bg-white/[0.05] rounded-full overflow-hidden">
+                              <div className="h-1.5 w-full bg-white/[0.06] rounded-full overflow-hidden">
                                 <motion.div 
                                   initial={{ width: 0 }}
                                   whileInView={{ width: `${course.progress}%` }}
                                   viewport={{ once: true }}
-                                  transition={{ duration: 0.8, ease: "easeOut" }}
-                                  className="h-full bg-gradient-to-r from-indigo-500 to-emerald-400 rounded-full shadow-[0_0_12px_rgba(99,102,241,0.5)]"
+                                  transition={{ duration: 0.7, ease: "easeOut" }}
+                                  className="h-full bg-gradient-to-r from-indigo-500 to-emerald-400 rounded-full"
                                 />
                               </div>
                             </div>
 
-                            {/* Enter Course button */}
-                            <motion.button
-                              whileHover={{ scale: 1.02, y: -1 }}
-                              whileTap={{ scale: 0.98 }}
-                              onClick={() => setSelectedCourseId(course.id)}
-                              className="w-full py-2.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl font-bold text-xs shadow-lg shadow-indigo-500/10 hover:shadow-indigo-500/20 transition-all text-center flex items-center justify-center gap-2"
+                            {/* Enter Course button (stops propagation so card click + button click never double-fire) */}
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setSelectedCourseId(course.id);
+                              }}
+                              className="w-full py-2 bg-indigo-600 group-hover:bg-indigo-500 text-white rounded-xl font-bold text-xs shadow-md shadow-indigo-500/15 transition-all text-center flex items-center justify-center gap-1.5 cursor-pointer"
                             >
-                              <span>Join Class</span>
-                              <ArrowRight size={13} />
-                            </motion.button>
+                              <span>Enter Course</span>
+                              <ArrowRight size={13} className="group-hover:translate-x-0.5 transition-transform" />
+                            </button>
                           </div>
                         </div>
                       </motion.div>
@@ -6470,7 +6483,7 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                             <CourseCoverImage
                               src={req.thumbnail}
                               alt={req.title}
-                              heightClass="h-40"
+                              aspectClass="aspect-[16/10]"
                               roundedClass="rounded-none"
                               className="border-0 border-b border-white/[0.05]"
                               imgClassName="opacity-85"
@@ -7311,7 +7324,7 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                                   <CourseCoverImage
                                     src={course.thumbnail}
                                     alt={course.title}
-                                    heightClass="h-44 sm:h-48"
+                                    aspectClass="aspect-[16/10]"
                                     roundedClass="rounded-2xl"
                                   >
                                     {/* Grade badge overlay */}

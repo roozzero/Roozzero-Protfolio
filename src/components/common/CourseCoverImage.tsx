@@ -4,6 +4,7 @@ import { BookOpen } from "lucide-react";
 interface CourseCoverImageProps {
   src?: string | null;
   alt: string;
+  aspectClass?: string;
   heightClass?: string;
   roundedClass?: string;
   className?: string;
@@ -14,17 +15,20 @@ interface CourseCoverImageProps {
 
 /**
  * Consistent, cross-browser course cover image container.
- * Uses an explicit height frame with an absolute-positioned flex wrapper so
- * `object-contain object-center` never collapses into a top strip or crops artwork.
+ * Uses an explicit aspect-ratio frame (default 16:10) with a subtle blurred ambient fill
+ * behind a full-frame centered `object-contain object-center` foreground image so every
+ * aspect ratio (landscape, portrait, square, wide banner) renders centered, uncropped,
+ * unstretched, and visually balanced without collapsing into a narrow top strip.
  */
 export const CourseCoverImage: React.FC<CourseCoverImageProps> = ({
   src,
   alt,
-  heightClass = "h-48 sm:h-52",
+  aspectClass = "aspect-[16/10]",
+  heightClass = "",
   roundedClass = "rounded-2xl",
   className = "",
   imgClassName = "",
-  paddingClass = "p-2",
+  paddingClass = "",
   children
 }) => {
   const [hasError, setHasError] = useState(false);
@@ -34,26 +38,48 @@ export const CourseCoverImage: React.FC<CourseCoverImageProps> = ({
   }, [src]);
 
   const showImage = Boolean(src && src.trim() && !hasError);
+  const sizingClass = heightClass ? heightClass : aspectClass;
 
   return (
     <div
-      className={`relative w-full ${heightClass} ${roundedClass} bg-[#0d0d14] border border-white/5 overflow-hidden shrink-0 ${className}`}
+      data-course-cover-frame="true"
+      className={`relative w-full ${sizingClass} ${roundedClass} bg-[#090a12] border border-white/[0.06] overflow-hidden shrink-0 ${className}`}
     >
-      <div className={`absolute inset-0 flex items-center justify-center ${paddingClass}`}>
-        {showImage ? (
+      {showImage ? (
+        <>
+          {/* Subtle ambient color fill prevents stark empty dark voids on portrait/square/wide banners */}
           <img
             src={src!}
-            alt={alt}
+            alt=""
+            aria-hidden="true"
             referrerPolicy="no-referrer"
-            onError={() => setHasError(true)}
-            className={`w-full h-full object-contain object-center select-none ${imgClassName}`}
+            className="absolute inset-0 z-0 block w-full h-full object-cover object-center scale-110 blur-2xl opacity-35 saturate-125 pointer-events-none select-none"
           />
-        ) : (
-          <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-[#0f101a] to-[#06060b] text-white/20 rounded-xl">
-            <BookOpen size={36} className="stroke-[1.25]" />
+          <div
+            aria-hidden="true"
+            className="absolute inset-0 z-0 bg-[#07080f]/45 pointer-events-none"
+          />
+
+          {/* Primary uncropped, centered course artwork */}
+          <div
+            className={`absolute inset-0 z-[1] flex items-center justify-center overflow-hidden ${paddingClass}`}
+          >
+            <img
+              data-course-cover-img="true"
+              src={src!}
+              alt={alt}
+              referrerPolicy="no-referrer"
+              onError={() => setHasError(true)}
+              className={`block w-full h-full object-contain object-center select-none ${imgClassName}`}
+            />
           </div>
-        )}
-      </div>
+        </>
+      ) : (
+        <div className="absolute inset-0 z-[1] flex items-center justify-center bg-gradient-to-br from-[#0f101a] to-[#06060b] text-white/20">
+          <BookOpen size={36} className="stroke-[1.25]" />
+        </div>
+      )}
+
       {children}
     </div>
   );

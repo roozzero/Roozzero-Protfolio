@@ -1996,6 +1996,274 @@ router.put("/certificates/:id/status", async (req: Request, res: Response) => {
 });
 
 // -------------------------------------------------------------
+// ADMIN NOTIFICATIONS (Active / Unread / Deleted + Soft Delete & Restore)
+// -------------------------------------------------------------
+
+async function getAdminNotificationCounts(adminId: string) {
+  const [rows]: [any[], any] = await query(
+    `SELECT
+       COALESCE(is_read, 0) as is_read,
+       COALESCE(read_status, 0) as read_status,
+       read_at,
+       COALESCE(is_deleted, 0) as is_deleted,
+       deleted_at
+     FROM notifications
+     WHERE user_id = ? OR recipient_id = ?`,
+    [adminId, adminId]
+  );
+
+  let active = 0;
+  let unread = 0;
+  let deleted = 0;
+
+  for (const n of rows || []) {
+    const isDeleted = Boolean(Number(n.is_deleted) === 1 || n.deleted_at);
+    if (isDeleted) {
+      deleted++;
+      continue;
+    }
+    active++;
+    const isRead = Boolean(
+      Number(n.is_read) === 1 ||
+      Number(n.read_status) === 1 ||
+      String(n.read_status || "").toLowerCase() === "read" ||
+      n.read_at
+    );
+    if (!isRead) unread++;
+  }
+
+  return { active, unread, deleted };
+}
+
+// GET /api/admin/notifications?filter=all|unread|deleted
+router.get("/notifications", async (req: Request, res: Response) => {
+  try {
+    const adminId = req.user!.id;
+    const rawFilter = String(req.query.filter || "all").toLowerCase();
+    const filter = rawFilter === "unread" || rawFilter === "deleted" ? rawFilter : "all";
+
+    let whereSql = "(n.user_id = ? OR n.recipient_id = ?)";
+    if (filter === "deleted") {
+      whereSql += " AND (COALESCE(n.is_deleted, 0) = 1 OR n.deleted_at IS NOT NULL)";
+    } else if (filter === "unread") {
+      whereSql += " AND COALESCE(n.is_deleted, 0) = 0 AND n.deleted_at IS NULL AND COALESCE(n.is_read, 0) = 0 AND COALESCE(n.read_status, 0) = 0 AND n.read_at IS NULL";
+    } else {
+      whereSql += " AND COALESCE(n.is_deleted, 0) = 0 AND n.deleted_at IS NULL";
+    }
+
+    const orderSql =
+      filter === "deleted"
+        ? "ORDER BY n.deleted_at DESC, n.created_at DESC"
+        : "ORDER BY n.created_at DESC";
+
+    const [rows]: [any[], any] = await query(
+      `SELECT n.id, n.user_id, n.recipient_id, n.type, n.title, n.message, n.link,
+              COALESCE(n.is_read, 0) as is_read,
+              COALESCE(n.read_status, 0) as read_status,
+              n.read_at, n.priority, n.created_at,
+              COALESCE(n.is_deleted, 0) as is_deleted,
+              n.deleted_at, n.deleted_by,
+              du.name as deleted_by_name
+       FROM notifications n
+       LEFT JOIN users du ON n.deleted_by = du.id
+       WHERE ${whereSql}
+       ${orderSql}
+       LIMIT 150`,
+      [adminId, adminId]
+    );
+
+    const formatted = (rows || []).map((n: any) => {
+      const isReadBool = Boolean(
+        Number(n.is_read) === 1 ||
+        Number(n.read_status) === 1 ||
+        String(n.read_status || "").toLowerCase() === "read" ||
+        n.read_at
+      );
+      const isDeletedBool = Boolean(Number(n.is_deleted) === 1 || n.deleted_at);
+      return {
+        id: String(n.id),
+        userId: n.user_id || n.recipient_id,
+        type: n.type || "System",
+        title: n.title || "Notification",
+        message: n.message || "",
+        link: n.link || "",
+        priority: n.priority || "Medium",
+        isRead: isReadBool,
+        readAt: n.read_at || null,
+        isDeleted: isDeletedBool,
+        deletedAt: n.deleted_at || null,
+        deletedBy: n.deleted_by || null,
+        deletedByName: n.deleted_by_name || null,
+        createdAt: n.created_at
+      };
+    });
+
+    const counts = await getAdminNotificationCounts(adminId);
+
+    return res.json({
+      success: true,
+      data: formatted,
+      counts,
+      unreadCount: counts.unread
+    });
+  } catch (err: any) {
+    console.error("[Admin Get Notifications Error]:", err);
+    return res.status(500).json({ success: false, error: { code: "SERVER_ERROR", message: err.message } });
+  }
+});
+
+// PATCH /api/admin/notifications/read-all
+router.patch("/notifications/read-all", async (req: Request, res: Response) => {
+  try {
+    const adminId = req.user!.id;
+    await query(
+      `UPDATE notifications
+       SET is_read = 1, read_status = 1, read_at = NOW()
+       WHERE (user_id = ? OR recipient_id = ?)
+         AND COALESCE(is_deleted, 0) = 0
+         AND deleted_at IS NULL
+         AND (COALESCE(is_read, 0) = 0 OR COALESCE(read_status, 0) = 0 OR read_at IS NULL)`,
+      [adminId, adminId]
+    );
+
+    const counts = await getAdminNotificationCounts(adminId);
+    return res.json({
+      success: true,
+      counts,
+      unreadCount: counts.unread,
+      message: "All active notifications marked as read."
+    });
+  } catch (err: any) {
+    console.error("[Admin Mark All Notifications Read Error]:", err);
+    return res.status(500).json({ success: false, error: { code: "SERVER_ERROR", message: err.message } });
+  }
+});
+
+// PATCH /api/admin/notifications/:id/read
+router.patch("/notifications/:id/read", async (req: Request, res: Response) => {
+  try {
+    const adminId = req.user!.id;
+    const { id } = req.params;
+
+    const [existing]: [any[], any] = await query(
+      `SELECT id FROM notifications
+       WHERE id = ? AND (user_id = ? OR recipient_id = ?)
+         AND COALESCE(is_deleted, 0) = 0 AND deleted_at IS NULL
+       LIMIT 1`,
+      [id, adminId, adminId]
+    );
+    if (existing.length === 0) {
+      return res.status(404).json({
+        success: false,
+        error: { code: "NOT_FOUND", message: "Active notification not found." }
+      });
+    }
+
+    await query(
+      `UPDATE notifications
+       SET is_read = 1, read_status = 1, read_at = NOW()
+       WHERE id = ? AND (user_id = ? OR recipient_id = ?)`,
+      [id, adminId, adminId]
+    );
+
+    const counts = await getAdminNotificationCounts(adminId);
+    return res.json({
+      success: true,
+      data: { id: String(id), isRead: true },
+      counts,
+      unreadCount: counts.unread,
+      message: "Notification marked as read."
+    });
+  } catch (err: any) {
+    console.error("[Admin Mark Notification Read Error]:", err);
+    return res.status(500).json({ success: false, error: { code: "SERVER_ERROR", message: err.message } });
+  }
+});
+
+// DELETE /api/admin/notifications/:id (Soft-delete, preserves read/unread status)
+router.delete("/notifications/:id", async (req: Request, res: Response) => {
+  try {
+    const adminId = req.user!.id;
+    const { id } = req.params;
+
+    const [existing]: [any[], any] = await query(
+      `SELECT id, COALESCE(is_deleted, 0) as is_deleted, deleted_at
+       FROM notifications
+       WHERE id = ? AND (user_id = ? OR recipient_id = ?)
+       LIMIT 1`,
+      [id, adminId, adminId]
+    );
+    if (existing.length === 0) {
+      return res.status(404).json({
+        success: false,
+        error: { code: "NOT_FOUND", message: "Notification not found." }
+      });
+    }
+
+    await query(
+      `UPDATE notifications
+       SET is_deleted = 1, deleted_at = NOW(), deleted_by = ?
+       WHERE id = ? AND (user_id = ? OR recipient_id = ?)`,
+      [adminId, id, adminId, adminId]
+    );
+
+    const counts = await getAdminNotificationCounts(adminId);
+    return res.json({
+      success: true,
+      data: { id: String(id), isDeleted: true },
+      counts,
+      unreadCount: counts.unread,
+      message: "Notification moved to Deleted Notifications."
+    });
+  } catch (err: any) {
+    console.error("[Admin Soft-Delete Notification Error]:", err);
+    return res.status(500).json({ success: false, error: { code: "SERVER_ERROR", message: err.message } });
+  }
+});
+
+// PATCH /api/admin/notifications/:id/restore (Restore soft-deleted notification with original read state preserved)
+router.patch("/notifications/:id/restore", async (req: Request, res: Response) => {
+  try {
+    const adminId = req.user!.id;
+    const { id } = req.params;
+
+    const [existing]: [any[], any] = await query(
+      `SELECT id
+       FROM notifications
+       WHERE id = ? AND (user_id = ? OR recipient_id = ?)
+         AND (COALESCE(is_deleted, 0) = 1 OR deleted_at IS NOT NULL)
+       LIMIT 1`,
+      [id, adminId, adminId]
+    );
+    if (existing.length === 0) {
+      return res.status(404).json({
+        success: false,
+        error: { code: "NOT_FOUND", message: "Deleted notification not found." }
+      });
+    }
+
+    await query(
+      `UPDATE notifications
+       SET is_deleted = 0, deleted_at = NULL, deleted_by = NULL
+       WHERE id = ? AND (user_id = ? OR recipient_id = ?)`,
+      [id, adminId, adminId]
+    );
+
+    const counts = await getAdminNotificationCounts(adminId);
+    return res.json({
+      success: true,
+      data: { id: String(id), isDeleted: false },
+      counts,
+      unreadCount: counts.unread,
+      message: "Notification restored to active notifications."
+    });
+  } catch (err: any) {
+    console.error("[Admin Restore Notification Error]:", err);
+    return res.status(500).json({ success: false, error: { code: "SERVER_ERROR", message: err.message } });
+  }
+});
+
+// -------------------------------------------------------------
 // GET /api/admin/announcements
 // -------------------------------------------------------------
 router.get("/announcements", async (req: Request, res: Response) => {

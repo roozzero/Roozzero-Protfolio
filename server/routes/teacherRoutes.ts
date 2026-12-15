@@ -3396,7 +3396,12 @@ router.get("/tickets", async (req: Request, res: Response) => {
     const isSuperAdmin = req.user!.roleName === "Administrator" || req.user!.roleName === "admin";
     const courseIdFilter = req.query.courseId ? String(req.query.courseId) : null;
     const statusFilter = req.query.status ? String(req.query.status) : null;
-    const ticketTypeFilter = req.query.ticketType ? String(req.query.ticketType) : "all";
+    const priorityFilter = req.query.priority ? String(req.query.priority) : null;
+    const categoryFilter = req.query.category ? String(req.query.category) : null;
+    const rawTicketType = req.query.ticketType ? String(req.query.ticketType) : "all";
+    // When querying tickets for a specific course workspace, NEVER include global teacher_support tickets
+    const ticketTypeFilter =
+      courseIdFilter && courseIdFilter !== "all" ? "student_course" : rawTicketType;
 
     let sql = `
       SELECT t.*, c.title as course_title,
@@ -3432,6 +3437,14 @@ router.get("/tickets", async (req: Request, res: Response) => {
     if (statusFilter && statusFilter !== "all") {
       sql += " AND t.status = ?";
       params.push(statusFilter);
+    }
+    if (priorityFilter && priorityFilter !== "all") {
+      sql += " AND COALESCE(t.priority, 'Normal') = ?";
+      params.push(priorityFilter);
+    }
+    if (categoryFilter && categoryFilter !== "all") {
+      sql += " AND COALESCE(t.category, 'General') = ?";
+      params.push(categoryFilter);
     }
     sql += " ORDER BY t.last_message_at DESC, t.created_at DESC";
 

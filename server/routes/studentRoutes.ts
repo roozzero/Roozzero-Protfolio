@@ -1187,7 +1187,9 @@ router.get("/notifications", async (req: Request, res: Response) => {
               COALESCE(read_status, 0) as read_status,
               read_at, priority, created_at
        FROM notifications
-       WHERE user_id = ? OR recipient_id = ?
+       WHERE (user_id = ? OR recipient_id = ?)
+         AND COALESCE(is_deleted, 0) = 0
+         AND deleted_at IS NULL
        ORDER BY created_at DESC
        LIMIT 100`,
       [userId, userId]
@@ -1230,7 +1232,7 @@ router.patch("/notifications/read-all", async (req: Request, res: Response) => {
   try {
     const userId = req.user!.id;
     await query(
-      "UPDATE notifications SET is_read = 1, read_status = 1, read_at = NOW() WHERE (user_id = ? OR recipient_id = ?) AND (COALESCE(is_read, 0) = 0 OR COALESCE(read_status, 0) = 0 OR read_at IS NULL)",
+      "UPDATE notifications SET is_read = 1, read_status = 1, read_at = NOW() WHERE (user_id = ? OR recipient_id = ?) AND COALESCE(is_deleted, 0) = 0 AND deleted_at IS NULL AND (COALESCE(is_read, 0) = 0 OR COALESCE(read_status, 0) = 0 OR read_at IS NULL)",
       [userId, userId]
     );
     return res.json({
@@ -1254,7 +1256,7 @@ router.patch("/notifications/:id/read", async (req: Request, res: Response) => {
     const userId = req.user!.id;
 
     const [existing]: [any[], any] = await query(
-      "SELECT id FROM notifications WHERE id = ? AND (user_id = ? OR recipient_id = ?) LIMIT 1",
+      "SELECT id FROM notifications WHERE id = ? AND (user_id = ? OR recipient_id = ?) AND COALESCE(is_deleted, 0) = 0 AND deleted_at IS NULL LIMIT 1",
       [id, userId, userId]
     );
     if (existing.length === 0) {
@@ -1270,7 +1272,7 @@ router.patch("/notifications/:id/read", async (req: Request, res: Response) => {
     );
 
     const [unreadRows]: [any[], any] = await query(
-      "SELECT COUNT(*) as count FROM notifications WHERE (user_id = ? OR recipient_id = ?) AND COALESCE(is_read, 0) = 0 AND read_at IS NULL",
+      "SELECT COUNT(*) as count FROM notifications WHERE (user_id = ? OR recipient_id = ?) AND COALESCE(is_deleted, 0) = 0 AND deleted_at IS NULL AND COALESCE(is_read, 0) = 0 AND read_at IS NULL",
       [userId, userId]
     );
     const unreadCount = Number(unreadRows[0]?.count || 0);

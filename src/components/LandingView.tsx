@@ -902,22 +902,22 @@ export default function LandingView({
                       <CourseCoverImage
                         src={cls.courseImage}
                         alt={courseTitle}
-                        heightClass="h-48 sm:h-56"
+                        aspectClass="aspect-[16/10]"
                         roundedClass="rounded-2xl"
                         className="mb-6 border border-white/[0.06] shadow-md"
                         imgClassName="group-hover:scale-[1.02] transition-transform duration-500"
                       >
-                        <div className="absolute inset-0 bg-gradient-to-t from-black/65 via-transparent to-transparent pointer-events-none" />
+                        <div className="absolute inset-0 z-[2] bg-gradient-to-t from-black/65 via-transparent to-transparent pointer-events-none" />
                         
                         {/* Status Badge */}
-                        <div className="absolute top-3 left-3">
+                        <div className="absolute top-3 left-3 z-10">
                           <span className="px-3 py-1 rounded-full bg-black/60 border border-white/10 text-emerald-400 font-mono text-[10px] tracking-wider uppercase backdrop-blur-md">
                             Active Curriculum
                           </span>
                         </div>
 
                         {/* Price Badge */}
-                        <div className="absolute top-3 right-3">
+                        <div className="absolute top-3 right-3 z-10">
                           <span className="px-3 py-1 rounded-full bg-emerald-500/90 text-black font-sans font-bold text-xs tracking-tight shadow-lg">
                             {coursePrice}
                           </span>

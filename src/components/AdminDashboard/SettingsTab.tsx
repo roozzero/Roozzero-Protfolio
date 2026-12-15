@@ -1,28 +1,26 @@
 import React, { useState, useEffect, useRef } from "react";
 import { motion, AnimatePresence } from "motion/react";
-import { 
-  User, 
-  ClipboardList, 
-  Palette, 
-  Shield, 
-  Camera, 
-  Trash2, 
-  RefreshCw, 
-  Lock, 
-  Mail, 
-  Phone, 
-  Save, 
-  Eye, 
-  EyeOff, 
-  CheckCircle2, 
-  AlertCircle, 
-  Moon, 
-  Sun, 
-  Monitor, 
-  Key, 
+import {
+  User,
+  Palette,
+  Shield,
+  Camera,
+  Trash2,
+  Lock,
+  Mail,
+  Phone,
+  Save,
+  Eye,
+  EyeOff,
+  CheckCircle2,
+  AlertCircle,
+  Moon,
+  Sun,
+  Monitor,
+  Key,
   Settings,
   Clock,
-  Check
+  Sliders
 } from "lucide-react";
 import { adminApi } from "../../lib/api";
 
@@ -46,28 +44,31 @@ interface AdminSettingsTabProps {
   showCustomToast: (msg: string, type?: "success" | "info" | "warning") => void;
 }
 
+type SettingsSection = "Account" | "Appearance" | "Security";
+
+const ADMIN_THEME_KEY = "roozzero_admin_theme";
+const ADMIN_DENSITY_KEY = "roozzero_admin_density";
+
 export default function SettingsTab({
   profile,
   onSaveProfile,
-  showCustomToast,
+  showCustomToast
 }: AdminSettingsTabProps) {
-  const [settingsActiveTab, setSettingsActiveTab] = useState<"Account" | "Profile" | "Appearance" | "Security">("Account");
+  const [activeSection, setActiveSection] = useState<SettingsSection>("Account");
 
-  // Split name into first and last name
   const nameParts = (profile.name || "").split(" ");
   const initialFirstName = nameParts[0] || "";
   const initialLastName = nameParts.slice(1).join(" ") || "";
 
-  // Account State
+  // Account & Profile State
   const [firstName, setFirstName] = useState(initialFirstName);
   const [lastName, setLastName] = useState(initialLastName);
   const [username, setUsername] = useState(profile.username || "admin");
   const [email, setEmail] = useState(profile.email || "admin@roozzero.info");
   const [phone, setPhone] = useState((profile.phone || "").replace(/^\+98\s?/, ""));
-  const [accountSubmittedErrors, setAccountSubmittedErrors] = useState<Record<string, string>>({});
+  const [accountErrors, setAccountErrors] = useState<Record<string, string>>({});
   const [isSavingAccount, setIsSavingAccount] = useState(false);
 
-  // Profile State
   const [profilePic, setProfilePic] = useState<string>(profile.photo || profile.avatarUrl || "");
   const [bio, setBio] = useState(profile.bio || "");
   const [department, setDepartment] = useState(profile.department || "LMS Administration");
@@ -80,9 +81,26 @@ export default function SettingsTab({
   const [isSavingProfileData, setIsSavingProfileData] = useState(false);
   const bioTextareaRef = useRef<HTMLTextAreaElement>(null);
 
-  // Appearance State
-  const [theme, setTheme] = useState<"dark" | "light" | "system">((profile.theme as any) || "dark");
-  const [density, setDensity] = useState<"comfortable" | "compact">("comfortable");
+  // Appearance State (persisted in localStorage and applied consistently)
+  const [theme, setTheme] = useState<"dark" | "light" | "system">(() => {
+    try {
+      const saved = localStorage.getItem(ADMIN_THEME_KEY);
+      if (saved === "dark" || saved === "light" || saved === "system") return saved;
+    } catch {
+      // ignore
+    }
+    return (profile.theme as any) || "dark";
+  });
+
+  const [density, setDensity] = useState<"comfortable" | "compact">(() => {
+    try {
+      const saved = localStorage.getItem(ADMIN_DENSITY_KEY);
+      if (saved === "comfortable" || saved === "compact") return saved;
+    } catch {
+      // ignore
+    }
+    return "comfortable";
+  });
 
   // Security State
   const [currentPassword, setCurrentPassword] = useState("");
@@ -93,11 +111,10 @@ export default function SettingsTab({
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [isChangingPassword, setIsChangingPassword] = useState(false);
   const [passwordError, setPasswordError] = useState<string | null>(null);
-  const [twoFactorEnabled, setTwoFactorEnabled] = useState(false);
   const [loginHistory, setLoginHistory] = useState<any[]>([]);
   const [isLoadingHistory, setIsLoadingHistory] = useState(false);
 
-  // Synchronize incoming profile changes
+  // Sync incoming profile prop changes
   useEffect(() => {
     if (profile) {
       const parts = (profile.name || "").split(" ");
@@ -114,22 +131,50 @@ export default function SettingsTab({
     }
   }, [profile]);
 
-  // Load login history for security tab
+  // Apply persisted theme choice
+  const applyThemePreference = (nextTheme: "dark" | "light" | "system") => {
+    setTheme(nextTheme);
+    try {
+      localStorage.setItem(ADMIN_THEME_KEY, nextTheme);
+    } catch {
+      // ignore
+    }
+    const prefersLight =
+      nextTheme === "light" ||
+      (nextTheme === "system" &&
+        typeof window !== "undefined" &&
+        window.matchMedia?.("(prefers-color-scheme: light)").matches);
+    document.documentElement.classList.toggle("theme-light", Boolean(prefersLight));
+    showCustomToast(`Interface theme saved (${nextTheme}).`, "success");
+  };
+
+  const applyDensityPreference = (nextDensity: "comfortable" | "compact") => {
+    setDensity(nextDensity);
+    try {
+      localStorage.setItem(ADMIN_DENSITY_KEY, nextDensity);
+    } catch {
+      // ignore
+    }
+    document.documentElement.dataset.adminDensity = nextDensity;
+    showCustomToast(`Layout density saved (${nextDensity}).`, "success");
+  };
+
+  // Load real login history on Security tab
   useEffect(() => {
-    if (settingsActiveTab === "Security") {
+    if (activeSection === "Security") {
       setIsLoadingHistory(true);
-      adminApi.getLoginHistory()
+      adminApi
+        .getLoginHistory()
         .then((res) => {
           if (res.success && Array.isArray(res.data)) {
-            setLoginHistory(res.data.slice(0, 5));
+            setLoginHistory(res.data.slice(0, 8));
           }
         })
         .catch(() => {})
         .finally(() => setIsLoadingHistory(false));
     }
-  }, [settingsActiveTab]);
+  }, [activeSection]);
 
-  // Handle Photo Upload
   const handlePhotoUpload = async (file: File) => {
     setPhotoError(null);
     if (!file.type.match(/^image\/(jpeg|jpg|png|webp)$/)) {
@@ -142,13 +187,13 @@ export default function SettingsTab({
     }
 
     setIsPhotoUploading(true);
-    setPhotoUploadProgress(20);
+    setPhotoUploadProgress(25);
 
     const formData = new FormData();
     formData.append("avatar", file);
 
     try {
-      setPhotoUploadProgress(60);
+      setPhotoUploadProgress(65);
       const res = await adminApi.uploadAvatar(formData);
       setPhotoUploadProgress(100);
 
@@ -160,19 +205,18 @@ export default function SettingsTab({
           photo: uploadedUrl,
           avatarUrl: uploadedUrl
         });
-        showCustomToast("Profile photo updated and saved to database!", "success");
+        showCustomToast("Profile photo updated and saved to database.", "success");
       } else {
         setPhotoError("Failed to upload photo. Please try again.");
       }
     } catch (err: any) {
-      setPhotoError(err.message || "Failed to upload photo.");
+      setPhotoError(err?.message || "Failed to upload photo.");
     } finally {
       setIsPhotoUploading(false);
       setPhotoUploadProgress(0);
     }
   };
 
-  // Handle Photo Remove
   const handleRemovePhoto = async () => {
     try {
       await adminApi.removeAvatar();
@@ -184,11 +228,10 @@ export default function SettingsTab({
       });
       showCustomToast("Profile photo removed successfully.", "info");
     } catch (err: any) {
-      showCustomToast(err.message || "Failed to remove photo.", "warning");
+      showCustomToast(err?.message || "Failed to remove photo.", "warning");
     }
   };
 
-  // Handle Account Info Save
   const handleSaveAccount = async (e: React.FormEvent) => {
     e.preventDefault();
     const errors: Record<string, string> = {};
@@ -199,11 +242,11 @@ export default function SettingsTab({
     if (!email.trim() || !/\S+@\S+\.\S+/.test(email)) errors.email = "Valid email address is required.";
 
     if (Object.keys(errors).length > 0) {
-      setAccountSubmittedErrors(errors);
+      setAccountErrors(errors);
       return;
     }
 
-    setAccountSubmittedErrors({});
+    setAccountErrors({});
     setIsSavingAccount(true);
 
     const fullName = `${firstName.trim()} ${lastName.trim()}`;
@@ -225,16 +268,15 @@ export default function SettingsTab({
           email: email.trim().toLowerCase(),
           phone: formattedPhone
         });
-        showCustomToast("Account credentials updated and stored in database!", "success");
+        showCustomToast("Account details saved to database.", "success");
       }
     } catch (err: any) {
-      showCustomToast(err.message || "Failed to update account information.", "warning");
+      showCustomToast(err?.message || "Failed to update account information.", "warning");
     } finally {
       setIsSavingAccount(false);
     }
   };
 
-  // Handle Profile Metadata Save
   const handleSaveProfileMetadata = async (e: React.FormEvent) => {
     e.preventDefault();
     setIsSavingProfileData(true);
@@ -255,16 +297,15 @@ export default function SettingsTab({
           specialization: specialization.trim(),
           titlePrefix: titlePrefix.trim()
         });
-        showCustomToast("Public administrator metadata updated in database!", "success");
+        showCustomToast("Profile details saved to database.", "success");
       }
     } catch (err: any) {
-      showCustomToast(err.message || "Failed to update profile metadata.", "warning");
+      showCustomToast(err?.message || "Failed to update profile metadata.", "warning");
     } finally {
       setIsSavingProfileData(false);
     }
   };
 
-  // Handle Password Change
   const handleChangePassword = async (e: React.FormEvent) => {
     e.preventDefault();
     setPasswordError(null);
@@ -289,438 +330,402 @@ export default function SettingsTab({
         setCurrentPassword("");
         setNewPassword("");
         setConfirmPassword("");
-        showCustomToast("Password successfully changed and secured in database!", "success");
+        showCustomToast("Password updated successfully.", "success");
       }
     } catch (err: any) {
-      setPasswordError(err.message || "Failed to update password. Please check your current password.");
+      setPasswordError(err?.message || "Failed to update password. Please verify your current password.");
     } finally {
       setIsChangingPassword(false);
     }
   };
 
+  const initials = `${firstName.slice(0, 1).toUpperCase() || "A"}${lastName.slice(0, 1).toUpperCase() || "D"}`;
+
   return (
     <div className="space-y-6 animate-fade-in pb-10 w-full font-sans text-left" dir="ltr">
-      
-      {/* Settings Header (Matching Student Dashboard design language) */}
-      <div className="space-y-1.5 text-left pb-2">
-        <span className="text-[10px] text-indigo-400 font-bold uppercase tracking-wider block font-mono">
-          System Administration Hub
-        </span>
-        <h2 className="font-sans text-xl sm:text-2xl font-black text-white tracking-tight flex items-center gap-2">
-          <Settings className="text-indigo-400" size={24} />
-          <span>Administrator Settings</span>
-        </h2>
-        <p className="text-xs text-white/40 leading-relaxed">
-          Manage your authoritative administrator credentials, upload profile display photos, customize dashboard visual ergonomics, and review system access logs.
-        </p>
+      {/* Full-Width Page Header */}
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-4 border-b border-white/[0.06]">
+        <div className="space-y-1">
+          <span className="text-[10px] text-indigo-400 font-bold uppercase tracking-wider block font-mono">
+            System Administration
+          </span>
+          <h2 className="font-sans text-xl sm:text-2xl font-black text-white tracking-tight flex items-center gap-2.5">
+            <Settings className="text-indigo-400" size={22} />
+            <span>Administrator Settings</span>
+          </h2>
+          <p className="text-xs text-white/45 leading-relaxed">
+            Configure your account identity, profile photo, interface appearance, password security, and session audit history.
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2.5 px-3.5 py-2 rounded-2xl bg-[#08080c] border border-white/[0.06] shrink-0">
+          <div className="h-8 w-8 rounded-full bg-indigo-500/20 border border-indigo-500/30 flex items-center justify-center overflow-hidden shrink-0">
+            {profilePic ? (
+              <img src={profilePic} alt="Admin Avatar" className="h-full w-full object-cover" />
+            ) : (
+              <span className="text-[11px] font-black text-indigo-300">{initials}</span>
+            )}
+          </div>
+          <div className="text-left">
+            <p className="text-xs font-bold text-white leading-tight">{firstName} {lastName}</p>
+            <p className="text-[10px] font-mono text-white/45">{email}</p>
+          </div>
+        </div>
       </div>
 
-      {/* Sub-tab Navigation (Pixel-perfect match with Student Panel) */}
-      <div className="sticky top-0 z-20 backdrop-blur-md bg-[#040407]/80 py-3 border-b border-white/[0.04] overflow-x-auto scrollbar-none flex items-center gap-1.5 transition-all">
+      {/* Horizontal Underline Section Navigation (Aligned with Academy Workspace Style) */}
+      <div className="flex border-b border-white/[0.06] gap-6 text-xs overflow-x-auto scrollbar-none">
         {[
-          { id: "Account" as const, label: "Account", icon: User },
-          { id: "Profile" as const, label: "Profile", icon: ClipboardList },
-          { id: "Appearance" as const, label: "Appearance", icon: Palette },
-          { id: "Security" as const, label: "Security", icon: Shield }
+          { id: "Account" as const, label: "Account & Profile", icon: User },
+          { id: "Appearance" as const, label: "Appearance & Interface", icon: Palette },
+          { id: "Security" as const, label: "Security & Sessions", icon: Shield }
         ].map((tab) => {
-          const isActive = settingsActiveTab === tab.id;
-          const TabIcon = tab.icon;
+          const isActive = activeSection === tab.id;
+          const IconComp = tab.icon;
           return (
             <button
               key={tab.id}
-              onClick={() => setSettingsActiveTab(tab.id)}
-              className="relative px-4 py-2.5 rounded-xl text-xs font-bold tracking-wide transition-all shrink-0 cursor-pointer flex items-center gap-2"
-              style={{ WebkitTapHighlightColor: "transparent" }}
+              type="button"
+              onClick={() => setActiveSection(tab.id)}
+              className={`pb-3 font-bold tracking-wide transition-all relative flex items-center gap-2 whitespace-nowrap cursor-pointer shrink-0 ${
+                isActive ? "text-indigo-400" : "text-white/45 hover:text-white"
+              }`}
             >
-              {isActive && (
-                <motion.div
-                  layoutId="activeAdminSettingsTabIndicator"
-                  className="absolute inset-0 bg-indigo-600 rounded-xl shadow-lg shadow-indigo-600/20"
-                  transition={{ type: "spring", stiffness: 380, damping: 30 }}
-                />
-              )}
-              <TabIcon size={14} className={`relative z-10 ${isActive ? "text-white" : "text-white/40"}`} />
-              <span className={`relative z-10 transition-colors duration-200 ${isActive ? "text-white" : "text-white/40 hover:text-white/80"}`}>
-                {tab.label}
-              </span>
+              <IconComp size={14} />
+              <span>{tab.label}</span>
+              {isActive && <div className="absolute bottom-0 left-0 right-0 h-[2px] bg-indigo-400" />}
             </button>
           );
         })}
       </div>
 
-      {/* Tab Content Panels */}
+      {/* Section Body — Full Width Multi-Column Responsive Grids */}
       <AnimatePresence mode="wait">
         <motion.div
-          key={settingsActiveTab}
-          initial={{ opacity: 0, y: 10 }}
+          key={activeSection}
+          initial={{ opacity: 0, y: 8 }}
           animate={{ opacity: 1, y: 0 }}
-          exit={{ opacity: 0, y: -10 }}
-          transition={{ duration: 0.2 }}
-          className="space-y-6"
+          exit={{ opacity: 0, y: -8 }}
+          transition={{ duration: 0.18 }}
+          className="w-full"
         >
-
-          {/* 1. ACCOUNT TAB */}
-          {settingsActiveTab === "Account" && (
-            <div className="w-full bg-[#08080c] border border-white/[0.06] rounded-3xl p-6 md:p-8 space-y-6 shadow-2xl relative overflow-hidden text-left font-sans">
-              <div className="absolute -right-20 -top-20 w-44 h-44 bg-indigo-500/[0.02] rounded-full blur-3xl" />
-              
-              <div className="border-b border-white/[0.05] pb-4 flex items-center justify-between">
-                <div className="space-y-1">
-                  <h3 className="font-sans text-base font-black text-white">Administrator Account Identifiers</h3>
-                  <p className="text-xs text-white/40">Update your primary administrative contact and sign-in handle</p>
-                </div>
-                <span className="text-[9px] font-bold uppercase tracking-wider text-indigo-400 bg-indigo-500/5 px-2.5 py-1 rounded-full border border-indigo-500/10 font-mono">
-                  Master Authority
-                </span>
-              </div>
-
-              <form onSubmit={handleSaveAccount} className="space-y-5">
-                
-                {/* First & Last Name */}
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  <div className="space-y-1.5">
-                    <label className="text-[10px] text-white/50 font-bold uppercase tracking-wider block font-sans">First Name</label>
-                    <input
-                      type="text"
-                      required
-                      value={firstName}
-                      onChange={(e) => setFirstName(e.target.value)}
-                      className={`w-full bg-white/[0.01] hover:bg-white/[0.02] border rounded-2xl px-4 py-3 text-xs text-white placeholder-white/30 focus:outline-none transition-all ${
-                        accountSubmittedErrors.firstName 
-                          ? "border-rose-500/40 focus:border-rose-500" 
-                          : "border-white/10 focus:border-indigo-500/50"
-                      }`}
-                      placeholder="Roozbeh"
-                    />
-                    {accountSubmittedErrors.firstName && (
-                      <p className="text-[10px] text-rose-400 font-sans mt-1 animate-fade-in">⚠️ {accountSubmittedErrors.firstName}</p>
-                    )}
+          {/* 1. ACCOUNT & PROFILE (Full-width 12-column responsive layout) */}
+          {activeSection === "Account" && (
+            <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start w-full">
+              {/* Left Column (4 cols): Profile Photo & Directory Preview */}
+              <div className="xl:col-span-4 space-y-6">
+                <div className="bg-[#08080c] border border-white/[0.06] rounded-3xl p-6 space-y-5">
+                  <div className="border-b border-white/[0.05] pb-3.5">
+                    <h3 className="text-sm font-black text-white">Profile Photo</h3>
+                    <p className="text-[11px] text-white/45 mt-0.5">Displayed in the admin header and directory cards.</p>
                   </div>
 
-                  <div className="space-y-1.5">
-                    <label className="text-[10px] text-white/50 font-bold uppercase tracking-wider block font-sans">Last Name</label>
-                    <input
-                      type="text"
-                      required
-                      value={lastName}
-                      onChange={(e) => setLastName(e.target.value)}
-                      className={`w-full bg-white/[0.01] hover:bg-white/[0.02] border rounded-2xl px-4 py-3 text-xs text-white placeholder-white/30 focus:outline-none transition-all ${
-                        accountSubmittedErrors.lastName 
-                          ? "border-rose-500/40 focus:border-rose-500" 
-                          : "border-white/10 focus:border-indigo-500/50"
-                      }`}
-                      placeholder="Tavakoli"
-                    />
-                    {accountSubmittedErrors.lastName && (
-                      <p className="text-[10px] text-rose-400 font-sans mt-1 animate-fade-in">⚠️ {accountSubmittedErrors.lastName}</p>
-                    )}
-                  </div>
-                </div>
-
-                {/* Username Field */}
-                <div className="space-y-2 bg-[#0c0c14]/50 border border-white/[0.03] p-4 rounded-2xl">
-                  <div className="flex items-center justify-between">
-                    <label className="text-[10px] text-white/50 font-bold uppercase tracking-wider block font-sans">Username Handle</label>
-                    <span className="text-[9px] font-mono text-indigo-400 font-bold">@{(username || "admin").toLowerCase()}</span>
-                  </div>
-                  <input
-                    type="text"
-                    required
-                    value={username}
-                    onChange={(e) => setUsername(e.target.value)}
-                    className="w-full bg-white/[0.01] hover:bg-white/[0.02] border border-white/10 rounded-xl px-3.5 py-2.5 text-xs text-white placeholder-white/30 focus:outline-none focus:border-indigo-500/50 transition-all font-mono"
-                    placeholder="admin"
-                  />
-                  {accountSubmittedErrors.username && (
-                    <p className="text-[10px] text-rose-400 font-sans mt-1">⚠️ {accountSubmittedErrors.username}</p>
-                  )}
-                </div>
-
-                {/* Email Field */}
-                <div className="space-y-1.5">
-                  <label className="text-[10px] text-white/50 font-bold uppercase tracking-wider block font-sans">Email Address</label>
-                  <input
-                    type="email"
-                    required
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    className={`w-full bg-white/[0.01] hover:bg-white/[0.02] border rounded-2xl px-4 py-3 text-xs text-white placeholder-white/30 focus:outline-none transition-all ${
-                      accountSubmittedErrors.email 
-                        ? "border-rose-500/40 focus:border-rose-500" 
-                        : "border-white/10 focus:border-indigo-500/50"
-                    }`}
-                    placeholder="admin@roozzero.info"
-                  />
-                  {accountSubmittedErrors.email && (
-                    <p className="text-[10px] text-rose-400 font-sans mt-1 animate-fade-in">⚠️ {accountSubmittedErrors.email}</p>
-                  )}
-                </div>
-
-                {/* Phone Number Group (+98 Iran fixed) */}
-                <div className="space-y-1.5">
-                  <label className="text-[10px] text-white/50 font-bold uppercase tracking-wider block font-sans">Phone Number</label>
-                  <div className="flex gap-3">
-                    <div className="flex items-center justify-center bg-[#0c0c14] border border-white/10 rounded-2xl px-4 py-3 text-xs text-white/80 font-sans h-11 shrink-0 select-none">
-                      🇮🇷 +98 (Iran)
-                    </div>
-                    <input
-                      type="text"
-                      value={phone}
-                      onChange={(e) => setPhone(e.target.value.replace(/\D/g, ""))}
-                      className="w-full bg-white/[0.01] hover:bg-white/[0.02] border border-white/10 rounded-2xl px-4 py-3 text-xs text-white placeholder-white/30 focus:outline-none focus:border-indigo-500/50 transition-all h-11"
-                      placeholder="9123456789"
-                    />
-                  </div>
-                </div>
-
-                {/* Action Save Button */}
-                <div className="pt-4 border-t border-white/[0.04] flex items-center justify-between">
-                  <p className="text-[11px] text-white/30">Changes are committed directly to authoritative MySQL storage.</p>
-                  <button
-                    type="submit"
-                    disabled={isSavingAccount}
-                    className="flex items-center gap-2 px-6 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold transition-all shadow-lg shadow-indigo-600/20 disabled:opacity-50 cursor-pointer"
-                  >
-                    <Save size={14} />
-                    <span>{isSavingAccount ? "Saving..." : "Save Account"}</span>
-                  </button>
-                </div>
-              </form>
-            </div>
-          )}
-
-          {/* 2. PROFILE TAB (Avatar Drag & Drop, Canvas Crop, Public Details) */}
-          {settingsActiveTab === "Profile" && (
-            <div className="grid grid-cols-1 xl:grid-cols-3 gap-6 text-left items-start animate-fade-in font-sans">
-              
-              {/* Profile Photo Card */}
-              <div className="xl:col-span-1 bg-[#08080c] border border-white/[0.06] rounded-3xl p-6 space-y-6 shadow-2xl relative overflow-hidden">
-                <div className="absolute -right-20 -top-20 w-44 h-44 bg-indigo-500/[0.02] rounded-full blur-3xl" />
-                
-                <div className="border-b border-white/[0.05] pb-4">
-                  <h3 className="font-sans text-sm font-black text-white">Administrator Photo</h3>
-                  <p className="text-[10px] text-white/40 mt-0.5">Customize your verified avatar image</p>
-                </div>
-
-                {/* Avatar Display */}
-                <div className="flex flex-col items-center justify-center space-y-5">
-                  <div className="relative group">
-                    <div className="h-32 w-32 rounded-full border-2 border-white/10 overflow-hidden bg-zinc-950 flex items-center justify-center relative shadow-inner">
-                      {profilePic ? (
-                        <img
-                          src={profilePic}
-                          alt="Administrator Avatar"
-                          referrerPolicy="no-referrer"
-                          className="h-full w-full object-cover transition-transform duration-300"
-                        />
-                      ) : (
-                        <div className="h-full w-full bg-indigo-500/10 flex items-center justify-center text-indigo-400 text-3xl font-black font-sans">
-                          {firstName.slice(0, 1).toUpperCase() || "A"}{lastName.slice(0, 1).toUpperCase() || "D"}
-                        </div>
-                      )}
-
-                      {isPhotoUploading && (
-                        <div className="absolute inset-0 bg-black/85 backdrop-blur-sm flex flex-col items-center justify-center p-3 text-center space-y-2 z-10">
-                          <RefreshCw size={20} className="animate-spin text-indigo-400" />
-                          <div className="w-full bg-white/10 rounded-full h-1 overflow-hidden">
-                            <div 
-                              className="bg-indigo-500 h-1 rounded-full transition-all duration-300"
-                              style={{ width: `${photoUploadProgress}%` }}
-                            />
-                          </div>
-                          <span className="text-[9px] font-bold text-white/80 uppercase">Uploading {photoUploadProgress}%</span>
-                        </div>
-                      )}
-                    </div>
-
-                    {profilePic && !isPhotoUploading && (
-                      <button
-                        type="button"
-                        onClick={handleRemovePhoto}
-                        className="absolute -bottom-1 -right-1 p-2 bg-rose-500 hover:bg-rose-600 text-white rounded-full border border-rose-600/30 hover:scale-105 active:scale-95 transition-all shadow-lg cursor-pointer"
-                        title="Remove Photo"
-                      >
-                        <Trash2 size={12} />
-                      </button>
-                    )}
-                  </div>
-
-                  {/* Drag & Drop Upload Zone */}
-                  <div
-                    onDragOver={(e) => {
-                      e.preventDefault();
-                      setDragOver(true);
-                    }}
-                    onDragLeave={() => setDragOver(false)}
-                    onDrop={(e) => {
-                      e.preventDefault();
-                      setDragOver(false);
-                      const file = e.dataTransfer.files?.[0];
-                      if (file) {
-                        handlePhotoUpload(file);
-                      }
-                    }}
-                    onClick={() => {
-                      const input = document.createElement("input");
-                      input.type = "file";
-                      input.accept = ".jpg,.jpeg,.png,.webp";
-                      input.onchange = (e: any) => {
-                        const file = e.target.files?.[0];
-                        if (file) {
-                          handlePhotoUpload(file);
-                        }
-                      };
-                      input.click();
-                    }}
-                    className={`w-full border-2 border-dashed rounded-2xl p-4 transition-all cursor-pointer text-center space-y-1.5 select-none ${
-                      dragOver
-                        ? "border-indigo-500 bg-indigo-500/[0.04]"
-                        : "border-white/10 hover:border-white/20 hover:bg-white/[0.01]"
-                    }`}
-                  >
-                    <div className="h-8 w-8 rounded-full bg-white/[0.03] border border-white/10 flex items-center justify-center mx-auto text-white/60">
-                      <Camera size={14} />
-                    </div>
-                    <div className="space-y-0.5">
-                      <p className="font-sans text-[11px] font-bold text-white/80">Drag and drop photo here</p>
-                      <p className="font-sans text-[9px] text-white/40">JPG, PNG, WEBP • Max 2 MB</p>
-                    </div>
-                  </div>
-
-                  {photoError && (
-                    <p className="text-[10px] text-rose-400 text-center font-sans font-bold leading-normal bg-rose-500/[0.04] border border-rose-500/10 px-3 py-1.5 rounded-xl w-full">
-                      ⚠️ {photoError}
-                    </p>
-                  )}
-                </div>
-              </div>
-
-              {/* Bio & Department Settings Card */}
-              <div className="xl:col-span-2 bg-[#08080c] border border-white/[0.06] rounded-3xl p-6 md:p-8 space-y-6 shadow-2xl relative overflow-hidden">
-                <div className="absolute -right-20 -top-20 w-44 h-44 bg-indigo-500/[0.02] rounded-full blur-3xl" />
-                
-                <div className="border-b border-white/[0.05] pb-4">
-                  <h3 className="font-sans text-base font-black text-white">Administrator Profile Metadata</h3>
-                  <p className="text-xs text-white/40">Customize your public credentials and role identification in the academy</p>
-                </div>
-
-                <form onSubmit={handleSaveProfileMetadata} className="space-y-5">
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    <div className="space-y-1.5">
-                      <label className="text-[10px] text-white/50 font-bold uppercase tracking-wider block font-sans">Department</label>
-                      <input
-                        type="text"
-                        value={department}
-                        onChange={(e) => setDepartment(e.target.value)}
-                        className="w-full bg-white/[0.01] hover:bg-white/[0.02] border border-white/10 rounded-2xl px-4 py-3 text-xs text-white placeholder-white/30 focus:outline-none focus:border-indigo-500/50 transition-all font-sans"
-                        placeholder="LMS Administration"
-                      />
-                    </div>
-
-                    <div className="space-y-1.5">
-                      <label className="text-[10px] text-white/50 font-bold uppercase tracking-wider block font-sans">Specialization</label>
-                      <input
-                        type="text"
-                        value={specialization}
-                        onChange={(e) => setSpecialization(e.target.value)}
-                        className="w-full bg-white/[0.01] hover:bg-white/[0.02] border border-white/10 rounded-2xl px-4 py-3 text-xs text-white placeholder-white/30 focus:outline-none focus:border-indigo-500/50 transition-all font-sans"
-                        placeholder="Super Admin"
-                      />
-                    </div>
-                  </div>
-
-                  {/* Biography */}
-                  <div className="space-y-2">
-                    <div className="flex justify-between items-center">
-                      <label className="text-[10px] text-white/50 font-bold uppercase tracking-wider block font-sans">
-                        Biography &amp; Notes
-                      </label>
-                      <span className={`text-[10px] font-mono font-bold ${bio.length >= 300 ? "text-rose-400" : "text-white/40"}`}>
-                        {bio.length} / 300
-                      </span>
-                    </div>
-                    
-                    <textarea
-                      ref={bioTextareaRef}
-                      rows={4}
-                      maxLength={300}
-                      value={bio}
-                      onChange={(e) => setBio(e.target.value)}
-                      placeholder="Brief administrative profile overview..."
-                      className="w-full bg-white/[0.01] hover:bg-white/[0.02] focus:bg-white/[0.02] border border-white/10 rounded-2xl px-4 py-3.5 text-xs text-white placeholder-white/20 focus:outline-none focus:border-indigo-500/50 transition-all font-sans resize-none"
-                    />
-                  </div>
-
-                  {/* Preview Card */}
-                  <div className="pt-2 border-t border-white/[0.04]">
-                    <span className="text-[9px] font-bold text-white/30 tracking-widest uppercase block mb-2">DIRECTORY PREVIEW CARD</span>
-                    <div className="p-4 rounded-2xl bg-white/[0.01] border border-white/[0.04] flex items-start gap-4">
-                      <div className="h-12 w-12 rounded-full border border-white/10 bg-indigo-500/10 flex items-center justify-center overflow-hidden shrink-0 relative">
+                  <div className="flex flex-col items-center gap-4">
+                    <div className="relative">
+                      <div className="h-24 w-24 rounded-full border-2 border-indigo-500/35 bg-indigo-500/10 flex items-center justify-center overflow-hidden shadow-xl">
                         {profilePic ? (
-                          <img 
-                            src={profilePic} 
-                            alt="Avatar" 
-                            className="h-full w-full object-cover"
-                          />
+                          <img src={profilePic} alt="Administrator Avatar" className="h-full w-full object-cover" />
                         ) : (
-                          <span className="text-xs font-bold text-indigo-400">
-                            {firstName.slice(0, 1).toUpperCase() || "A"}{lastName.slice(0, 1).toUpperCase() || "D"}
-                          </span>
+                          <span className="text-2xl font-black text-indigo-300">{initials}</span>
                         )}
                       </div>
-                      <div className="space-y-1">
-                        <div className="flex items-center gap-2">
-                          <span className="font-sans text-xs font-black text-white">{firstName} {lastName}</span>
-                          <span className="text-[9px] font-mono text-indigo-400 bg-indigo-500/10 px-2 py-0.5 rounded-full border border-indigo-500/20 font-bold uppercase">{specialization || "Super Admin"}</span>
+                      {profilePic && (
+                        <button
+                          type="button"
+                          onClick={handleRemovePhoto}
+                          title="Remove Photo"
+                          className="absolute -bottom-1 -right-1 h-8 w-8 rounded-full bg-rose-600 hover:bg-rose-500 text-white flex items-center justify-center shadow-lg border-2 border-[#08080c] cursor-pointer transition-colors"
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      )}
+                    </div>
+
+                    {isPhotoUploading && (
+                      <div className="w-full space-y-1">
+                        <div className="h-1.5 w-full bg-white/[0.06] rounded-full overflow-hidden">
+                          <div
+                            className="h-full bg-indigo-500 transition-all duration-300"
+                            style={{ width: `${photoUploadProgress}%` }}
+                          />
                         </div>
-                        <span className="text-[9px] font-mono text-white/40 block">@{username.toLowerCase()} • {department}</span>
-                        <p className="text-[10px] text-white/50 leading-relaxed italic">
-                          "{bio || "No biography provided yet."}"
-                        </p>
+                        <p className="text-[10px] font-mono text-indigo-300 text-center">Uploading photo...</p>
                       </div>
+                    )}
+
+                    <div
+                      onDragOver={(e) => {
+                        e.preventDefault();
+                        setDragOver(true);
+                      }}
+                      onDragLeave={() => setDragOver(false)}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        setDragOver(false);
+                        const file = e.dataTransfer.files?.[0];
+                        if (file) handlePhotoUpload(file);
+                      }}
+                      onClick={() => {
+                        const input = document.createElement("input");
+                        input.type = "file";
+                        input.accept = ".jpg,.jpeg,.png,.webp";
+                        input.onchange = (e: any) => {
+                          const file = e.target.files?.[0];
+                          if (file) handlePhotoUpload(file);
+                        };
+                        input.click();
+                      }}
+                      className={`w-full border-2 border-dashed rounded-2xl p-5 transition-all cursor-pointer text-center space-y-1.5 select-none ${
+                        dragOver
+                          ? "border-indigo-500 bg-indigo-500/[0.06]"
+                          : "border-white/10 hover:border-white/25 hover:bg-white/[0.02]"
+                      }`}
+                    >
+                      <div className="h-9 w-9 rounded-full bg-white/[0.04] border border-white/10 flex items-center justify-center mx-auto text-white/65">
+                        <Camera size={15} />
+                      </div>
+                      <p className="text-xs font-bold text-white/85">Click or drop photo here</p>
+                      <p className="text-[10px] text-white/40 font-mono">JPG, PNG, WEBP &bull; Max 2 MB</p>
+                    </div>
+
+                    {photoError && (
+                      <div className="w-full p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/25 text-rose-300 text-[11px] flex items-center gap-2">
+                        <AlertCircle size={13} className="shrink-0" />
+                        <span>{photoError}</span>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Live Directory Preview Card */}
+                <div className="bg-[#08080c] border border-white/[0.06] rounded-3xl p-6 space-y-3">
+                  <span className="text-[10px] font-mono font-bold text-white/40 uppercase tracking-widest block">
+                    Directory Card Preview
+                  </span>
+                  <div className="p-4 rounded-2xl bg-white/[0.02] border border-white/[0.05] flex items-start gap-3.5">
+                    <div className="h-11 w-11 rounded-full border border-white/10 bg-indigo-500/15 flex items-center justify-center overflow-hidden shrink-0">
+                      {profilePic ? (
+                        <img src={profilePic} alt="Preview Avatar" className="h-full w-full object-cover" />
+                      ) : (
+                        <span className="text-xs font-bold text-indigo-300">{initials}</span>
+                      )}
+                    </div>
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-xs font-black text-white truncate">
+                          {titlePrefix ? `${titlePrefix} ` : ""}{firstName} {lastName}
+                        </span>
+                        <span className="text-[9px] font-mono text-indigo-300 bg-indigo-500/15 px-2 py-0.5 rounded-full border border-indigo-500/25 font-bold uppercase">
+                          {specialization || "Super Admin"}
+                        </span>
+                      </div>
+                      <p className="text-[10px] font-mono text-white/45 truncate">
+                        @{username.toLowerCase()} &bull; {department}
+                      </p>
+                      <p dir="auto" className="text-[11px] text-white/55 leading-relaxed line-clamp-3">
+                        {bio || "No biography provided yet."}
+                      </p>
                     </div>
                   </div>
+                </div>
+              </div>
 
-                  {/* Action Button */}
-                  <div className="pt-3 border-t border-white/[0.04] flex justify-end">
-                    <button
-                      type="submit"
-                      disabled={isSavingProfileData}
-                      className="flex items-center gap-2 px-6 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold transition-all shadow-lg shadow-indigo-600/20 disabled:opacity-50 cursor-pointer"
-                    >
-                      <Save size={14} />
-                      <span>{isSavingProfileData ? "Saving..." : "Save Profile Details"}</span>
-                    </button>
+              {/* Right Column (8 cols): Account Credentials + Profile Metadata */}
+              <div className="xl:col-span-8 space-y-6">
+                {/* Account Information Card */}
+                <div className="bg-[#08080c] border border-white/[0.06] rounded-3xl p-6 sm:p-7 space-y-5">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-white/[0.05] pb-4">
+                    <div>
+                      <h3 className="text-base font-black text-white">Account &amp; Contact Information</h3>
+                      <p className="text-xs text-white/45 mt-0.5">Primary identity and contact details stored in the academy database.</p>
+                    </div>
+                    <span className="text-[10px] font-mono uppercase tracking-wider px-2.5 py-1 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/25 self-start sm:self-center">
+                      Verified Admin
+                    </span>
                   </div>
-                </form>
+
+                  <form onSubmit={handleSaveAccount} className="space-y-4">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div className="space-y-1.5">
+                        <label className="text-[10px] text-white/50 font-bold uppercase tracking-wider block">First Name</label>
+                        <input
+                          type="text"
+                          dir="auto"
+                          value={firstName}
+                          onChange={(e) => setFirstName(e.target.value)}
+                          className="w-full bg-white/[0.02] hover:bg-white/[0.04] border border-white/10 rounded-xl px-3.5 py-2.5 text-xs text-white placeholder-white/30 focus:outline-none focus:border-indigo-500/60 transition-colors"
+                          placeholder="First name"
+                        />
+                        {accountErrors.firstName && <p className="text-[10px] text-rose-400">{accountErrors.firstName}</p>}
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <label className="text-[10px] text-white/50 font-bold uppercase tracking-wider block">Last Name</label>
+                        <input
+                          type="text"
+                          dir="auto"
+                          value={lastName}
+                          onChange={(e) => setLastName(e.target.value)}
+                          className="w-full bg-white/[0.02] hover:bg-white/[0.04] border border-white/10 rounded-xl px-3.5 py-2.5 text-xs text-white placeholder-white/30 focus:outline-none focus:border-indigo-500/60 transition-colors"
+                          placeholder="Last name"
+                        />
+                        {accountErrors.lastName && <p className="text-[10px] text-rose-400">{accountErrors.lastName}</p>}
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                      <div className="space-y-1.5">
+                        <label className="text-[10px] text-white/50 font-bold uppercase tracking-wider block">Username</label>
+                        <input
+                          type="text"
+                          value={username}
+                          onChange={(e) => setUsername(e.target.value)}
+                          className="w-full bg-white/[0.02] hover:bg-white/[0.04] border border-white/10 rounded-xl px-3.5 py-2.5 text-xs text-white font-mono placeholder-white/30 focus:outline-none focus:border-indigo-500/60 transition-colors"
+                          placeholder="admin"
+                        />
+                        {accountErrors.username && <p className="text-[10px] text-rose-400">{accountErrors.username}</p>}
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <label className="text-[10px] text-white/50 font-bold uppercase tracking-wider block">Email Address</label>
+                        <div className="relative">
+                          <Mail size={13} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-white/35" />
+                          <input
+                            type="email"
+                            value={email}
+                            onChange={(e) => setEmail(e.target.value)}
+                            className="w-full bg-white/[0.02] hover:bg-white/[0.04] border border-white/10 rounded-xl pl-9 pr-3.5 py-2.5 text-xs text-white font-mono placeholder-white/30 focus:outline-none focus:border-indigo-500/60 transition-colors"
+                            placeholder="admin@roozzero.info"
+                          />
+                        </div>
+                        {accountErrors.email && <p className="text-[10px] text-rose-400">{accountErrors.email}</p>}
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <label className="text-[10px] text-white/50 font-bold uppercase tracking-wider block">Phone Number</label>
+                        <div className="relative flex items-center">
+                          <Phone size={13} className="absolute left-3.5 text-white/35 pointer-events-none" />
+                          <span className="absolute left-8 text-[11px] font-mono text-white/45 pointer-events-none">+98</span>
+                          <input
+                            type="tel"
+                            value={phone}
+                            onChange={(e) => setPhone(e.target.value)}
+                            className="w-full bg-white/[0.02] hover:bg-white/[0.04] border border-white/10 rounded-xl pl-16 pr-3.5 py-2.5 text-xs text-white font-mono placeholder-white/30 focus:outline-none focus:border-indigo-500/60 transition-colors"
+                            placeholder="912 000 0000"
+                          />
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="pt-3 border-t border-white/[0.05] flex justify-end">
+                      <button
+                        type="submit"
+                        disabled={isSavingAccount}
+                        className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold transition-all shadow-lg shadow-indigo-600/20 disabled:opacity-50 cursor-pointer"
+                      >
+                        <Save size={14} />
+                        <span>{isSavingAccount ? "Saving..." : "Save Account Changes"}</span>
+                      </button>
+                    </div>
+                  </form>
+                </div>
+
+                {/* Profile Metadata Card */}
+                <div className="bg-[#08080c] border border-white/[0.06] rounded-3xl p-6 sm:p-7 space-y-5">
+                  <div className="border-b border-white/[0.05] pb-4">
+                    <h3 className="text-base font-black text-white">Administrative Profile Details</h3>
+                    <p className="text-xs text-white/45 mt-0.5">Department, role designation, and public biography.</p>
+                  </div>
+
+                  <form onSubmit={handleSaveProfileMetadata} className="space-y-4">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                      <div className="space-y-1.5">
+                        <label className="text-[10px] text-white/50 font-bold uppercase tracking-wider block">Title Prefix</label>
+                        <input
+                          type="text"
+                          value={titlePrefix}
+                          onChange={(e) => setTitlePrefix(e.target.value)}
+                          className="w-full bg-white/[0.02] hover:bg-white/[0.04] border border-white/10 rounded-xl px-3.5 py-2.5 text-xs text-white placeholder-white/30 focus:outline-none focus:border-indigo-500/60"
+                          placeholder="Mr. / Ms. / Dr."
+                        />
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <label className="text-[10px] text-white/50 font-bold uppercase tracking-wider block">Department</label>
+                        <input
+                          type="text"
+                          dir="auto"
+                          value={department}
+                          onChange={(e) => setDepartment(e.target.value)}
+                          className="w-full bg-white/[0.02] hover:bg-white/[0.04] border border-white/10 rounded-xl px-3.5 py-2.5 text-xs text-white placeholder-white/30 focus:outline-none focus:border-indigo-500/60"
+                          placeholder="LMS Administration"
+                        />
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <label className="text-[10px] text-white/50 font-bold uppercase tracking-wider block">Specialization</label>
+                        <input
+                          type="text"
+                          dir="auto"
+                          value={specialization}
+                          onChange={(e) => setSpecialization(e.target.value)}
+                          className="w-full bg-white/[0.02] hover:bg-white/[0.04] border border-white/10 rounded-xl px-3.5 py-2.5 text-xs text-white placeholder-white/30 focus:outline-none focus:border-indigo-500/60"
+                          placeholder="Super Admin"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <div className="flex justify-between items-center">
+                        <label className="text-[10px] text-white/50 font-bold uppercase tracking-wider block">
+                          Biography &amp; Notes
+                        </label>
+                        <span className={`text-[10px] font-mono font-bold ${bio.length >= 300 ? "text-rose-400" : "text-white/40"}`}>
+                          {bio.length} / 300
+                        </span>
+                      </div>
+                      <textarea
+                        ref={bioTextareaRef}
+                        rows={3}
+                        dir="auto"
+                        maxLength={300}
+                        value={bio}
+                        onChange={(e) => setBio(e.target.value)}
+                        placeholder="Brief administrative profile overview..."
+                        className="w-full bg-white/[0.02] hover:bg-white/[0.04] border border-white/10 rounded-xl px-3.5 py-2.5 text-xs text-white placeholder-white/30 focus:outline-none focus:border-indigo-500/60 resize-none"
+                      />
+                    </div>
+
+                    <div className="pt-3 border-t border-white/[0.05] flex justify-end">
+                      <button
+                        type="submit"
+                        disabled={isSavingProfileData}
+                        className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold transition-all shadow-lg shadow-indigo-600/20 disabled:opacity-50 cursor-pointer"
+                      >
+                        <Save size={14} />
+                        <span>{isSavingProfileData ? "Saving..." : "Save Profile Details"}</span>
+                      </button>
+                    </div>
+                  </form>
+                </div>
               </div>
             </div>
           )}
 
-          {/* 3. APPEARANCE TAB */}
-          {settingsActiveTab === "Appearance" && (
-            <div className="w-full bg-[#08080c] border border-white/[0.06] rounded-3xl p-6 md:p-8 space-y-6 text-left shadow-2xl relative overflow-hidden font-sans animate-fade-in">
-              <div className="absolute -right-20 -top-20 w-44 h-44 bg-indigo-500/[0.02] rounded-full blur-3xl" />
-              
-              <div className="border-b border-white/[0.05] pb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                <div className="space-y-1">
-                  <span className="text-[9px] text-indigo-400 font-bold uppercase tracking-wider block font-mono">Theme Engine</span>
-                  <h3 className="font-sans text-base font-black text-white">Administrator Interface Aesthetics</h3>
-                  <p className="text-xs text-white/40">Adjust background color accents and light/dark density modes</p>
+          {/* 2. APPEARANCE & INTERFACE (Full-width 12-column responsive layout) */}
+          {activeSection === "Appearance" && (
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start w-full">
+              <div className="lg:col-span-7 bg-[#08080c] border border-white/[0.06] rounded-3xl p-6 sm:p-7 space-y-6">
+                <div className="border-b border-white/[0.05] pb-4">
+                  <h3 className="text-base font-black text-white">Theme Mode</h3>
+                  <p className="text-xs text-white/45 mt-0.5">Choose your preferred color theme for this browser session.</p>
                 </div>
-                <span className="text-[10px] self-start sm:self-center font-bold uppercase text-white/40 bg-white/[0.03] px-3 py-1 rounded-full border border-white/[0.05]">
-                  Visual Preferences
-                </span>
-              </div>
 
-              {/* Theme Selection */}
-              <div className="space-y-4 pt-2">
-                <span className="text-[10px] text-white/50 font-bold uppercase tracking-wider block">Visual Theme Selector</span>
-                <div className="grid grid-cols-3 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
                   {[
-                    { id: "dark" as const, label: "Dark Mode", icon: Moon },
-                    { id: "light" as const, label: "Light Mode", icon: Sun },
-                    { id: "system" as const, label: "System Sync", icon: Monitor }
+                    { id: "dark" as const, label: "Dark Mode", desc: "High-contrast academy dark theme", icon: Moon },
+                    { id: "light" as const, label: "Light Mode", desc: "Bright daylight surface palette", icon: Sun },
+                    { id: "system" as const, label: "System Sync", desc: "Follows OS display preference", icon: Monitor }
                   ].map((item) => {
                     const isSel = theme === item.id;
                     const Icon = item.icon;
@@ -728,222 +733,228 @@ export default function SettingsTab({
                       <button
                         type="button"
                         key={item.id}
-                        onClick={() => {
-                          setTheme(item.id);
-                          showCustomToast(`Theme set to ${item.label}`, "info");
-                        }}
-                        className={`flex flex-col sm:flex-row items-center justify-center gap-2.5 p-4 rounded-2xl border text-center sm:text-left transition-all cursor-pointer ${
+                        onClick={() => applyThemePreference(item.id)}
+                        className={`p-4 rounded-2xl border text-left transition-all cursor-pointer space-y-2 ${
                           isSel
-                            ? "bg-indigo-600 border-indigo-500 shadow-lg shadow-indigo-600/10 text-white"
-                            : "bg-white/[0.01] hover:bg-white/[0.02] border-white/[0.06] text-white/50 hover:text-white/80"
+                            ? "bg-indigo-600/15 border-indigo-500/60 text-white shadow-lg shadow-indigo-600/10"
+                            : "bg-white/[0.02] hover:bg-white/[0.04] border-white/[0.06] text-white/60 hover:text-white"
                         }`}
                       >
-                        <Icon size={16} className={isSel ? "text-white" : "text-white/60"} />
-                        <span className="text-xs font-bold font-sans">{item.label}</span>
+                        <div className="flex items-center justify-between">
+                          <Icon size={17} className={isSel ? "text-indigo-400" : "text-white/50"} />
+                          {isSel && <CheckCircle2 size={14} className="text-indigo-400" />}
+                        </div>
+                        <div>
+                          <p className="text-xs font-bold text-white">{item.label}</p>
+                          <p className="text-[10px] text-white/45 mt-0.5 leading-snug">{item.desc}</p>
+                        </div>
                       </button>
                     );
                   })}
                 </div>
               </div>
 
-              {/* Density Mode */}
-              <div className="space-y-4 pt-4 border-t border-white/[0.04]">
-                <span className="text-[10px] text-white/50 font-bold uppercase tracking-wider block">Dashboard Layout Density</span>
-                <div className="grid grid-cols-2 gap-3">
+              <div className="lg:col-span-5 bg-[#08080c] border border-white/[0.06] rounded-3xl p-6 sm:p-7 space-y-5">
+                <div className="border-b border-white/[0.05] pb-4">
+                  <h3 className="text-base font-black text-white flex items-center gap-2">
+                    <Sliders size={16} className="text-indigo-400" />
+                    <span>Layout Density</span>
+                  </h3>
+                  <p className="text-xs text-white/45 mt-0.5">Saved locally for your browser workspace.</p>
+                </div>
+
+                <div className="space-y-3">
                   {[
-                    { id: "comfortable" as const, label: "Comfortable (Standard)" },
-                    { id: "compact" as const, label: "Compact (High Information Density)" }
-                  ].map((d) => (
-                    <button
-                      key={d.id}
-                      type="button"
-                      onClick={() => {
-                        setDensity(d.id);
-                        showCustomToast(`Layout density set to ${d.label}`, "info");
-                      }}
-                      className={`p-3.5 rounded-2xl border text-xs font-bold transition-all text-center cursor-pointer ${
-                        density === d.id
-                          ? "bg-white/[0.05] border-indigo-500/40 text-white"
-                          : "bg-white/[0.01] border-white/[0.05] text-white/50 hover:text-white"
-                      }`}
-                    >
-                      {d.label}
-                    </button>
-                  ))}
+                    {
+                      id: "comfortable" as const,
+                      label: "Comfortable",
+                      desc: "Balanced card padding and relaxed vertical spacing."
+                    },
+                    {
+                      id: "compact" as const,
+                      label: "Compact",
+                      desc: "Tighter rows for scanning dense tables and rosters."
+                    }
+                  ].map((d) => {
+                    const isSel = density === d.id;
+                    return (
+                      <button
+                        key={d.id}
+                        type="button"
+                        onClick={() => applyDensityPreference(d.id)}
+                        className={`w-full p-4 rounded-2xl border text-left transition-all cursor-pointer flex items-center justify-between gap-3 ${
+                          isSel
+                            ? "bg-indigo-600/15 border-indigo-500/50 text-white"
+                            : "bg-white/[0.02] hover:bg-white/[0.04] border-white/[0.06] text-white/60 hover:text-white"
+                        }`}
+                      >
+                        <div>
+                          <p className="text-xs font-bold text-white">{d.label}</p>
+                          <p className="text-[11px] text-white/45 mt-0.5">{d.desc}</p>
+                        </div>
+                        {isSel && <CheckCircle2 size={15} className="text-indigo-400 shrink-0" />}
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
             </div>
           )}
 
-          {/* 4. SECURITY TAB (Password Change with verification, 2FA, Login History) */}
-          {settingsActiveTab === "Security" && (
-            <div className="w-full bg-[#08080c] border border-white/[0.06] rounded-3xl p-6 md:p-8 space-y-6 shadow-2xl relative overflow-hidden text-left font-sans animate-fade-in">
-              <div className="absolute -right-20 -top-20 w-44 h-44 bg-indigo-500/[0.02] rounded-full blur-3xl" />
-              
-              <div className="border-b border-white/[0.05] pb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                <div className="space-y-1">
-                  <h3 className="font-sans text-base font-black text-white">Administrator Credential Security</h3>
-                  <p className="text-xs text-white/40">Update master administrator password and inspect access history</p>
+          {/* 3. SECURITY & SESSIONS (Full-width 12-column responsive layout) */}
+          {activeSection === "Security" && (
+            <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start w-full">
+              {/* Left 6 cols: Password Update */}
+              <div className="xl:col-span-6 bg-[#08080c] border border-white/[0.06] rounded-3xl p-6 sm:p-7 space-y-5">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-white/[0.05] pb-4">
+                  <div>
+                    <h3 className="text-base font-black text-white flex items-center gap-2">
+                      <Lock size={16} className="text-indigo-400" />
+                      <span>Change Administrator Password</span>
+                    </h3>
+                    <p className="text-xs text-white/45 mt-0.5">Verify your current password before setting a new one.</p>
+                  </div>
+                  <span className="text-[10px] font-mono uppercase tracking-wider px-2.5 py-1 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/25 self-start sm:self-center">
+                    Bcrypt Secured
+                  </span>
                 </div>
-                <span className="text-[9px] font-bold uppercase tracking-wider text-emerald-400 bg-emerald-500/10 px-2.5 py-1 rounded-full border border-emerald-500/20 font-mono">
-                  Bcrypt Protected
-                </span>
-              </div>
 
-              {passwordError && (
-                <div className="p-3.5 rounded-2xl bg-rose-500/10 border border-rose-500/20 text-rose-400 text-xs flex items-center gap-2">
-                  <AlertCircle size={16} className="shrink-0" />
-                  <span>{passwordError}</span>
-                </div>
-              )}
+                {passwordError && (
+                  <div className="p-3.5 rounded-2xl bg-rose-500/10 border border-rose-500/25 text-rose-300 text-xs flex items-center gap-2">
+                    <AlertCircle size={15} className="shrink-0" />
+                    <span>{passwordError}</span>
+                  </div>
+                )}
 
-              {/* Password Change Form */}
-              <form onSubmit={handleChangePassword} className="space-y-4">
-                <div className="space-y-1.5">
-                  <label className="text-[10px] text-white/50 font-bold uppercase tracking-wider block font-sans">Current Password</label>
-                  <div className="relative">
-                    <input
-                      type={showCurrentPassword ? "text" : "password"}
-                      required
-                      value={currentPassword}
-                      onChange={(e) => setCurrentPassword(e.target.value)}
-                      className="w-full bg-white/[0.01] hover:bg-white/[0.02] border border-white/10 rounded-2xl px-4 py-3 text-xs text-white placeholder-white/30 focus:outline-none focus:border-indigo-500/50 pr-10 font-mono"
-                      placeholder="••••••••"
-                    />
+                <form onSubmit={handleChangePassword} className="space-y-4">
+                  <div className="space-y-1.5">
+                    <label className="text-[10px] text-white/50 font-bold uppercase tracking-wider block">Current Password</label>
+                    <div className="relative">
+                      <input
+                        type={showCurrentPassword ? "text" : "password"}
+                        required
+                        value={currentPassword}
+                        onChange={(e) => setCurrentPassword(e.target.value)}
+                        className="w-full bg-white/[0.02] hover:bg-white/[0.04] border border-white/10 rounded-xl px-3.5 py-2.5 text-xs text-white placeholder-white/30 focus:outline-none focus:border-indigo-500/60 pr-10 font-mono"
+                        placeholder="••••••••"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowCurrentPassword(!showCurrentPassword)}
+                        className="absolute right-3 top-1/2 -translate-y-1/2 text-white/35 hover:text-white cursor-pointer"
+                      >
+                        {showCurrentPassword ? <EyeOff size={14} /> : <Eye size={14} />}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div className="space-y-1.5">
+                      <label className="text-[10px] text-white/50 font-bold uppercase tracking-wider block">New Password</label>
+                      <div className="relative">
+                        <input
+                          type={showNewPassword ? "text" : "password"}
+                          required
+                          value={newPassword}
+                          onChange={(e) => setNewPassword(e.target.value)}
+                          className="w-full bg-white/[0.02] hover:bg-white/[0.04] border border-white/10 rounded-xl px-3.5 py-2.5 text-xs text-white placeholder-white/30 focus:outline-none focus:border-indigo-500/60 pr-10 font-mono"
+                          placeholder="••••••••"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowNewPassword(!showNewPassword)}
+                          className="absolute right-3 top-1/2 -translate-y-1/2 text-white/35 hover:text-white cursor-pointer"
+                        >
+                          {showNewPassword ? <EyeOff size={14} /> : <Eye size={14} />}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <label className="text-[10px] text-white/50 font-bold uppercase tracking-wider block">Confirm New Password</label>
+                      <div className="relative">
+                        <input
+                          type={showConfirmPassword ? "text" : "password"}
+                          required
+                          value={confirmPassword}
+                          onChange={(e) => setConfirmPassword(e.target.value)}
+                          className="w-full bg-white/[0.02] hover:bg-white/[0.04] border border-white/10 rounded-xl px-3.5 py-2.5 text-xs text-white placeholder-white/30 focus:outline-none focus:border-indigo-500/60 pr-10 font-mono"
+                          placeholder="••••••••"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowConfirmPassword(!showConfirmPassword)}
+                          className="absolute right-3 top-1/2 -translate-y-1/2 text-white/35 hover:text-white cursor-pointer"
+                        >
+                          {showConfirmPassword ? <EyeOff size={14} /> : <Eye size={14} />}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="pt-3 border-t border-white/[0.05] flex justify-end">
                     <button
-                      type="button"
-                      onClick={() => setShowCurrentPassword(!showCurrentPassword)}
-                      className="absolute right-3.5 top-1/2 -translate-y-1/2 text-white/30 hover:text-white transition-colors"
+                      type="submit"
+                      disabled={isChangingPassword}
+                      className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold transition-all shadow-lg shadow-indigo-600/20 disabled:opacity-50 cursor-pointer"
                     >
-                      {showCurrentPassword ? <EyeOff size={14} /> : <Eye size={14} />}
+                      <Key size={14} />
+                      <span>{isChangingPassword ? "Updating Password..." : "Update Password"}</span>
                     </button>
                   </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div className="space-y-1.5">
-                    <label className="text-[10px] text-white/50 font-bold uppercase tracking-wider block font-sans">New Password</label>
-                    <div className="relative">
-                      <input
-                        type={showNewPassword ? "text" : "password"}
-                        required
-                        value={newPassword}
-                        onChange={(e) => setNewPassword(e.target.value)}
-                        className="w-full bg-white/[0.01] hover:bg-white/[0.02] border border-white/10 rounded-2xl px-4 py-3 text-xs text-white placeholder-white/30 focus:outline-none focus:border-indigo-500/50 pr-10 font-mono"
-                        placeholder="••••••••"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowNewPassword(!showNewPassword)}
-                        className="absolute right-3.5 top-1/2 -translate-y-1/2 text-white/30 hover:text-white transition-colors"
-                      >
-                        {showNewPassword ? <EyeOff size={14} /> : <Eye size={14} />}
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="space-y-1.5">
-                    <label className="text-[10px] text-white/50 font-bold uppercase tracking-wider block font-sans">Confirm New Password</label>
-                    <div className="relative">
-                      <input
-                        type={showConfirmPassword ? "text" : "password"}
-                        required
-                        value={confirmPassword}
-                        onChange={(e) => setConfirmPassword(e.target.value)}
-                        className="w-full bg-white/[0.01] hover:bg-white/[0.02] border border-white/10 rounded-2xl px-4 py-3 text-xs text-white placeholder-white/30 focus:outline-none focus:border-indigo-500/50 pr-10 font-mono"
-                        placeholder="••••••••"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowConfirmPassword(!showConfirmPassword)}
-                        className="absolute right-3.5 top-1/2 -translate-y-1/2 text-white/30 hover:text-white transition-colors"
-                      >
-                        {showConfirmPassword ? <EyeOff size={14} /> : <Eye size={14} />}
-                      </button>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="pt-2 flex justify-end">
-                  <button
-                    type="submit"
-                    disabled={isChangingPassword}
-                    className="flex items-center gap-2 px-6 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold transition-all shadow-lg shadow-indigo-600/20 disabled:opacity-50 cursor-pointer"
-                  >
-                    <Key size={14} />
-                    <span>{isChangingPassword ? "Updating Password..." : "Update Password"}</span>
-                  </button>
-                </div>
-              </form>
-
-              {/* Two-Factor Authentication Switch */}
-              <div className="pt-6 border-t border-white/[0.04] flex items-center justify-between">
-                <div className="space-y-1">
-                  <h4 className="font-sans text-xs font-bold text-white">Two-Factor Authentication (2FA)</h4>
-                  <p className="text-[11px] text-white/40">Require a one-time verification challenge on administrative sign-in</p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const nextState = !twoFactorEnabled;
-                    setTwoFactorEnabled(nextState);
-                    showCustomToast(nextState ? "Two-Factor authentication policy enabled." : "Two-Factor authentication disabled.", "info");
-                  }}
-                  className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors cursor-pointer ${
-                    twoFactorEnabled ? "bg-indigo-600" : "bg-white/10"
-                  }`}
-                >
-                  <span
-                    className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
-                      twoFactorEnabled ? "translate-x-6" : "translate-x-1"
-                    }`}
-                  />
-                </button>
+                </form>
               </div>
 
-              {/* Recent Access History */}
-              <div className="pt-6 border-t border-white/[0.04] space-y-3">
-                <div className="flex items-center justify-between">
-                  <span className="text-[10px] font-bold text-white/40 uppercase tracking-widest block font-sans">
-                    Recent Administrative Sessions
-                  </span>
-                  <span className="text-[9px] font-mono text-white/30">From MySQL Audit Logs</span>
+              {/* Right 6 cols: Recent Administrative Access History */}
+              <div className="xl:col-span-6 bg-[#08080c] border border-white/[0.06] rounded-3xl p-6 sm:p-7 space-y-5">
+                <div className="flex items-center justify-between gap-2 border-b border-white/[0.05] pb-4">
+                  <div>
+                    <h3 className="text-base font-black text-white flex items-center gap-2">
+                      <Clock size={16} className="text-indigo-400" />
+                      <span>Recent Access Sessions</span>
+                    </h3>
+                    <p className="text-xs text-white/45 mt-0.5">Recorded sign-in events from the academy audit log.</p>
+                  </div>
                 </div>
 
-                <div className="space-y-2">
-                  {isLoadingHistory ? (
-                    <div className="p-4 text-center text-white/30 text-xs font-mono">Loading sessions...</div>
-                  ) : loginHistory.length === 0 ? (
-                    <div className="p-4 text-center text-white/30 text-xs font-mono rounded-2xl bg-white/[0.01] border border-white/[0.03]">
-                      No previous security events recorded.
-                    </div>
-                  ) : (
-                    loginHistory.map((item, idx) => (
+                {isLoadingHistory ? (
+                  <div className="p-8 text-center text-white/40 text-xs font-mono">Loading access history...</div>
+                ) : loginHistory.length === 0 ? (
+                  <div className="p-8 text-center rounded-2xl bg-white/[0.01] border border-dashed border-white/10 text-xs text-white/40">
+                    No previous administrative sign-in events recorded yet.
+                  </div>
+                ) : (
+                  <div className="space-y-2.5">
+                    {loginHistory.map((item, idx) => (
                       <div
                         key={idx}
-                        className="p-3 rounded-xl bg-white/[0.01] border border-white/[0.04] flex items-center justify-between text-xs font-sans"
+                        className="p-3.5 rounded-2xl bg-white/[0.02] border border-white/[0.05] flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
                       >
-                        <div className="flex items-center gap-3">
-                          <div className={`h-2 w-2 rounded-full ${item.status === "Success" ? "bg-emerald-400" : "bg-rose-400"}`} />
-                          <span className="text-white font-medium">{item.user_agent || "Web Browser"}</span>
+                        <div className="flex items-center gap-3 min-w-0">
+                          <span
+                            className={`h-2 w-2 rounded-full shrink-0 ${
+                              item.status === "Success" || !item.status ? "bg-emerald-400" : "bg-rose-400"
+                            }`}
+                          />
+                          <div className="min-w-0">
+                            <p className="text-white font-semibold truncate">{item.user_agent || "Web Browser Session"}</p>
+                            {item.ip_address && (
+                              <p className="text-[10px] font-mono text-white/40">{item.ip_address}</p>
+                            )}
+                          </div>
                         </div>
-                        <div className="flex items-center gap-3 text-white/40 font-mono text-[11px]">
-                          <span>{item.ip_address || "127.0.0.1"}</span>
-                          <span>•</span>
-                          <span>{item.attempt_time ? new Date(item.attempt_time).toLocaleDateString() : "Recent"}</span>
-                        </div>
+                        <span className="text-[10px] font-mono text-white/45 shrink-0">
+                          {item.created_at ? new Date(item.created_at).toLocaleString() : ""}
+                        </span>
                       </div>
-                    ))
-                  )}
-                </div>
+                    ))}
+                  </div>
+                )}
               </div>
-
             </div>
           )}
-
         </motion.div>
       </AnimatePresence>
-
     </div>
   );
 }

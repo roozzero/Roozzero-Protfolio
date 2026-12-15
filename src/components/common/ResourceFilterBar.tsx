@@ -106,9 +106,9 @@ export function filterResourcesList<
     fileType?: string | null;
     externalUrl?: string | null;
   }
->(resources: T[], searchQuery: string, fileType: ResourceFileCategory): T[] {
-  const q = searchQuery.trim().toLowerCase();
-  return resources.filter((r) => {
+>(resources: T[], searchQuery: string = "", fileType: ResourceFileCategory = "all"): T[] {
+  const q = String(searchQuery || "").trim().toLowerCase();
+  return (Array.isArray(resources) ? resources : []).filter((r) => {
     if (fileType !== "all") {
       const cat = resolveResourceCategory(r);
       if (cat !== fileType) return false;
@@ -161,7 +161,7 @@ export function getResourceIconBadge(resource: {
 }
 
 interface ResourceFilterBarProps {
-  searchQuery: string;
+  searchQuery?: string;
   onSearchChange: (value: string) => void;
   selectedType: ResourceFileCategory;
   onTypeChange: (type: ResourceFileCategory) => void;
@@ -174,9 +174,9 @@ interface ResourceFilterBarProps {
 }
 
 export const ResourceFilterBar: React.FC<ResourceFilterBarProps> = ({
-  searchQuery,
+  searchQuery = "",
   onSearchChange,
-  selectedType,
+  selectedType = "all",
   onTypeChange,
   totalCount,
   filteredCount,
@@ -185,7 +185,8 @@ export const ResourceFilterBar: React.FC<ResourceFilterBarProps> = ({
   courses,
   placeholder = "Search by title, filename (Persian/English), or description..."
 }) => {
-  const hasActiveFilters = Boolean(searchQuery.trim() || selectedType !== "all" || (courseFilter && courseFilter !== "all"));
+  const safeSearchQuery = typeof searchQuery === "string" ? searchQuery : "";
+  const hasActiveFilters = Boolean(safeSearchQuery.trim() || selectedType !== "all" || (courseFilter && courseFilter !== "all"));
 
   return (
     <div className="bg-[#08080c] border border-white/[0.06] rounded-2xl p-4 space-y-3">
@@ -195,12 +196,12 @@ export const ResourceFilterBar: React.FC<ResourceFilterBarProps> = ({
           <input
             type="text"
             dir="auto"
-            value={searchQuery}
+            value={safeSearchQuery}
             onChange={(e) => onSearchChange(e.target.value)}
             placeholder={placeholder}
             className="w-full bg-white/[0.03] border border-white/10 rounded-xl pl-10 pr-9 py-2.5 text-xs text-white placeholder-white/30 focus:outline-none focus:border-emerald-500/50 transition-colors"
           />
-          {searchQuery && (
+          {safeSearchQuery && (
             <button
               type="button"
               onClick={() => onSearchChange("")}

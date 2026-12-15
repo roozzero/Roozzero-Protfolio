@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { motion, AnimatePresence } from "motion/react";
 import { 
   LayoutDashboard, Users, BookOpen, GraduationCap, Award, MessageSquare, 
@@ -65,6 +65,11 @@ export default function AdminDashboard({ onLogout, onGoHome }: AdminDashboardPro
 
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
 
+  const onLogoutRef = useRef(onLogout);
+  useEffect(() => {
+    onLogoutRef.current = onLogout;
+  }, [onLogout]);
+
   // Load admin profile from MySQL backend on mount
   useEffect(() => {
     adminApi.getProfile()
@@ -79,12 +84,12 @@ export default function AdminDashboard({ onLogout, onGoHome }: AdminDashboardPro
       })
       .catch((err) => {
         if (err?.status === 401 || err?.message?.includes("Authentication required") || err?.message?.includes("expired")) {
-          onLogout();
+          onLogoutRef.current();
         } else {
           console.warn("Could not load admin profile from backend:", err?.message || err);
         }
       });
-  }, [onLogout]);
+  }, []);
 
   const handleSaveProfile = (newProfile: any) => {
     setProfile(newProfile);
@@ -151,7 +156,7 @@ export default function AdminDashboard({ onLogout, onGoHome }: AdminDashboardPro
     setIsCoursesLoading(true);
     try {
       const [
-        dashRes, usersRes, enrollmentsRes, certsRes, annsRes, seasonsRes, logsRes, coursesRes, studentsRes, sessionsRes, assignmentsRes, discussionsRes, resourcesRes, examsRes
+        dashRes, usersRes, enrollmentsRes, certsRes, annsRes, seasonsRes, logsRes, coursesRes, studentsRes, sessionsRes, assignmentsRes, discussionsRes, resourcesRes, examsRes, notifsRes
       ] = await Promise.all([
         adminApi.getDashboard().catch(() => ({ success: false, data: null })),
         adminApi.getUsers({ limit: 100 }).catch(() => ({ success: false, data: { users: [] } })),
@@ -170,8 +175,12 @@ export default function AdminDashboard({ onLogout, onGoHome }: AdminDashboardPro
         teacherApi.getAssignments().catch(() => ({ success: false, data: [] })),
         teacherApi.getDiscussions().catch(() => ({ success: false, data: [] })),
         adminApi.getResources().catch(() => ({ success: false, data: [] })),
-        adminApi.getExams().catch(() => ({ success: false, data: [] }))
+        adminApi.getExams().catch(() => ({ success: false, data: [] })),
+        adminApi.getNotifications("all").catch(() => ({ success: false, data: [], unreadCount: 0 }))
       ]);
+      if (notifsRes.success && typeof notifsRes.unreadCount === "number") {
+        setUnreadCount(notifsRes.unreadCount);
+      }
 
       if (dashRes.success && dashRes.data) {
         setDashboardStats(dashRes.data.stats || dashRes.data);
@@ -584,11 +593,17 @@ export default function AdminDashboard({ onLogout, onGoHome }: AdminDashboardPro
         <div className="flex items-center justify-between p-2 rounded-2xl bg-white/[0.02] border border-white/[0.05] hover:border-white/10 transition-all duration-300 mb-5 shrink-0">
           <div className="flex items-center gap-3">
             <div className="relative group">
-              <img
-                src={profile.photo}
-                alt={profile.name}
-                className="h-11 w-11 rounded-full border border-white/10 object-cover"
-              />
+              {profile.photo ? (
+                <img
+                  src={profile.photo}
+                  alt={profile.name}
+                  className="h-11 w-11 rounded-full border border-white/10 object-cover"
+                />
+              ) : (
+                <div className="h-11 w-11 rounded-full bg-indigo-500/20 border border-indigo-500/30 flex items-center justify-center font-black text-xs text-indigo-300 uppercase">
+                  {(profile.name || "AD").split(" ").map((p: string) => p[0]).join("").slice(0, 2) || "AD"}
+                </div>
+              )}
               <div className="absolute bottom-0.5 right-0.5 h-2.5 w-2.5 rounded-full bg-emerald-500 border border-[#060609]" />
             </div>
             <div className="space-y-0.5 text-left">
@@ -745,12 +760,13 @@ export default function AdminDashboard({ onLogout, onGoHome }: AdminDashboardPro
             {/* Notifications feed bell */}
             <div className="relative">
               <button 
-                onClick={() => { setShowNotificationDropdown(!showNotificationDropdown); setUnreadCount(0); }}
-                className="p-2 rounded-xl bg-white/[0.02] border border-white/[0.05] text-white/60 hover:text-white transition-all relative"
+                onClick={() => { setActiveTab("notifications"); setActiveSubTab("all"); }}
+                title="View Notifications"
+                className="p-2 rounded-xl bg-white/[0.02] border border-white/[0.05] text-white/60 hover:text-white transition-all relative cursor-pointer"
               >
                 <Bell size={14} />
                 {unreadCount > 0 && (
-                  <span className="absolute -top-1 -right-1 h-3 w-3 bg-emerald-500 rounded-full flex items-center justify-center text-[7px] text-black font-bold animate-bounce shadow-sm shadow-emerald-500/50">
+                  <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 bg-emerald-500 rounded-full flex items-center justify-center text-[9px] text-black font-bold shadow-sm shadow-emerald-500/50">
                     {unreadCount}
                   </span>
                 )}
@@ -1157,7 +1173,8 @@ export default function AdminDashboard({ onLogout, onGoHome }: AdminDashboardPro
                 <AcademyFeedTab 
                   courses={courses}
                   initialSubTab={activeSubTab}
-                  showCustomToast={(msg) => dispatchAlert(msg)}
+                  onUnreadCountChange={setUnreadCount}
+                  showCustomToast={(msg, type) => dispatchAlert(msg)}
                 />
               )}
             </motion.div>

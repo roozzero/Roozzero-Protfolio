@@ -8,7 +8,7 @@ import {
   Menu, User, Upload, ArrowRight, Eye, EyeOff, AlertCircle, Mail,
   ArrowLeft, Camera, Lock, Palette, Moon, Sun, Monitor, RefreshCw,
   ClipboardList, Key, Folder, Video, Layers, MessageCircle, RotateCcw,
-  Paperclip, Download, Link2, Ticket
+  Paperclip, Download, Link2, Ticket, Star
 } from "lucide-react";
 import { Course, Student, Session, Assignment, Resource } from "../types/teacher";
 import { teacherApi, authApi, getAuthToken, downloadProtectedFile } from "../lib/api";
@@ -90,14 +90,22 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
   const [isSavingSubmissionGrade, setIsSavingSubmissionGrade] = useState(false);
   const [submissionGradeError, setSubmissionGradeError] = useState<string | null>(null);
 
-  // Private Support Tickets states (Student-to-Teacher Course Tickets + Teacher-to-Admin Support Tickets)
-  const [teacherTickets, setTeacherTickets] = useState<any[]>([]);
-  const [selectedTicketId, setSelectedTicketId] = useState<string | null>(null);
-  const [selectedTicketDetail, setSelectedTicketDetail] = useState<any | null>(null);
+  // Strictly separated Support Tickets states:
+  // 1) globalSupportTickets -> ONLY Teacher-to-Admin global support tickets (ticket_type = 'teacher_support')
+  // 2) studentCourseTickets -> ONLY Course-specific student tickets (ticket_type = 'student_course')
+  const [globalSupportTickets, setGlobalSupportTickets] = useState<any[]>([]);
+  const [studentCourseTickets, setStudentCourseTickets] = useState<any[]>([]);
+  const [selectedGlobalTicketId, setSelectedGlobalTicketId] = useState<string | null>(null);
+  const [selectedGlobalTicketDetail, setSelectedGlobalTicketDetail] = useState<any | null>(null);
+  const [selectedCourseTicketId, setSelectedCourseTicketId] = useState<string | null>(null);
+  const [selectedCourseTicketDetail, setSelectedCourseTicketDetail] = useState<any | null>(null);
   const [isLoadingTicketDetail, setIsLoadingTicketDetail] = useState(false);
-  const [ticketScopeFilter, setTicketScopeFilter] = useState<"all" | "teacher_support" | "student_course">("all");
-  const [ticketStatusFilter, setTicketStatusFilter] = useState<string>("all");
-  const [ticketSearchQuery, setTicketSearchQuery] = useState("");
+  const [globalTicketStatusFilter, setGlobalTicketStatusFilter] = useState<string>("all");
+  const [globalTicketPriorityFilter, setGlobalTicketPriorityFilter] = useState<string>("all");
+  const [globalTicketCategoryFilter, setGlobalTicketCategoryFilter] = useState<string>("all");
+  const [globalTicketSearchQuery, setGlobalTicketSearchQuery] = useState("");
+  const [courseTicketStatusFilter, setCourseTicketStatusFilter] = useState<string>("all");
+  const [courseTicketSearchQuery, setCourseTicketSearchQuery] = useState("");
   const [ticketReplyMessage, setTicketReplyMessage] = useState("");
   const [ticketReplyFile, setTicketReplyFile] = useState<File | null>(null);
   const [isSendingTicketReply, setIsSendingTicketReply] = useState(false);
@@ -114,6 +122,9 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
   const [isCreatingTicket, setIsCreatingTicket] = useState(false);
   const [createTicketError, setCreateTicketError] = useState<string | null>(null);
   const [joiningSessionId, setJoiningSessionId] = useState<string | null>(null);
+  const [resourcesLoadError, setResourcesLoadError] = useState<string | null>(null);
+  const [showDiscardAssignmentConfirm, setShowDiscardAssignmentConfirm] = useState(false);
+  const assignmentInitialSnapshotRef = useRef<string>("");
 
   const [editingCourseSyllabusTarget, setEditingCourseSyllabusTarget] = useState<{
     id: string;
@@ -323,15 +334,21 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
   // Load all teacher modules from backend
   const loadTeacherData = async () => {
     setIsLoadingData(true);
+    setResourcesLoadError(null);
     try {
-      const [dashRes, cRes, sRes, sessRes, aRes, tktRes, rRes, msgRes] = await Promise.all([
+      const [dashRes, cRes, sRes, sessRes, aRes, globalTktRes, courseTktRes, rRes, msgRes] = await Promise.all([
         teacherApi.getDashboard().catch(() => ({ success: false, data: null })),
         teacherApi.getCourses().catch(() => ({ success: false, data: [] })),
         teacherApi.getStudents().catch(() => ({ success: false, data: [] })),
         teacherApi.getSessions().catch(() => ({ success: false, data: [] })),
         teacherApi.getAssignments().catch(() => ({ success: false, data: [] })),
-        teacherApi.getTickets().catch(() => ({ success: false, data: [] })),
-        teacherApi.getResources().catch(() => ({ success: false, data: [] })),
+        teacherApi.getTickets({ ticketType: "teacher_support" }).catch(() => ({ success: false, data: [] })),
+        teacherApi.getTickets({ ticketType: "student_course" }).catch(() => ({ success: false, data: [] })),
+        teacherApi.getResources().catch((err: any) => ({
+          success: false,
+          data: [],
+          errorMessage: err?.message || "Failed to load resources from server."
+        })),
         teacherApi.getMessages().catch(() => ({ success: false, data: [] }))
       ]);
 
@@ -363,8 +380,20 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
       if (sRes.success && Array.isArray(sRes.data)) setStudents(sRes.data);
       if (sessRes.success && Array.isArray(sessRes.data)) setSessions(sessRes.data);
       if (aRes.success && Array.isArray(aRes.data)) setAssignments(aRes.data);
-      if (tktRes.success && Array.isArray(tktRes.data)) setTeacherTickets(tktRes.data);
-      if (rRes.success && Array.isArray(rRes.data)) setResources(rRes.data);
+      if (globalTktRes.success && Array.isArray(globalTktRes.data)) {
+        setGlobalSupportTickets(globalTktRes.data.filter((t: any) => t.ticketType === "teacher_support"));
+      }
+      if (courseTktRes.success && Array.isArray(courseTktRes.data)) {
+        setStudentCourseTickets(
+          courseTktRes.data.filter((t: any) => (t.ticketType || "student_course") === "student_course")
+        );
+      }
+      if (rRes.success && Array.isArray(rRes.data)) {
+        setResources(rRes.data);
+        setResourcesLoadError(null);
+      } else if ((rRes as any).errorMessage) {
+        setResourcesLoadError((rRes as any).errorMessage);
+      }
       if (msgRes.success && Array.isArray(msgRes.data)) {
         setMessages(msgRes.data);
         if (msgRes.data.length > 0 && !selectedMessageId) {
@@ -381,6 +410,56 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
   useEffect(() => {
     loadTeacherData();
   }, []);
+
+  // Assignment modal unsaved-change snapshot & Escape key support
+  const forceCloseAssignmentModal = () => {
+    setShowDiscardAssignmentConfirm(false);
+    setShowCreateAssignmentModal(false);
+    setEditingAssignmentId(null);
+    setAssignmentFiles([]);
+    setExistingAssignmentAttachments([]);
+    setRemoveAttachmentIds([]);
+    setModalAlert(null);
+  };
+
+  const hasUnsavedAssignmentChanges = () => {
+    if (assignmentFiles.length > 0 || removeAttachmentIds.length > 0) return true;
+    const currentSnapshot = JSON.stringify(newAssignmentData);
+    return Boolean(assignmentInitialSnapshotRef.current && currentSnapshot !== assignmentInitialSnapshotRef.current);
+  };
+
+  const requestCloseAssignmentModal = () => {
+    if (isSavingAssignment) return;
+    if (hasUnsavedAssignmentChanges()) {
+      setShowDiscardAssignmentConfirm(true);
+    } else {
+      forceCloseAssignmentModal();
+    }
+  };
+
+  useEffect(() => {
+    if (showCreateAssignmentModal) {
+      assignmentInitialSnapshotRef.current = JSON.stringify(newAssignmentData);
+      setShowDiscardAssignmentConfirm(false);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showCreateAssignmentModal]);
+
+  useEffect(() => {
+    if (!showCreateAssignmentModal) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        if (showDiscardAssignmentConfirm) {
+          setShowDiscardAssignmentConfirm(false);
+        } else {
+          requestCloseAssignmentModal();
+        }
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  });
 
   // Load aligned Teacher Course Workspace data whenever a course is opened
   const loadCourseWorkspace = async (courseId: string) => {
@@ -899,14 +978,22 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
     }
   };
 
-  // Private Support Tickets handlers (Student Course Tickets + Teacher-to-Admin Support Tickets)
-  const loadTicketDetail = async (ticketId: string) => {
-    setSelectedTicketId(ticketId);
+  // Strictly Separated Private Support Tickets handlers
+  const loadTicketDetail = async (ticketId: string, scope: "global" | "course") => {
+    if (scope === "global") {
+      setSelectedGlobalTicketId(ticketId);
+    } else {
+      setSelectedCourseTicketId(ticketId);
+    }
     setIsLoadingTicketDetail(true);
     try {
       const res = await teacherApi.getTicketById(ticketId);
       if (res.success && res.data) {
-        setSelectedTicketDetail(res.data);
+        if (scope === "global") {
+          setSelectedGlobalTicketDetail(res.data);
+        } else {
+          setSelectedCourseTicketDetail(res.data);
+        }
       }
     } catch (err: any) {
       showToast(err?.message || "Failed to load support ticket.", "error");
@@ -915,14 +1002,14 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
     }
   };
 
-  const handleOpenCreateTicketModal = (prefillCourseId?: string) => {
+  const handleOpenCreateTicketModal = () => {
     setCreateTicketError(null);
     setNewTicketFile(null);
     setNewTicketForm({
       subject: "",
       category: "General Support",
       priority: "Normal",
-      courseId: prefillCourseId || "",
+      courseId: "",
       message: ""
     });
     setShowCreateTicketModal(true);
@@ -964,14 +1051,10 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
         courseId: "",
         message: ""
       });
-      showToast("Support ticket submitted to Academy Support.", "success");
-      await Promise.all([
-        loadTeacherData(),
-        selectedCourseId ? loadCourseWorkspace(selectedCourseId) : Promise.resolve()
-      ]);
+      showToast("Support ticket submitted to Academy Administration.", "success");
+      await loadTeacherData();
       if (res.data?.id) {
-        setTicketScopeFilter("all");
-        await loadTicketDetail(String(res.data.id));
+        await loadTicketDetail(String(res.data.id), "global");
       }
     } catch (err: any) {
       setCreateTicketError(err?.message || "Failed to create support ticket.");
@@ -980,9 +1063,10 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
     }
   };
 
-  const handleSendTicketReply = async (e: React.FormEvent) => {
+  const handleSendTicketReply = async (e: React.FormEvent, scope: "global" | "course") => {
     e.preventDefault();
-    if (!selectedTicketId || !ticketReplyMessage.trim()) return;
+    const targetId = scope === "global" ? selectedGlobalTicketId : selectedCourseTicketId;
+    if (!targetId || !ticketReplyMessage.trim()) return;
     setIsSendingTicketReply(true);
     try {
       const formData = new FormData();
@@ -990,15 +1074,15 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
       if (ticketReplyFile) {
         formData.append("attachment", ticketReplyFile, ticketReplyFile.name);
       }
-      const res = await teacherApi.replyTicket(selectedTicketId, formData);
+      const res = await teacherApi.replyTicket(targetId, formData);
       if (!res?.success) throw new Error((res as any)?.error?.message || "Failed to send reply.");
       setTicketReplyMessage("");
       setTicketReplyFile(null);
       showToast("Reply sent.", "success");
       await Promise.all([
-        loadTicketDetail(selectedTicketId),
+        loadTicketDetail(targetId, scope),
         loadTeacherData(),
-        selectedCourseId ? loadCourseWorkspace(selectedCourseId) : Promise.resolve()
+        scope === "course" && selectedCourseId ? loadCourseWorkspace(selectedCourseId) : Promise.resolve()
       ]);
     } catch (err: any) {
       showToast(err?.message || "Failed to send ticket reply.", "error");
@@ -1009,20 +1093,28 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
 
   const handleChangeTicketStatus = async (
     ticketId: string,
-    status: "Open" | "Waiting for Teacher" | "Waiting for Student" | "Waiting for Admin" | "Resolved" | "Closed"
+    status: "Open" | "Waiting for Teacher" | "Waiting for Student" | "Waiting for Admin" | "Resolved" | "Closed",
+    scope: "global" | "course"
   ) => {
     setIsUpdatingTicketStatus(true);
     try {
       const res = await teacherApi.updateTicketStatus(ticketId, status as any);
       if (!res?.success) throw new Error((res as any)?.error?.message || "Failed to update status.");
-      setTeacherTickets((prev) => prev.map((t) => (String(t.id) === String(ticketId) ? { ...t, status } : t)));
-      if (selectedTicketDetail && String(selectedTicketDetail.id) === String(ticketId)) {
-        setSelectedTicketDetail((prev: any) => (prev ? { ...prev, status } : prev));
+      if (scope === "global") {
+        setGlobalSupportTickets((prev) => prev.map((t) => (String(t.id) === String(ticketId) ? { ...t, status } : t)));
+        if (selectedGlobalTicketDetail && String(selectedGlobalTicketDetail.id) === String(ticketId)) {
+          setSelectedGlobalTicketDetail((prev: any) => (prev ? { ...prev, status } : prev));
+        }
+      } else {
+        setStudentCourseTickets((prev) => prev.map((t) => (String(t.id) === String(ticketId) ? { ...t, status } : t)));
+        if (selectedCourseTicketDetail && String(selectedCourseTicketDetail.id) === String(ticketId)) {
+          setSelectedCourseTicketDetail((prev: any) => (prev ? { ...prev, status } : prev));
+        }
+        if (selectedCourseId) {
+          await loadCourseWorkspace(selectedCourseId);
+        }
       }
       showToast(`Ticket status updated to "${status}".`, "success");
-      if (selectedCourseId) {
-        await loadCourseWorkspace(selectedCourseId);
-      }
     } catch (err: any) {
       showToast(err?.message || "Failed to update ticket status.", "error");
     } finally {
@@ -1546,430 +1638,486 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
   const teacherDisplayName = (profile?.name && profile.name.trim().length > 0) ? profile.name.trim() : "Instructor";
   const teacherAvatarInitial = teacherDisplayName.charAt(0).toUpperCase();
 
-  // Sidebar navigation menu items (matching student sidebar style cleanly)
+  // Sidebar navigation menu items (clean navigation without numeric clutter badges)
   const sidebarItems = [
     { id: "overview", label: "Overview", icon: LayoutDashboard },
-    { id: "courses", label: "My Courses", icon: BookOpen, badge: courses.length },
-    { id: "students", label: "Students", icon: Users, badge: students.length },
-    { id: "sessions", label: "Live Sessions", icon: Calendar, badge: sessions.length },
-    { id: "assignments", label: "Assignments", icon: FileText, badge: assignments.length },
-    {
-      id: "discussions",
-      label: "Support Tickets",
-      icon: Ticket,
-      badge: teacherTickets.filter((t) => t.status === "Open" || t.status === "Waiting for Teacher").length
-    },
-    { id: "messages", label: "Messages & Inbox", icon: Mail, badge: messages.filter(m => !m.read).length },
-    { id: "resources", label: "Resources", icon: FolderOpen, badge: resources.length },
+    { id: "courses", label: "My Courses", icon: BookOpen },
+    { id: "students", label: "Students", icon: Users },
+    { id: "sessions", label: "Live Sessions", icon: Calendar },
+    { id: "assignments", label: "Assignments", icon: FileText },
+    { id: "discussions", label: "Support Tickets", icon: Ticket },
+    { id: "messages", label: "Messages & Inbox", icon: Mail },
+    { id: "resources", label: "Resources", icon: FolderOpen },
     { id: "settings", label: "Settings", icon: Settings },
   ] as const;
 
   const getTicketStatusBadge = (status: string) => {
     switch (status) {
       case "Open":
-        return "bg-indigo-500/15 text-indigo-300 border-indigo-500/30";
-      case "Waiting for Teacher":
-        return "bg-amber-500/15 text-amber-300 border-amber-500/30";
-      case "Waiting for Student":
-        return "bg-cyan-500/15 text-cyan-300 border-cyan-500/30";
-      case "Resolved":
         return "bg-emerald-500/15 text-emerald-300 border-emerald-500/30";
+      case "Waiting for Admin":
+        return "bg-violet-500/15 text-violet-300 border-violet-500/30";
+      case "Waiting for Teacher":
+        return "bg-indigo-500/15 text-indigo-300 border-indigo-500/30";
+      case "Waiting for Student":
+        return "bg-amber-500/15 text-amber-300 border-amber-500/30";
+      case "Resolved":
+        return "bg-sky-500/15 text-sky-300 border-sky-500/30";
       case "Closed":
-        return "bg-white/10 text-white/50 border-white/15";
+        return "bg-white/5 text-white/45 border-white/10";
       default:
-        return "bg-white/10 text-white/60 border-white/15";
+        return "bg-white/5 text-white/60 border-white/10";
     }
   };
 
-  // Reusable Support Tickets Panel (Student Course Tickets + Teacher-to-Admin Support Tickets)
-  const renderTeacherTicketsPanel = (ticketsSource: any[], scopedCourseTitle?: string, scopedCourseId?: string) => {
-    const filteredTickets = ticketsSource.filter((t) => {
-      const ticketType = t.ticketType || "student_course";
-      const matchesScope = scopedCourseTitle
-        ? true
-        : ticketScopeFilter === "all" || ticketType === ticketScopeFilter;
-      const matchesStatus = ticketStatusFilter === "all" || t.status === ticketStatusFilter;
-      const q = ticketSearchQuery.trim().toLowerCase();
-      const matchesQuery =
-        !q ||
-        String(t.subject || "").toLowerCase().includes(q) ||
-        String(t.ticketNumber || "").toLowerCase().includes(q) ||
-        String(t.studentName || "").toLowerCase().includes(q) ||
-        String(t.category || "").toLowerCase().includes(q) ||
-        String(t.courseTitle || "").toLowerCase().includes(q);
-      return matchesScope && matchesStatus && matchesQuery;
+  const getTicketPriorityBadge = (priority: string) => {
+    switch (priority) {
+      case "Urgent":
+        return "bg-rose-500/15 text-rose-300 border-rose-500/30";
+      case "High":
+        return "bg-amber-500/15 text-amber-300 border-amber-500/30";
+      case "Low":
+        return "bg-white/5 text-white/50 border-white/10";
+      default:
+        return "bg-indigo-500/10 text-indigo-300 border-indigo-500/20";
+    }
+  };
+
+  // Strictly Separated Support Tickets Panel (Aligned with Admin Support Tickets visual design)
+  // mode === "global" -> ONLY Teacher-to-Admin global support tickets (ticketType === "teacher_support")
+  // mode === "course" -> ONLY Course-specific student tickets (ticketType === "student_course")
+  const renderTeacherTicketsPanel = (
+    mode: "global" | "course",
+    ticketsSource: any[],
+    scopedCourseTitle?: string
+  ) => {
+    const isGlobal = mode === "global";
+
+    // Strict defensive separation guard: never mix global support tickets with course student tickets
+    const strictlyScopedTickets = (ticketsSource || []).filter((t) => {
+      const tType = t.ticketType || "student_course";
+      return isGlobal ? tType === "teacher_support" : tType === "student_course";
     });
 
+    const searchValue = isGlobal ? globalTicketSearchQuery : courseTicketSearchQuery;
+    const statusValue = isGlobal ? globalTicketStatusFilter : courseTicketStatusFilter;
+    const activeDetailRaw = isGlobal ? selectedGlobalTicketDetail : selectedCourseTicketDetail;
     const activeDetail =
-      selectedTicketDetail &&
-      (ticketsSource.some((t) => String(t.id) === String(selectedTicketDetail.id)) ||
-        teacherTickets.some((t) => String(t.id) === String(selectedTicketDetail.id)))
-        ? selectedTicketDetail
+      activeDetailRaw && strictlyScopedTickets.some((t) => String(t.id) === String(activeDetailRaw.id))
+        ? activeDetailRaw
         : null;
 
-    const teacherSupportCount = ticketsSource.filter((t) => t.ticketType === "teacher_support").length;
-    const studentCourseCount = ticketsSource.filter((t) => (t.ticketType || "student_course") === "student_course").length;
+    const filteredTickets = strictlyScopedTickets.filter((t) => {
+      if (statusValue !== "all" && t.status !== statusValue) return false;
+      if (isGlobal && globalTicketPriorityFilter !== "all" && (t.priority || "Normal") !== globalTicketPriorityFilter) {
+        return false;
+      }
+      if (isGlobal && globalTicketCategoryFilter !== "all" && (t.category || "General Support") !== globalTicketCategoryFilter) {
+        return false;
+      }
+      const q = searchValue.trim().toLowerCase();
+      if (q) {
+        const hit =
+          String(t.subject || "").toLowerCase().includes(q) ||
+          String(t.ticketNumber || "").toLowerCase().includes(q) ||
+          String(t.studentName || "").toLowerCase().includes(q) ||
+          String(t.category || "").toLowerCase().includes(q) ||
+          String(t.courseTitle || "").toLowerCase().includes(q);
+        if (!hit) return false;
+      }
+      return true;
+    });
+
+    const clearSelectedDetail = () => {
+      if (isGlobal) {
+        setSelectedGlobalTicketId(null);
+        setSelectedGlobalTicketDetail(null);
+      } else {
+        setSelectedCourseTicketId(null);
+        setSelectedCourseTicketDetail(null);
+      }
+      setTicketReplyMessage("");
+      setTicketReplyFile(null);
+    };
 
     return (
       <div className="space-y-4 text-left">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        {/* Section Heading */}
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div>
-            <h4 className="text-sm font-bold text-white flex items-center gap-2">
+            <h4 className="text-base font-extrabold text-white flex items-center gap-2">
               <Ticket size={16} className="text-indigo-400" />
               <span>
-                {scopedCourseTitle
-                  ? `Course Support Tickets — ${scopedCourseTitle}`
-                  : "Support Tickets Center"}
+                {isGlobal
+                  ? "Support Tickets"
+                  : `Course Support Tickets — ${scopedCourseTitle || "Course"}`}
               </span>
             </h4>
             <p className="text-xs text-white/45 mt-0.5">
-              {scopedCourseTitle
-                ? "Private student tickets for this course, plus your own support tickets linked to this course."
-                : "Manage private student course tickets and submit your own support tickets directly to Academy Administration."}
+              {isGlobal
+                ? "Submit and track your private administrative support tickets directly with Academy Support."
+                : "Private support tickets submitted by enrolled students for this course."}
             </p>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="relative">
-              <Search size={13} className="absolute left-3 top-1/2 -translate-y-1/2 text-white/35" />
+          <span className="text-[11px] font-mono text-white/45 self-start sm:self-center">
+            {filteredTickets.length} of {strictlyScopedTickets.length} ticket(s)
+          </span>
+        </div>
+
+        {/* Clean Horizontal Desktop Toolbar (Aligned with Admin InboxTab Tickets Filter Bar) */}
+        <div className="bg-[#090a10] border border-white/[0.06] rounded-2xl p-4">
+          <div className="flex flex-col xl:flex-row xl:items-center gap-3">
+            {/* Search Input — generous width on desktop */}
+            <div className="relative flex-1 min-w-0">
+              <Search size={14} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-white/35 pointer-events-none" />
               <input
                 type="text"
-                value={ticketSearchQuery}
-                onChange={(e) => setTicketSearchQuery(e.target.value)}
-                placeholder="Search ticket, subject..."
-                className="bg-white/[0.03] border border-white/10 rounded-xl pl-8 pr-3 py-1.5 text-xs text-white placeholder-white/30 focus:outline-none focus:border-indigo-500/50"
+                dir="auto"
+                value={searchValue}
+                onChange={(e) =>
+                  isGlobal
+                    ? setGlobalTicketSearchQuery(e.target.value)
+                    : setCourseTicketSearchQuery(e.target.value)
+                }
+                placeholder={
+                  isGlobal
+                    ? "Search ticket #, subject, category..."
+                    : "Search ticket #, subject, student..."
+                }
+                className="w-full h-10 bg-white/[0.03] border border-white/10 rounded-xl pl-10 pr-3.5 text-xs text-white placeholder-white/30 focus:outline-none focus:border-indigo-500/60 transition-colors"
               />
             </div>
-            <select
-              value={ticketStatusFilter}
-              onChange={(e) => setTicketStatusFilter(e.target.value)}
-              className="bg-zinc-900 border border-white/10 rounded-xl px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-indigo-500/50"
-            >
-              <option value="all">All Statuses</option>
-              <option value="Open">Open</option>
-              <option value="Waiting for Admin">Waiting for Admin</option>
-              <option value="Waiting for Teacher">Waiting for Teacher</option>
-              <option value="Waiting for Student">Waiting for Student</option>
-              <option value="Resolved">Resolved</option>
-              <option value="Closed">Closed</option>
-            </select>
-            <button
-              type="button"
-              onClick={() => handleOpenCreateTicketModal(scopedCourseId)}
-              className="px-3.5 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold flex items-center gap-1.5 shadow-md shadow-indigo-600/20 cursor-pointer"
-            >
-              <Plus size={14} />
-              <span>Create Support Ticket</span>
-            </button>
+
+            {/* Filters & Primary CTA */}
+            <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+              <select
+                value={statusValue}
+                onChange={(e) =>
+                  isGlobal
+                    ? setGlobalTicketStatusFilter(e.target.value)
+                    : setCourseTicketStatusFilter(e.target.value)
+                }
+                className="h-10 bg-[#0d0e17] border border-white/10 rounded-xl px-3 text-xs text-white focus:outline-none focus:border-indigo-500/60"
+              >
+                <option value="all" className="bg-[#0d0e17]">All Statuses</option>
+                <option value="Open" className="bg-[#0d0e17]">Open</option>
+                {isGlobal ? (
+                  <>
+                    <option value="Waiting for Admin" className="bg-[#0d0e17]">Waiting for Admin</option>
+                    <option value="Waiting for Teacher" className="bg-[#0d0e17]">Waiting for Teacher</option>
+                  </>
+                ) : (
+                  <>
+                    <option value="Waiting for Teacher" className="bg-[#0d0e17]">Waiting for Teacher</option>
+                    <option value="Waiting for Student" className="bg-[#0d0e17]">Waiting for Student</option>
+                  </>
+                )}
+                <option value="Resolved" className="bg-[#0d0e17]">Resolved</option>
+                <option value="Closed" className="bg-[#0d0e17]">Closed</option>
+              </select>
+
+              {isGlobal && (
+                <>
+                  <select
+                    value={globalTicketPriorityFilter}
+                    onChange={(e) => setGlobalTicketPriorityFilter(e.target.value)}
+                    className="h-10 bg-[#0d0e17] border border-white/10 rounded-xl px-3 text-xs text-white focus:outline-none focus:border-indigo-500/60"
+                  >
+                    <option value="all" className="bg-[#0d0e17]">All Priorities</option>
+                    <option value="Low" className="bg-[#0d0e17]">Low</option>
+                    <option value="Normal" className="bg-[#0d0e17]">Normal</option>
+                    <option value="High" className="bg-[#0d0e17]">High</option>
+                    <option value="Urgent" className="bg-[#0d0e17]">Urgent</option>
+                  </select>
+
+                  <select
+                    value={globalTicketCategoryFilter}
+                    onChange={(e) => setGlobalTicketCategoryFilter(e.target.value)}
+                    className="h-10 bg-[#0d0e17] border border-white/10 rounded-xl px-3 text-xs text-white focus:outline-none focus:border-indigo-500/60"
+                  >
+                    <option value="all" className="bg-[#0d0e17]">All Categories</option>
+                    <option value="General Support" className="bg-[#0d0e17]">General Support</option>
+                    <option value="Technical Issue" className="bg-[#0d0e17]">Technical Issue</option>
+                    <option value="Course Approval" className="bg-[#0d0e17]">Course Approval</option>
+                    <option value="Scheduling" className="bg-[#0d0e17]">Scheduling &amp; Sessions</option>
+                    <option value="Student Issue" className="bg-[#0d0e17]">Student / Enrollment Issue</option>
+                    <option value="Account / Billing" className="bg-[#0d0e17]">Account &amp; Payout</option>
+                  </select>
+
+                  <button
+                    type="button"
+                    onClick={() => handleOpenCreateTicketModal()}
+                    className="h-10 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold flex items-center gap-1.5 shadow-md shadow-indigo-600/20 cursor-pointer shrink-0 transition-colors"
+                  >
+                    <Plus size={14} />
+                    <span>Create Support Ticket</span>
+                  </button>
+                </>
+              )}
+            </div>
           </div>
         </div>
 
-        {!scopedCourseTitle && (
-          <div className="flex flex-wrap items-center gap-2">
-            {[
-              { id: "all", label: `All Tickets (${ticketsSource.length})` },
-              { id: "teacher_support", label: `My Support Tickets to Admin (${teacherSupportCount})` },
-              { id: "student_course", label: `Student Course Tickets (${studentCourseCount})` }
-            ].map((tab) => (
+        {/* Ticket Detail View OR Ticket Cards List (Matched with Admin InboxTab Tickets Design) */}
+        {isLoadingTicketDetail ? (
+          <div className="p-12 text-center bg-[#090a10] border border-white/[0.06] rounded-3xl text-xs font-mono text-white/45">
+            Loading private ticket conversation...
+          </div>
+        ) : activeDetail ? (
+          <div className="bg-[#090a10] border border-white/[0.07] rounded-3xl p-5 sm:p-6 space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 pb-4 border-b border-white/[0.06]">
+              <div className="space-y-1.5 min-w-0">
+                <button
+                  type="button"
+                  onClick={clearSelectedDetail}
+                  className="inline-flex items-center gap-1.5 text-xs text-indigo-400 hover:text-indigo-300 font-semibold cursor-pointer mb-1"
+                >
+                  <ArrowLeft size={13} />
+                  <span>{isGlobal ? "Back to Support Tickets" : "Back to Course Tickets"}</span>
+                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-mono text-[11px] font-bold text-indigo-300">{activeDetail.ticketNumber}</span>
+                  <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${getTicketStatusBadge(activeDetail.status)}`}>
+                    {activeDetail.status}
+                  </span>
+                  <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-white/5 text-white/70 border border-white/10">
+                    {isGlobal ? "Teacher Support Ticket" : "Student Course Ticket"}
+                  </span>
+                  {activeDetail.priority && (
+                    <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${getTicketPriorityBadge(activeDetail.priority)}`}>
+                      {activeDetail.priority}
+                    </span>
+                  )}
+                </div>
+                <h3 dir="auto" className="text-base font-black text-white">{activeDetail.subject}</h3>
+                <p className="text-xs text-white/45">
+                  {isGlobal ? (
+                    <>
+                      To <strong className="text-white/80">Academy Administration</strong>
+                      {activeDetail.category ? ` • ${activeDetail.category}` : ""}
+                      {activeDetail.courseTitle && activeDetail.courseTitle !== "Academy Support" ? ` • Ref: ${activeDetail.courseTitle}` : ""}
+                    </>
+                  ) : (
+                    <>
+                      From <strong className="text-white/80">{activeDetail.studentName || "Student"}</strong>
+                      {activeDetail.studentEmail ? ` (${activeDetail.studentEmail})` : ""} &bull; {activeDetail.courseTitle || scopedCourseTitle}
+                    </>
+                  )}
+                </p>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                <select
+                  value={activeDetail.status || "Open"}
+                  disabled={isUpdatingTicketStatus}
+                  onChange={(e) =>
+                    handleChangeTicketStatus(
+                      String(activeDetail.id),
+                      e.target.value as any,
+                      mode
+                    )
+                  }
+                  className="bg-[#0d0e17] border border-white/15 rounded-xl px-3 py-2 text-xs text-white font-semibold focus:outline-none focus:border-indigo-500"
+                >
+                  <option value="Open" className="bg-[#0d0e17]">Open</option>
+                  {isGlobal ? (
+                    <>
+                      <option value="Waiting for Admin" className="bg-[#0d0e17]">Waiting for Admin</option>
+                      <option value="Waiting for Teacher" className="bg-[#0d0e17]">Waiting for Teacher</option>
+                    </>
+                  ) : (
+                    <>
+                      <option value="Waiting for Teacher" className="bg-[#0d0e17]">Waiting for Teacher</option>
+                      <option value="Waiting for Student" className="bg-[#0d0e17]">Waiting for Student</option>
+                    </>
+                  )}
+                  <option value="Resolved" className="bg-[#0d0e17]">Resolved</option>
+                  <option value="Closed" className="bg-[#0d0e17]">Closed</option>
+                </select>
+              </div>
+            </div>
+
+            {/* Conversation Messages (Matched with Admin InboxTab Thread Styling) */}
+            <div className="space-y-3 max-h-[420px] overflow-y-auto pr-1">
+              {(activeDetail.messages || []).map((msg: any) => {
+                const isSelfTeacher = msg.senderRole === "Teacher";
+                const attachUrl = msg.attachmentUrl || msg.attachment?.url || null;
+                const attachName = msg.attachmentName || msg.attachment?.fileName || "Download Attachment";
+                const attachSize = msg.attachmentSize || msg.attachment?.fileSize || null;
+                return (
+                  <div
+                    key={msg.id}
+                    className={`p-4 rounded-2xl border ${
+                      isSelfTeacher
+                        ? "bg-indigo-500/[0.07] border-indigo-500/20 ml-6"
+                        : "bg-white/[0.02] border-white/[0.06] mr-6"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2 mb-1.5">
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs font-bold text-white">{msg.senderName}</span>
+                        <span className="px-2 py-0.5 rounded-md text-[9px] font-mono uppercase bg-white/5 text-white/55">
+                          {msg.senderRole}
+                        </span>
+                      </div>
+                      <span className="text-[10px] font-mono text-white/35">
+                        {msg.createdAt ? new Date(msg.createdAt).toLocaleString() : ""}
+                      </span>
+                    </div>
+                    <p dir="auto" className="text-xs text-white/80 whitespace-pre-wrap leading-relaxed">
+                      {msg.message}
+                    </p>
+                    {attachUrl && (
+                      <div className="mt-2.5 pt-2 border-t border-white/[0.05]">
+                        <button
+                          type="button"
+                          onClick={() => handleDownloadProtected(attachUrl, attachName)}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-indigo-300 text-[11px] font-semibold cursor-pointer"
+                        >
+                          <Download size={12} />
+                          <span dir="auto">{attachName}</span>
+                          {attachSize && <span className="text-white/40 font-mono text-[10px]">({attachSize})</span>}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Reply Composer */}
+            {activeDetail.status === "Closed" ? (
+              <div className="p-3.5 rounded-2xl bg-white/[0.02] border border-white/10 text-xs text-white/50">
+                This ticket is closed. Change status above to reopen and reply.
+              </div>
+            ) : (
+              <form onSubmit={(e) => handleSendTicketReply(e, mode)} className="space-y-3 pt-3 border-t border-white/[0.06]">
+                <textarea
+                  rows={3}
+                  dir="auto"
+                  required
+                  value={ticketReplyMessage}
+                  onChange={(e) => setTicketReplyMessage(e.target.value)}
+                  placeholder={
+                    isGlobal
+                      ? "Write a follow-up message to Academy Administration..."
+                      : "Write your private reply to the student..."
+                  }
+                  className="w-full bg-[#050508] border border-white/10 rounded-2xl p-3.5 text-xs text-white placeholder-white/30 focus:outline-none focus:border-indigo-500/60 resize-none"
+                />
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/[0.03] hover:bg-white/[0.06] border border-white/10 text-xs text-white/70 cursor-pointer">
+                      <Paperclip size={13} />
+                      <span dir="auto" className="truncate max-w-[220px]">
+                        {ticketReplyFile ? ticketReplyFile.name : "Attach File (Optional)"}
+                      </span>
+                      <input
+                        type="file"
+                        className="hidden"
+                        onChange={(e) => setTicketReplyFile(e.target.files?.[0] || null)}
+                      />
+                    </label>
+                    {ticketReplyFile && (
+                      <button
+                        type="button"
+                        onClick={() => setTicketReplyFile(null)}
+                        className="text-[11px] text-rose-400 hover:text-rose-300 cursor-pointer"
+                      >
+                        Remove
+                      </button>
+                    )}
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={isSendingTicketReply || !ticketReplyMessage.trim()}
+                    className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Send size={13} />
+                    <span>{isSendingTicketReply ? "Sending..." : "Send Reply"}</span>
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
+        ) : filteredTickets.length === 0 ? (
+          <div className="p-12 text-center bg-[#090a10] border border-dashed border-white/10 rounded-3xl space-y-3">
+            <Ticket size={28} className="mx-auto text-white/25" />
+            <p className="text-xs text-white/45">
+              {isGlobal
+                ? "No administrative support tickets match the current filter."
+                : "No student support tickets have been submitted for this course yet."}
+            </p>
+            {isGlobal && (
               <button
-                key={tab.id}
                 type="button"
-                onClick={() => setTicketScopeFilter(tab.id as any)}
-                className={`px-3 py-1.5 rounded-xl text-[11px] font-bold border transition-all cursor-pointer ${
-                  ticketScopeFilter === tab.id
-                    ? "bg-indigo-500/15 text-indigo-300 border-indigo-500/40"
-                    : "bg-white/[0.02] text-white/55 border-white/[0.06] hover:text-white"
-                }`}
+                onClick={() => handleOpenCreateTicketModal()}
+                className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
               >
-                {tab.label}
+                <Plus size={13} />
+                <span>Create Support Ticket</span>
               </button>
+            )}
+          </div>
+        ) : (
+          <div className="space-y-3">
+            {filteredTickets.map((t: any) => (
+              <div
+                key={t.id}
+                onClick={() => loadTicketDetail(String(t.id), mode)}
+                className="p-4 sm:p-5 rounded-2xl bg-[#090a10] border border-white/[0.06] hover:border-indigo-500/35 transition-all cursor-pointer flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+              >
+                <div className="space-y-1.5 min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-mono text-[10px] font-bold text-indigo-400">
+                      {t.ticketNumber || `TKT-${t.id}`}
+                    </span>
+                    <span className={`px-2 py-0.5 rounded-full text-[9px] font-bold border ${getTicketStatusBadge(t.status)}`}>
+                      {t.status || "Open"}
+                    </span>
+                    {isGlobal ? (
+                      <span className="px-2 py-0.5 rounded-full text-[9px] font-bold border bg-violet-500/15 text-violet-300 border-violet-500/30">
+                        {t.category || "General Support"}
+                      </span>
+                    ) : (
+                      <span className="px-2 py-0.5 rounded-full text-[9px] font-bold border bg-cyan-500/15 text-cyan-300 border-cyan-500/30">
+                        Student Course Ticket
+                      </span>
+                    )}
+                    {t.priority && (
+                      <span className={`px-2 py-0.5 rounded-full text-[9px] font-bold border ${getTicketPriorityBadge(t.priority)}`}>
+                        {t.priority}
+                      </span>
+                    )}
+                  </div>
+                  <h5 dir="auto" className="text-sm font-bold text-white truncate">{t.subject}</h5>
+                  <p className="text-[11px] text-white/45 truncate">
+                    {isGlobal ? (
+                      <>
+                        Academy Support
+                        {t.courseTitle && t.courseTitle !== "Academy Support" ? ` • ${t.courseTitle}` : ""}
+                      </>
+                    ) : (
+                      <>
+                        Student: <strong className="text-white/75">{t.studentName || "Enrolled Student"}</strong>
+                        {t.courseTitle ? ` • ${t.courseTitle}` : ""}
+                      </>
+                    )}
+                  </p>
+                </div>
+
+                <div className="flex sm:flex-col items-center sm:items-end justify-between gap-1.5 shrink-0 text-[10px] font-mono text-white/40">
+                  <span>{(t.messages?.length ?? t.messageCount ?? 1)} message(s)</span>
+                  <span>
+                    {t.lastMessageAt || t.createdAt
+                      ? new Date(t.lastMessageAt || t.createdAt).toLocaleDateString()
+                      : ""}
+                  </span>
+                </div>
+              </div>
             ))}
           </div>
         )}
-
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-          {/* Ticket List */}
-          <div className="lg:col-span-5 space-y-2.5 max-h-[620px] overflow-y-auto pr-1">
-            {filteredTickets.length === 0 ? (
-              <div className="p-10 text-center rounded-2xl bg-white/[0.02] border border-white/[0.06] text-white/40 text-xs space-y-3">
-                <p className="font-mono">No support tickets match the current view.</p>
-                <button
-                  type="button"
-                  onClick={() => handleOpenCreateTicketModal(scopedCourseId)}
-                  className="px-3.5 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
-                >
-                  <Plus size={13} />
-                  <span>Open a New Support Ticket</span>
-                </button>
-              </div>
-            ) : (
-              filteredTickets.map((ticket: any) => {
-                const isSelected = String(selectedTicketId) === String(ticket.id);
-                const isTeacherSupport = ticket.ticketType === "teacher_support";
-                return (
-                  <button
-                    key={ticket.id}
-                    type="button"
-                    onClick={() => loadTicketDetail(String(ticket.id))}
-                    className={`w-full text-left p-4 rounded-2xl border transition-all cursor-pointer space-y-2 ${
-                      isSelected
-                        ? "bg-indigo-500/10 border-indigo-500/40"
-                        : "bg-white/[0.02] border-white/[0.06] hover:border-white/20"
-                    }`}
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-1.5">
-                        <span className="text-[10px] font-mono font-bold text-indigo-300">
-                          {ticket.ticketNumber || `TKT-${ticket.id}`}
-                        </span>
-                        <span
-                          className={`px-1.5 py-0.5 rounded text-[9px] font-mono font-bold uppercase ${
-                            isTeacherSupport
-                              ? "bg-violet-500/15 text-violet-300 border border-violet-500/30"
-                              : "bg-cyan-500/15 text-cyan-300 border border-cyan-500/30"
-                          }`}
-                        >
-                          {isTeacherSupport ? "To Admin" : "Student"}
-                        </span>
-                      </div>
-                      <span
-                        className={`px-2 py-0.5 rounded-full text-[9px] font-mono uppercase font-bold border ${getTicketStatusBadge(
-                          ticket.status
-                        )}`}
-                      >
-                        {ticket.status || "Open"}
-                      </span>
-                    </div>
-                    <h5 dir="auto" className="text-xs font-bold text-white line-clamp-1">{ticket.subject}</h5>
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono text-white/45">
-                      <span>
-                        {isTeacherSupport
-                          ? `${ticket.category || "General Support"} · ${ticket.priority || "Normal"}`
-                          : ticket.studentName || "Enrolled Student"}
-                      </span>
-                      <span className="truncate max-w-[160px]">{ticket.courseTitle || (isTeacherSupport ? "Academy Support" : scopedCourseTitle || "")}</span>
-                    </div>
-                    <div className="flex items-center justify-between text-[10px] font-mono text-white/35 pt-1 border-t border-white/[0.04]">
-                      <span>{ticket.messageCount ?? 1} message(s)</span>
-                      <span>
-                        {ticket.updatedAt ? String(ticket.updatedAt).replace("T", " ").slice(0, 16) : ""}
-                      </span>
-                    </div>
-                  </button>
-                );
-              })
-            )}
-          </div>
-
-          {/* Ticket Detail & Private Thread */}
-          <div className="lg:col-span-7 rounded-2xl bg-white/[0.02] border border-white/[0.06] p-5 flex flex-col min-h-[460px] max-h-[620px]">
-            {isLoadingTicketDetail ? (
-              <div className="flex-1 flex items-center justify-center text-xs font-mono text-white/45">
-                Loading private ticket conversation...
-              </div>
-            ) : !activeDetail ? (
-              <div className="flex-1 flex flex-col items-center justify-center text-center p-8 space-y-2">
-                <Ticket size={28} className="text-white/20" />
-                <p className="text-xs font-bold text-white/70">Select a Support Ticket</p>
-                <p className="text-[11px] text-white/40 max-w-xs">
-                  Choose any ticket from the left panel to review messages, download attachments, reply, or update status—or create a new support ticket to Academy Admin.
-                </p>
-              </div>
-            ) : (
-              <>
-                <div className="pb-3.5 border-b border-white/[0.06] flex flex-wrap items-start justify-between gap-3">
-                  <div className="space-y-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-300 border border-indigo-500/30">
-                        {activeDetail.ticketNumber}
-                      </span>
-                      <span
-                        className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded border ${
-                          activeDetail.ticketType === "teacher_support"
-                            ? "bg-violet-500/15 text-violet-300 border-violet-500/30"
-                            : "bg-cyan-500/15 text-cyan-300 border-cyan-500/30"
-                        }`}
-                      >
-                        {activeDetail.ticketType === "teacher_support" ? "Teacher Support Ticket" : "Student Course Ticket"}
-                      </span>
-                      {activeDetail.courseTitle && (
-                        <span className="text-[10px] font-mono text-white/45">
-                          {activeDetail.courseTitle}
-                        </span>
-                      )}
-                    </div>
-                    <h5 dir="auto" className="text-sm font-bold text-white">{activeDetail.subject}</h5>
-                    {activeDetail.ticketType === "teacher_support" ? (
-                      <p className="text-[11px] font-mono text-white/50">
-                        Recipient: <strong className="text-violet-300">Academy Support / Admin</strong>
-                        {activeDetail.category ? ` • ${activeDetail.category}` : ""}
-                        {activeDetail.priority ? ` • Priority: ${activeDetail.priority}` : ""}
-                      </p>
-                    ) : (
-                      <p className="text-[11px] font-mono text-white/50">
-                        Student: <strong className="text-white/80">{activeDetail.studentName}</strong>
-                        {activeDetail.studentEmail ? ` (${activeDetail.studentEmail})` : ""}
-                      </p>
-                    )}
-                  </div>
-
-                  <div className="flex items-center gap-2">
-                    <label className="text-[10px] font-mono text-white/40 uppercase">Status:</label>
-                    <select
-                      disabled={isUpdatingTicketStatus}
-                      value={activeDetail.status || "Open"}
-                      onChange={(e) =>
-                        handleChangeTicketStatus(
-                          String(activeDetail.id),
-                          e.target.value as
-                            | "Open"
-                            | "Waiting for Admin"
-                            | "Waiting for Teacher"
-                            | "Waiting for Student"
-                            | "Resolved"
-                            | "Closed"
-                        )
-                      }
-                      className="bg-zinc-900 border border-white/15 rounded-lg px-2.5 py-1 text-xs text-white font-bold focus:outline-none focus:border-indigo-500"
-                    >
-                      <option value="Open">Open</option>
-                      {activeDetail.ticketType === "teacher_support" ? (
-                        <>
-                          <option value="Waiting for Admin">Waiting for Admin</option>
-                          <option value="Waiting for Teacher">Waiting for Teacher</option>
-                        </>
-                      ) : (
-                        <>
-                          <option value="Waiting for Teacher">Waiting for Teacher</option>
-                          <option value="Waiting for Student">Waiting for Student</option>
-                        </>
-                      )}
-                      <option value="Resolved">Resolved</option>
-                      <option value="Closed">Closed</option>
-                    </select>
-                  </div>
-                </div>
-
-                {/* Messages */}
-                <div className="flex-1 overflow-y-auto py-4 space-y-3 pr-1">
-                  {(activeDetail.messages || []).map((msg: any) => {
-                    const isSelfTeacher = msg.senderRole === "Teacher";
-                    const isAdmin = msg.senderRole === "Admin";
-                    return (
-                      <div
-                        key={msg.id}
-                        className={`flex flex-col ${isSelfTeacher ? "items-end" : "items-start"}`}
-                      >
-                        <div className="flex items-center gap-2 mb-1 px-1 text-[10px] font-mono text-white/45">
-                          <span
-                            className={
-                              isSelfTeacher
-                                ? "text-indigo-300 font-bold"
-                                : isAdmin
-                                  ? "text-amber-300 font-bold"
-                                  : "text-emerald-300 font-bold"
-                            }
-                          >
-                            {msg.senderName} ({msg.senderRole})
-                          </span>
-                          <span>
-                            {msg.createdAt ? String(msg.createdAt).replace("T", " ").slice(0, 16) : ""}
-                          </span>
-                        </div>
-                        <div
-                          className={`max-w-[88%] p-3.5 rounded-2xl text-xs leading-relaxed whitespace-pre-wrap border space-y-2 ${
-                            isSelfTeacher
-                              ? "bg-indigo-600/20 border-indigo-500/35 text-white rounded-tr-sm"
-                              : isAdmin
-                                ? "bg-amber-500/10 border-amber-500/30 text-amber-50 rounded-tl-sm"
-                                : "bg-black/40 border-white/10 text-white/85 rounded-tl-sm"
-                          }`}
-                        >
-                          <p dir="auto">{msg.message}</p>
-                          {msg.attachment?.url && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                handleDownloadProtected(
-                                  msg.attachment.url,
-                                  msg.attachment.fileName || "attachment"
-                                )
-                              }
-                              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-[11px] font-sans text-cyan-300 cursor-pointer"
-                            >
-                              <Paperclip size={11} />
-                              <span dir="auto">{msg.attachment.fileName}</span>
-                              {msg.attachment.fileSize && (
-                                <span className="text-white/40 font-mono">({msg.attachment.fileSize})</span>
-                              )}
-                              <Download size={11} />
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-
-                {/* Reply Composer */}
-                <div className="pt-3 border-t border-white/[0.06]">
-                  {activeDetail.status === "Closed" ? (
-                    <div className="p-3 rounded-xl bg-white/[0.03] border border-white/10 text-xs text-white/55 flex items-center justify-between gap-2">
-                      <span>This ticket is closed. Reopen by changing its status above if you need to follow up.</span>
-                    </div>
-                  ) : (
-                    <form onSubmit={handleSendTicketReply} className="space-y-2.5">
-                      <textarea
-                        rows={2}
-                        dir="auto"
-                        required
-                        value={ticketReplyMessage}
-                        onChange={(e) => setTicketReplyMessage(e.target.value)}
-                        placeholder={
-                          activeDetail.ticketType === "teacher_support"
-                            ? "Write a follow-up message to Academy Support..."
-                            : "Write a private reply to the student..."
-                        }
-                        className="w-full bg-black/40 border border-white/10 rounded-xl px-3.5 py-2 text-xs text-white placeholder-white/30 focus:outline-none focus:border-indigo-500"
-                      />
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-[11px] text-white/75 cursor-pointer">
-                          <Paperclip size={12} className="text-indigo-400" />
-                          <span dir="auto" className="max-w-[200px] truncate">
-                            {ticketReplyFile ? ticketReplyFile.name : "Attach File (Optional)"}
-                          </span>
-                          <input
-                            type="file"
-                            className="hidden"
-                            onChange={(e) => setTicketReplyFile(e.target.files?.[0] || null)}
-                          />
-                        </label>
-                        <div className="flex items-center gap-2">
-                          {ticketReplyFile && (
-                            <button
-                              type="button"
-                              onClick={() => setTicketReplyFile(null)}
-                              className="text-[11px] text-rose-400 hover:text-rose-300 cursor-pointer"
-                            >
-                              Remove File
-                            </button>
-                          )}
-                          <button
-                            type="submit"
-                            disabled={isSendingTicketReply || !ticketReplyMessage.trim()}
-                            className="px-4 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
-                          >
-                            <Send size={12} />
-                            <span>{isSendingTicketReply ? "Sending..." : "Send Reply"}</span>
-                          </button>
-                        </div>
-                      </div>
-                    </form>
-                  )}
-                </div>
-              </>
-            )}
-          </div>
-        </div>
       </div>
     );
   };
@@ -2089,11 +2237,6 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
                   )}
                   <IconComp size={15} className={`${isActive ? "text-indigo-400" : "opacity-70"}`} />
                   <span className="flex-1 text-left">{item.label}</span>
-                  {"badge" in item && typeof item.badge === "number" && item.badge > 0 ? (
-                    <span className="bg-indigo-500/25 border border-indigo-500/30 text-indigo-400 text-[9px] px-1.5 py-0.5 rounded-md font-bold">
-                      {item.badge}
-                    </span>
-                  ) : null}
                 </button>
               );
             })}
@@ -2196,11 +2339,6 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
                       >
                         <IconComp size={15} className={`${isActive ? "text-indigo-400" : "opacity-70"}`} />
                         <span className="flex-1 text-left">{item.label}</span>
-                        {"badge" in item && typeof item.badge === "number" && item.badge > 0 ? (
-                          <span className="bg-indigo-500/25 border border-indigo-500/30 text-indigo-400 text-[9px] px-1.5 py-0.5 rounded-md font-bold">
-                            {item.badge}
-                          </span>
-                        ) : null}
                       </button>
                     );
                   })}
@@ -2509,10 +2647,11 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
                     ? courseWorkspaceData.assignments
                     : assignments.filter((a: any) => String(a.courseId) === String(activeCourse.id));
 
-                  const courseTickets =
+                  const courseTickets = (
                     Array.isArray(courseWorkspaceData?.tickets) && String(courseWorkspaceData?.id) === String(activeCourse.id)
                       ? courseWorkspaceData.tickets
-                      : teacherTickets.filter((t: any) => String(t.courseId) === String(activeCourse.id));
+                      : studentCourseTickets.filter((t: any) => String(t.courseId) === String(activeCourse.id))
+                  ).filter((t: any) => (t.ticketType || "student_course") === "student_course");
 
                   const courseAdminFeedback = Array.isArray(courseWorkspaceData?.feedback?.adminFeedback)
                     ? courseWorkspaceData.feedback.adminFeedback
@@ -2712,7 +2851,7 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
                             <CourseCoverImage
                               src={activeCourse.image}
                               alt={activeCourse.title}
-                              heightClass="h-44 sm:h-48"
+                              aspectClass="aspect-[16/10]"
                               roundedClass="rounded-xl"
                             />
                             <div className="space-y-2.5 text-xs font-mono">
@@ -3266,7 +3405,7 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
                             </form>
 
                             <ResourceFilterBar
-                              search={wsResourceSearch}
+                              searchQuery={wsResourceSearch}
                               onSearchChange={setWsResourceSearch}
                               selectedType={wsResourceTypeFilter}
                               onTypeChange={setWsResourceTypeFilter}
@@ -3550,61 +3689,117 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
                         </div>
                       )}
 
-                      {/* SUB-TAB 7: PRIVATE SUPPORT TICKETS */}
+                      {/* SUB-TAB 7: PRIVATE COURSE SUPPORT TICKETS (STRICTLY STUDENT COURSE TICKETS ONLY) */}
                       {selectedCourseSubTab === "discussions" &&
-                        renderTeacherTicketsPanel(courseTickets, activeCourse.title, activeCourse.id)}
+                        renderTeacherTicketsPanel("course", courseTickets, activeCourse.title)}
 
-                      {/* SUB-TAB 8: FEEDBACK (STRICTLY READ-ONLY FOR STUDENT FEEDBACK — PHASE 7) */}
+                      {/* SUB-TAB 8: FEEDBACK (ALIGNED WITH ADMIN COURSE FEEDBACK DESIGN — READ-ONLY FOR INSTRUCTORS) */}
                       {selectedCourseSubTab === "feedback" && (
-                        <div className="space-y-6 text-left">
-                          <div className="space-y-3">
-                            <div>
-                              <h4 className="text-sm font-bold text-white">Student Course Feedback ({courseStudentFeedback.length})</h4>
-                              <p className="text-xs text-white/40">
-                                Authentic feedback submitted by enrolled students. Student feedback is strictly read-only for instructors.
-                              </p>
-                            </div>
-                            {courseStudentFeedback.length === 0 ? (
-                              <div className="p-8 text-center rounded-2xl bg-white/[0.02] border border-white/[0.06] text-white/40 text-xs font-mono">
-                                No student feedback submitted for this course yet.
-                              </div>
-                            ) : (
-                              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                                {courseStudentFeedback.map((fb: any) => (
-                                  <div key={fb.id} className="p-4 rounded-2xl bg-white/[0.02] border border-white/[0.06] space-y-2">
-                                    <div className="flex items-center justify-between text-xs">
-                                      <span className="font-bold text-white">{fb.authorName || "Student"}</span>
-                                      <span className="font-mono text-[10px] text-amber-300">
-                                        {fb.rating ? `Rating: ${fb.rating}/5` : "Student Review"}
-                                      </span>
-                                    </div>
-                                    {fb.title && <h5 className="text-xs font-bold text-indigo-300">{fb.title}</h5>}
-                                    <p className="text-xs text-white/75 leading-relaxed whitespace-pre-line">{fb.content}</p>
-                                    <span className="text-[10px] font-mono text-white/35 block">
-                                      {fb.createdAt ? new Date(fb.createdAt).toLocaleDateString() : ""}
-                                    </span>
+                        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-stretch animate-fade-in text-left">
+                          {/* Column 1: Student-Submitted Course Feedback */}
+                          <div className="flex flex-col h-full">
+                            <div className="flex-1 flex flex-col justify-between p-6 rounded-3xl bg-[#08080c] border border-white/[0.06] space-y-4">
+                              <div className="space-y-4">
+                                <div className="border-b border-white/[0.05] pb-3">
+                                  <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                                    <Star size={16} className="text-emerald-400" />
+                                    <span>Student-Submitted Course Feedback ({courseStudentFeedback.length})</span>
+                                  </h3>
+                                  <p className="text-[10px] text-white/40 mt-0.5">
+                                    Authentic feedback submitted by enrolled students. Read-only for instructors.
+                                  </p>
+                                </div>
+
+                                {courseStudentFeedback.length === 0 ? (
+                                  <div className="py-12 text-center rounded-2xl border border-dashed border-white/10 bg-white/[0.01] text-zinc-400 space-y-2">
+                                    <Star size={22} className="mx-auto text-zinc-600" />
+                                    <p className="text-xs">No student feedback submitted for this course yet.</p>
                                   </div>
-                                ))}
+                                ) : (
+                                  <div className="space-y-3">
+                                    {courseStudentFeedback.map((sfb: any) => (
+                                      <div
+                                        key={sfb.id}
+                                        className="p-4 rounded-2xl bg-white/[0.02] border border-white/[0.06] space-y-2"
+                                      >
+                                        <div className="flex items-center justify-between gap-2">
+                                          <div>
+                                            <h4 dir="auto" className="text-xs font-bold text-white">
+                                              {sfb.title || sfb.authorName || "Student Feedback"}
+                                            </h4>
+                                            <span className="text-[10px] font-mono text-white/45">
+                                              By {sfb.authorName || "Student"} &bull; {sfb.createdAt ? new Date(sfb.createdAt).toLocaleDateString() : "Recent"}
+                                            </span>
+                                          </div>
+                                          {sfb.rating && (
+                                            <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 text-[10px] font-mono font-bold shrink-0">
+                                              {sfb.rating} / 5 ★
+                                            </span>
+                                          )}
+                                        </div>
+                                        <p dir="auto" className="text-xs text-white/75 whitespace-pre-wrap leading-relaxed">
+                                          {sfb.content}
+                                        </p>
+                                      </div>
+                                    ))}
+                                  </div>
+                                )}
                               </div>
-                            )}
+                            </div>
                           </div>
 
-                          {courseAdminFeedback.length > 0 && (
-                            <div className="space-y-3 pt-4 border-t border-white/[0.06]">
-                              <h4 className="text-sm font-bold text-white">Academy & Administrator Notes ({courseAdminFeedback.length})</h4>
-                              <div className="space-y-2.5">
-                                {courseAdminFeedback.map((fb: any) => (
-                                  <div key={fb.id} className="p-4 rounded-2xl bg-indigo-500/[0.05] border border-indigo-500/20 space-y-1.5">
-                                    <div className="flex items-center justify-between text-xs">
-                                      <span className="font-bold text-indigo-300">{fb.title || "Academy Feedback"}</span>
-                                      <span className="text-[10px] font-mono text-white/40">{fb.authorName || "Administrator"}</span>
-                                    </div>
-                                    <p className="text-xs text-white/80 whitespace-pre-line">{fb.content}</p>
+                          {/* Column 2: Administrator & Academy Course Notes */}
+                          <div className="flex flex-col h-full">
+                            <div className="flex-1 flex flex-col justify-between p-6 rounded-3xl bg-[#08080c] border border-white/[0.06] space-y-4">
+                              <div className="space-y-4">
+                                <div className="border-b border-white/[0.05] pb-3">
+                                  <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                                    <MessageCircle size={16} className="text-indigo-400" />
+                                    <span>Administrator Course Feedback &amp; Notes ({courseAdminFeedback.length})</span>
+                                  </h3>
+                                  <p className="text-[10px] text-white/40 mt-0.5">
+                                    Official course-level feedback and notes shared by Academy Administration.
+                                  </p>
+                                </div>
+
+                                {courseAdminFeedback.length === 0 ? (
+                                  <div className="py-12 text-center rounded-2xl border border-dashed border-white/10 bg-white/[0.01] text-zinc-400 space-y-2">
+                                    <MessageCircle size={22} className="mx-auto text-zinc-600" />
+                                    <p className="text-xs">No administrator notes shared for this course yet.</p>
                                   </div>
-                                ))}
+                                ) : (
+                                  <div className="space-y-3">
+                                    {courseAdminFeedback.map((fb: any) => (
+                                      <div
+                                        key={fb.id}
+                                        className="p-4 rounded-2xl bg-white/[0.02] border border-white/[0.06] space-y-2"
+                                      >
+                                        <div className="flex items-start justify-between gap-2">
+                                          <div>
+                                            {fb.title && (
+                                              <h4 dir="auto" className="text-xs font-bold text-white">
+                                                {fb.title}
+                                              </h4>
+                                            )}
+                                            <div className="flex flex-wrap items-center gap-2 text-[10px] font-mono text-white/45 mt-0.5">
+                                              <span>{fb.authorName || "Administrator"}</span>
+                                              <span>&bull; {fb.createdAt ? new Date(fb.createdAt).toLocaleDateString() : "Recent"}</span>
+                                              <span className="px-2 py-0.5 rounded-full text-[9px] font-bold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
+                                                Official Note
+                                              </span>
+                                            </div>
+                                          </div>
+                                        </div>
+                                        <p dir="auto" className="text-xs text-white/75 whitespace-pre-wrap leading-relaxed">
+                                          {fb.content}
+                                        </p>
+                                      </div>
+                                    ))}
+                                  </div>
+                                )}
                               </div>
                             </div>
-                          )}
+                          </div>
                         </div>
                       )}
                     </div>
@@ -3657,7 +3852,7 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
                                 <CourseCoverImage
                                   src={req.image}
                                   alt={req.title}
-                                  heightClass="h-40 sm:h-44"
+                                  aspectClass="aspect-[16/10]"
                                   roundedClass="rounded-xl"
                                 >
                                   <span className="absolute top-2.5 left-2.5 z-10 text-[9px] font-mono px-2 py-0.5 rounded-full bg-black/80 text-amber-300 border border-amber-500/30 font-bold uppercase">
@@ -3745,7 +3940,7 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
                                 <CourseCoverImage
                                   src={course.image}
                                   alt={course.title}
-                                  heightClass="h-44 sm:h-48"
+                                  aspectClass="aspect-[16/10]"
                                   roundedClass="rounded-2xl"
                                 >
                                   <span className="absolute top-2.5 left-2.5 z-10 text-[9px] font-mono uppercase px-2 py-0.5 rounded-full bg-black/80 text-indigo-300 border border-white/10 font-bold">
@@ -3832,7 +4027,7 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
                                 <CourseCoverImage
                                   src={rej.image}
                                   alt={rej.title}
-                                  heightClass="h-40 sm:h-44"
+                                  aspectClass="aspect-[16/10]"
                                   roundedClass="rounded-xl"
                                   className="border-rose-500/20"
                                 >
@@ -4322,8 +4517,8 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
             );
           })()}
 
-          {/* TAB 6: PRIVATE STUDENT SUPPORT TICKETS (REPLACES PUBLIC DISCUSSIONS) */}
-          {activeTab === "discussions" && renderTeacherTicketsPanel(teacherTickets)}
+          {/* TAB 6: GLOBAL TEACHER-TO-ADMIN SUPPORT TICKETS (STRICTLY SEPARATED FROM COURSE TICKETS) */}
+          {activeTab === "discussions" && renderTeacherTicketsPanel("global", globalSupportTickets)}
 
           {/* TAB 7: MESSAGES & INBOX */}
           {activeTab === "messages" && (
@@ -4556,7 +4751,7 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
                 </div>
 
                 <ResourceFilterBar
-                  search={globalResourceSearch}
+                  searchQuery={globalResourceSearch}
                   onSearchChange={setGlobalResourceSearch}
                   selectedType={globalResourceTypeFilter}
                   onTypeChange={setGlobalResourceTypeFilter}
@@ -4567,7 +4762,28 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
                   courses={courses.map((c: any) => ({ id: String(c.id), title: c.title }))}
                 />
 
-                {resources.length === 0 ? (
+                {resourcesLoadError && (
+                  <div className="p-4 rounded-2xl bg-rose-500/10 border border-rose-500/25 text-rose-300 text-xs flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-2">
+                      <AlertCircle size={15} className="shrink-0" />
+                      <span>{resourcesLoadError}</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => loadTeacherData()}
+                      className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white text-[11px] font-bold cursor-pointer shrink-0"
+                    >
+                      Retry
+                    </button>
+                  </div>
+                )}
+
+                {isLoadingData && resources.length === 0 ? (
+                  <div className="p-12 text-center rounded-3xl border border-white/10 bg-[#08080c] text-white/45 text-xs space-y-2">
+                    <RefreshCw size={22} className="mx-auto text-indigo-400 animate-spin" />
+                    <p>Loading course resources...</p>
+                  </div>
+                ) : resources.length === 0 ? (
                   <div className="p-12 text-center rounded-3xl border border-dashed border-white/10 bg-white/[0.01] text-white/45 text-xs space-y-3">
                     <FolderOpen size={26} className="mx-auto text-white/25" />
                     <p>No learning resources uploaded yet for your courses.</p>
@@ -5485,15 +5701,24 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
         )}
       </AnimatePresence>
 
-      {/* CREATE / EDIT ASSIGNMENT MODAL (MULTI-FILE ATTACHMENTS SUPPORTED) */}
+      {/* CREATE / EDIT ASSIGNMENT MODAL (MULTI-FILE ATTACHMENTS + BACKDROP/ESC CLOSE + UNSAVED GUARD) */}
       <AnimatePresence>
         {showCreateAssignmentModal && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm">
+          <div
+            data-assignment-modal-backdrop="true"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) {
+                requestCloseAssignmentModal();
+              }
+            }}
+            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm"
+          >
             <motion.div
               initial={{ opacity: 0, scale: 0.95 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.95 }}
-              className="w-full max-w-lg max-h-[90vh] overflow-y-auto bg-[#090a0d] border border-white/10 rounded-2xl p-6 space-y-4 shadow-2xl text-left font-sans"
+              onClick={(e) => e.stopPropagation()}
+              className="relative w-full max-w-lg max-h-[90vh] overflow-y-auto bg-[#090a0d] border border-white/10 rounded-2xl p-6 space-y-4 shadow-2xl text-left font-sans"
             >
               <div className="flex items-center justify-between border-b border-white/[0.08] pb-3">
                 <h3 className="text-sm font-bold text-white flex items-center gap-2">
@@ -5502,19 +5727,43 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
                 </h3>
                 <button
                   type="button"
-                  onClick={() => {
-                    setShowCreateAssignmentModal(false);
-                    setEditingAssignmentId(null);
-                    setAssignmentFiles([]);
-                    setExistingAssignmentAttachments([]);
-                    setRemoveAttachmentIds([]);
-                    setModalAlert(null);
-                  }}
+                  onClick={requestCloseAssignmentModal}
                   className="text-white/40 hover:text-white cursor-pointer"
+                  aria-label="Close assignment modal"
                 >
                   <X size={16} />
                 </button>
               </div>
+
+              {showDiscardAssignmentConfirm && (
+                <div className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/35 text-xs space-y-2.5">
+                  <div className="flex items-start gap-2 text-amber-200">
+                    <AlertCircle size={15} className="shrink-0 mt-0.5 text-amber-400" />
+                    <div>
+                      <p className="font-bold">Discard unsaved assignment changes?</p>
+                      <p className="text-amber-200/75 text-[11px] mt-0.5">
+                        You have unsaved edits or selected files in this assignment form.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowDiscardAssignmentConfirm(false)}
+                      className="px-3 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-white text-[11px] font-bold cursor-pointer"
+                    >
+                      Keep Editing
+                    </button>
+                    <button
+                      type="button"
+                      onClick={forceCloseAssignmentModal}
+                      className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-bold cursor-pointer"
+                    >
+                      Discard &amp; Close
+                    </button>
+                  </div>
+                </div>
+              )}
 
               {modalAlert && (
                 <div
@@ -5706,14 +5955,7 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
                 <div className="flex justify-end gap-2 pt-3 border-t border-white/[0.05]">
                   <button
                     type="button"
-                    onClick={() => {
-                      setShowCreateAssignmentModal(false);
-                      setEditingAssignmentId(null);
-                      setAssignmentFiles([]);
-                      setExistingAssignmentAttachments([]);
-                      setRemoveAttachmentIds([]);
-                      setModalAlert(null);
-                    }}
+                    onClick={requestCloseAssignmentModal}
                     className="px-4 py-2 rounded-xl text-xs text-white/60 hover:text-white cursor-pointer"
                   >
                     Cancel
@@ -6333,11 +6575,17 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
       {/* TEACHER CREATE SUPPORT TICKET MODAL */}
       <AnimatePresence>
         {showCreateTicketModal && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm">
+          <div
+            onClick={(e) => {
+              if (e.target === e.currentTarget && !isCreatingTicket) setShowCreateTicketModal(false);
+            }}
+            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm"
+          >
             <motion.div
               initial={{ opacity: 0, scale: 0.95 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.95 }}
+              onClick={(e) => e.stopPropagation()}
               className="w-full max-w-lg bg-[#090a0d] border border-white/10 rounded-2xl p-6 space-y-4 shadow-2xl text-left font-sans"
             >
               <div className="flex items-center justify-between border-b border-white/[0.08] pb-3">
@@ -6730,11 +6978,12 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
 
                   <div className="flex flex-col sm:flex-row items-center gap-3">
                     {courseRequestForm.image ? (
-                      <div className="relative aspect-[16/10] w-36 rounded-xl overflow-hidden border border-white/10 bg-zinc-950/90 shrink-0 flex items-center justify-center">
-                        <img
+                      <div className="w-36 shrink-0">
+                        <CourseCoverImage
                           src={courseRequestForm.image}
                           alt="Cover Preview"
-                          className="w-full h-full object-contain"
+                          aspectClass="aspect-[16/10]"
+                          roundedClass="rounded-xl"
                         />
                       </div>
                     ) : (

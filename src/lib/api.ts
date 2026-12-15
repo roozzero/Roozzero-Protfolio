@@ -552,11 +552,13 @@ export const teacherApi = {
     });
   },
 
-  async getTickets(params?: { courseId?: string; status?: string; ticketType?: string }) {
+  async getTickets(params?: { courseId?: string; status?: string; ticketType?: string; priority?: string; category?: string }) {
     const q = new URLSearchParams();
     if (params?.courseId && params.courseId !== "all") q.set("courseId", params.courseId);
     if (params?.status && params.status !== "all") q.set("status", params.status);
     if (params?.ticketType && params.ticketType !== "all") q.set("ticketType", params.ticketType);
+    if (params?.priority && params.priority !== "all") q.set("priority", params.priority);
+    if (params?.category && params.category !== "all") q.set("category", params.category);
     const qs = q.toString() ? `?${q.toString()}` : "";
     return request<{ success: boolean; data: any[] }>(`/teacher/tickets${qs}`);
   },
@@ -573,7 +575,10 @@ export const teacherApi = {
     });
   },
 
-  async updateTicketStatus(id: string, status: "Open" | "Waiting for Teacher" | "Waiting for Student" | "Resolved" | "Closed") {
+  async updateTicketStatus(
+    id: string,
+    status: "Open" | "Waiting for Admin" | "Waiting for Teacher" | "Waiting for Student" | "Resolved" | "Closed"
+  ) {
     return request<{ success: boolean; data: { id: string; status: string }; message?: string }>(`/teacher/tickets/${encodeURIComponent(id)}/status`, {
       method: "PATCH",
       body: JSON.stringify({ status })
@@ -1260,10 +1265,69 @@ export const adminApi = {
     });
   },
 
-  async updateTicketStatus(id: string, status: "Open" | "Waiting for Teacher" | "Waiting for Student" | "Resolved" | "Closed") {
+  async updateTicketStatus(
+    id: string,
+    status: "Open" | "Waiting for Admin" | "Waiting for Teacher" | "Waiting for Student" | "Resolved" | "Closed"
+  ) {
     return request<{ success: boolean; data: { id: string; status: string }; message?: string }>(`/admin/tickets/${encodeURIComponent(id)}/status`, {
       method: "PATCH",
       body: JSON.stringify({ status })
+    });
+  },
+
+  async getNotifications(filter: "all" | "unread" | "deleted" = "all") {
+    return request<{
+      success: boolean;
+      data: any[];
+      counts?: { active: number; unread: number; deleted: number };
+      unreadCount?: number;
+    }>(`/admin/notifications?filter=${encodeURIComponent(filter)}`);
+  },
+
+  async markNotificationRead(id: string) {
+    return request<{
+      success: boolean;
+      data?: { id: string; isRead: boolean };
+      counts?: { active: number; unread: number; deleted: number };
+      unreadCount?: number;
+      message?: string;
+    }>(`/admin/notifications/${encodeURIComponent(id)}/read`, {
+      method: "PATCH"
+    });
+  },
+
+  async markAllNotificationsRead() {
+    return request<{
+      success: boolean;
+      counts?: { active: number; unread: number; deleted: number };
+      unreadCount?: number;
+      message?: string;
+    }>("/admin/notifications/read-all", {
+      method: "PATCH"
+    });
+  },
+
+  async deleteNotification(id: string) {
+    return request<{
+      success: boolean;
+      data?: { id: string; isDeleted: boolean };
+      counts?: { active: number; unread: number; deleted: number };
+      unreadCount?: number;
+      message?: string;
+    }>(`/admin/notifications/${encodeURIComponent(id)}`, {
+      method: "DELETE"
+    });
+  },
+
+  async restoreNotification(id: string) {
+    return request<{
+      success: boolean;
+      data?: { id: string; isDeleted: boolean };
+      counts?: { active: number; unread: number; deleted: number };
+      unreadCount?: number;
+      message?: string;
+    }>(`/admin/notifications/${encodeURIComponent(id)}/restore`, {
+      method: "PATCH"
     });
   }
 };
