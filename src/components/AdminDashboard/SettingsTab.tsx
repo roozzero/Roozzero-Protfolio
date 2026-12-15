@@ -23,6 +23,7 @@ import {
   Sliders
 } from "lucide-react";
 import { adminApi } from "../../lib/api";
+import SaveConfirmationToast, { SaveToastPayload } from "../common/SaveConfirmationToast";
 
 interface AdminSettingsTabProps {
   profile: {
@@ -79,7 +80,15 @@ export default function SettingsTab({
   const [photoUploadProgress, setPhotoUploadProgress] = useState(0);
   const [photoError, setPhotoError] = useState<string | null>(null);
   const [isSavingProfileData, setIsSavingProfileData] = useState(false);
+  const [saveToast, setSaveToast] = useState<SaveToastPayload | null>(null);
+  const [accountSaveError, setAccountSaveError] = useState<string | null>(null);
+  const [profileSaveError, setProfileSaveError] = useState<string | null>(null);
   const bioTextareaRef = useRef<HTMLTextAreaElement>(null);
+
+  const showSaveResult = (type: "success" | "error", message: string) => {
+    setSaveToast({ id: Date.now(), type, message });
+    showCustomToast(message, type === "success" ? "success" : "warning");
+  };
 
   // Appearance State (persisted in localStorage and applied consistently)
   const [theme, setTheme] = useState<"dark" | "light" | "system">(() => {
@@ -133,30 +142,30 @@ export default function SettingsTab({
 
   // Apply persisted theme choice
   const applyThemePreference = (nextTheme: "dark" | "light" | "system") => {
-    setTheme(nextTheme);
     try {
       localStorage.setItem(ADMIN_THEME_KEY, nextTheme);
+      setTheme(nextTheme);
+      const prefersLight =
+        nextTheme === "light" ||
+        (nextTheme === "system" &&
+          typeof window !== "undefined" &&
+          window.matchMedia?.("(prefers-color-scheme: light)").matches);
+      document.documentElement.classList.toggle("theme-light", Boolean(prefersLight));
+      showSaveResult("success", "تنظیمات با موفقیت ذخیره شد.");
     } catch {
-      // ignore
+      showSaveResult("error", "ذخیره تنظیمات نمایش با خطا مواجه شد. لطفاً دوباره تلاش کنید.");
     }
-    const prefersLight =
-      nextTheme === "light" ||
-      (nextTheme === "system" &&
-        typeof window !== "undefined" &&
-        window.matchMedia?.("(prefers-color-scheme: light)").matches);
-    document.documentElement.classList.toggle("theme-light", Boolean(prefersLight));
-    showCustomToast(`Interface theme saved (${nextTheme}).`, "success");
   };
 
   const applyDensityPreference = (nextDensity: "comfortable" | "compact") => {
-    setDensity(nextDensity);
     try {
       localStorage.setItem(ADMIN_DENSITY_KEY, nextDensity);
+      setDensity(nextDensity);
+      document.documentElement.dataset.adminDensity = nextDensity;
+      showSaveResult("success", "تنظیمات با موفقیت ذخیره شد.");
     } catch {
-      // ignore
+      showSaveResult("error", "ذخیره تراکم چیدمان با خطا مواجه شد. لطفاً دوباره تلاش کنید.");
     }
-    document.documentElement.dataset.adminDensity = nextDensity;
-    showCustomToast(`Layout density saved (${nextDensity}).`, "success");
   };
 
   // Load real login history on Security tab
@@ -205,12 +214,16 @@ export default function SettingsTab({
           photo: uploadedUrl,
           avatarUrl: uploadedUrl
         });
-        showCustomToast("Profile photo updated and saved to database.", "success");
+        showSaveResult("success", "تنظیمات با موفقیت ذخیره شد.");
       } else {
-        setPhotoError("Failed to upload photo. Please try again.");
+        const errMsg = (res as any)?.error?.message || "Failed to upload photo. Please try again.";
+        setPhotoError(errMsg);
+        showSaveResult("error", errMsg);
       }
     } catch (err: any) {
-      setPhotoError(err?.message || "Failed to upload photo.");
+      const errMsg = err?.message || "Failed to upload photo.";
+      setPhotoError(errMsg);
+      showSaveResult("error", errMsg);
     } finally {
       setIsPhotoUploading(false);
       setPhotoUploadProgress(0);
@@ -234,6 +247,8 @@ export default function SettingsTab({
 
   const handleSaveAccount = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSavingAccount) return;
+    setAccountSaveError(null);
     const errors: Record<string, string> = {};
 
     if (!firstName.trim()) errors.firstName = "First name is required.";
@@ -268,10 +283,16 @@ export default function SettingsTab({
           email: email.trim().toLowerCase(),
           phone: formattedPhone
         });
-        showCustomToast("Account details saved to database.", "success");
+        showSaveResult("success", "تنظیمات با موفقیت ذخیره شد.");
+      } else {
+        const msg = (res as any)?.error?.message || "Failed to update account information.";
+        setAccountSaveError(msg);
+        showSaveResult("error", msg);
       }
     } catch (err: any) {
-      showCustomToast(err?.message || "Failed to update account information.", "warning");
+      const msg = err?.message || "Failed to update account information.";
+      setAccountSaveError(msg);
+      showSaveResult("error", msg);
     } finally {
       setIsSavingAccount(false);
     }
@@ -279,6 +300,8 @@ export default function SettingsTab({
 
   const handleSaveProfileMetadata = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSavingProfileData) return;
+    setProfileSaveError(null);
     setIsSavingProfileData(true);
 
     try {
@@ -297,10 +320,16 @@ export default function SettingsTab({
           specialization: specialization.trim(),
           titlePrefix: titlePrefix.trim()
         });
-        showCustomToast("Profile details saved to database.", "success");
+        showSaveResult("success", "تنظیمات با موفقیت ذخیره شد.");
+      } else {
+        const msg = (res as any)?.error?.message || "Failed to update profile details.";
+        setProfileSaveError(msg);
+        showSaveResult("error", msg);
       }
     } catch (err: any) {
-      showCustomToast(err?.message || "Failed to update profile metadata.", "warning");
+      const msg = err?.message || "Failed to update profile metadata.";
+      setProfileSaveError(msg);
+      showSaveResult("error", msg);
     } finally {
       setIsSavingProfileData(false);
     }
@@ -308,6 +337,7 @@ export default function SettingsTab({
 
   const handleChangePassword = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isChangingPassword) return;
     setPasswordError(null);
 
     if (!currentPassword) {
@@ -330,10 +360,16 @@ export default function SettingsTab({
         setCurrentPassword("");
         setNewPassword("");
         setConfirmPassword("");
-        showCustomToast("Password updated successfully.", "success");
+        showSaveResult("success", "تنظیمات با موفقیت ذخیره شد.");
+      } else {
+        const msg = (res as any)?.error?.message || "Failed to update password. Please verify your current password.";
+        setPasswordError(msg);
+        showSaveResult("error", msg);
       }
     } catch (err: any) {
-      setPasswordError(err?.message || "Failed to update password. Please verify your current password.");
+      const msg = err?.message || "Failed to update password. Please verify your current password.";
+      setPasswordError(msg);
+      showSaveResult("error", msg);
     } finally {
       setIsChangingPassword(false);
     }
@@ -343,6 +379,7 @@ export default function SettingsTab({
 
   return (
     <div className="space-y-6 animate-fade-in pb-10 w-full font-sans text-left" dir="ltr">
+      <SaveConfirmationToast toast={saveToast} onDismiss={() => setSaveToast(null)} />
       {/* Full-Width Page Header */}
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-4 border-b border-white/[0.06]">
         <div className="space-y-1">
@@ -544,6 +581,13 @@ export default function SettingsTab({
                     </span>
                   </div>
 
+                  {accountSaveError && (
+                    <div className="p-3 rounded-2xl bg-rose-500/10 border border-rose-500/25 text-rose-300 text-xs flex items-center gap-2">
+                      <AlertCircle size={14} className="shrink-0" />
+                      <span>{accountSaveError}</span>
+                    </div>
+                  )}
+
                   <form onSubmit={handleSaveAccount} className="space-y-4">
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                       <div className="space-y-1.5">
@@ -636,6 +680,13 @@ export default function SettingsTab({
                     <h3 className="text-base font-black text-white">Administrative Profile Details</h3>
                     <p className="text-xs text-white/45 mt-0.5">Department, role designation, and public biography.</p>
                   </div>
+
+                  {profileSaveError && (
+                    <div className="p-3 rounded-2xl bg-rose-500/10 border border-rose-500/25 text-rose-300 text-xs flex items-center gap-2">
+                      <AlertCircle size={14} className="shrink-0" />
+                      <span>{profileSaveError}</span>
+                    </div>
+                  )}
 
                   <form onSubmit={handleSaveProfileMetadata} className="space-y-4">
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">

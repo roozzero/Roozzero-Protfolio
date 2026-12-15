@@ -1008,6 +1008,7 @@ export default function AdminDashboard({ onLogout, onGoHome }: AdminDashboardPro
                   certificates={certificates}
                   discussions={discussions}
                   resources={resources}
+                  courses={courses.map((c: any) => ({ id: c.id, title: c.title || c.courseName }))}
                   defaultSection="assignments"
                   hideSubNavigation={true}
                   onAddExam={(exam) => setExams(prev => [exam, ...prev])}
@@ -1018,6 +1019,11 @@ export default function AdminDashboard({ onLogout, onGoHome }: AdminDashboardPro
                   onCloseDiscussionThread={(tid) => {}}
                   onAddResource={(res) => setResources(prev => [res, ...prev])}
                   onDeleteResource={(id) => setResources(prev => prev.filter(r => r.id !== id))}
+                  onReloadAssignments={async () => {
+                    const res = await teacherApi.getAssignments().catch(() => ({ success: false, data: [] }));
+                    if (res.success && Array.isArray(res.data)) setAssignments(res.data);
+                  }}
+                  onNotify={(msg) => dispatchAlert(msg)}
                 />
               )}
 
@@ -1054,6 +1060,7 @@ export default function AdminDashboard({ onLogout, onGoHome }: AdminDashboardPro
                     const res = await adminApi.getResources().catch(() => ({ success: false, data: [] }));
                     if (res.success && Array.isArray(res.data)) setResources(res.data);
                   }}
+                  onNotify={(msg) => dispatchAlert(msg)}
                 />
               )}
 
@@ -1066,6 +1073,11 @@ export default function AdminDashboard({ onLogout, onGoHome }: AdminDashboardPro
                   resources={resources}
                   courses={courses.map((c: any) => ({ id: c.id, title: c.title || c.courseName }))}
                   activeSubTab={activeSubTab}
+                  onReloadAssignments={async () => {
+                    const res = await teacherApi.getAssignments().catch(() => ({ success: false, data: [] }));
+                    if (res.success && Array.isArray(res.data)) setAssignments(res.data);
+                  }}
+                  onNotify={(msg) => dispatchAlert(msg)}
                   onAddExam={async (exam) => {
                     try {
                       await adminApi.createExam(exam);

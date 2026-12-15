@@ -295,7 +295,7 @@ export const studentApi = {
   },
 
   async submitAssignment(assignmentId: string, formData: FormData) {
-    return request<{ success: boolean; data: any }>(`/student/assignments/${assignmentId}/submit`, {
+    return request<{ success: boolean; data: any; message?: string }>(`/student/assignments/${assignmentId}/submit`, {
       method: "POST",
       body: formData
     });
@@ -325,6 +325,22 @@ export const studentApi = {
       method: "POST",
       body: JSON.stringify({ text })
     });
+  },
+
+  async getCourseFeedback(courseId: string) {
+    return request<{ success: boolean; data: { adminFeedback: any[]; studentFeedback: any[]; myFeedback?: any | null } }>(
+      `/student/courses/${encodeURIComponent(courseId)}/feedback`
+    );
+  },
+
+  async submitCourseFeedback(courseId: string, data: { title?: string; content: string; rating: number }) {
+    return request<{ success: boolean; data: any; message?: string }>(
+      `/student/courses/${encodeURIComponent(courseId)}/feedback`,
+      {
+        method: "POST",
+        body: JSON.stringify(data)
+      }
+    );
   },
 
   async getAnnouncements() {

@@ -12,7 +12,7 @@ import {
   LayoutDashboard, BookOpen, Menu, X, Upload, Trash2, Camera, ClipboardList, Book, Copy,
   FileText, FileArchive, FileCode, Download, AlertCircle, FileSpreadsheet, Paperclip, FileImage,
   Printer, Lock, AlertTriangle, Filter, ZoomIn, ZoomOut, RotateCcw, Phone, Mail, Shield, Eye, EyeOff, Palette,
-  Moon, Sun, Monitor, Crop
+  Moon, Sun, Monitor, Crop, Star, Video
 } from "lucide-react";
 
 interface UserDashboardProps {
@@ -22,22 +22,28 @@ interface UserDashboardProps {
 
 export interface AssignmentDetail {
   id: string;
+  courseId?: string;
   assignmentNum: number;
   title: string;
   course: string;
   description: string;
   publishDate: string;
   dueDate: string;
+  maxPoints?: number;
   status: "Not Submitted" | "Submitted" | "Under Review" | "Graded" | "Deadline Passed";
   grade: string | null;
   published: boolean;
   files?: { name: string; size: string; type: string }[];
   instructorFiles?: { id?: string; name: string; size: string; type: string; url?: string }[];
   submittedFile?: { name: string; size: string; type: string };
+  submittedFileUrl?: string;
   submittedGithubUrl?: string;
   submittedNotes?: string;
+  submittedAt?: string;
+  submissionId?: string;
   feedback?: string;
   correctedFile?: { name: string; size: string };
+  correctedFileUrl?: string;
 }
 
 export interface CourseResource {
@@ -1071,8 +1077,17 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
   const [courseDiscussions, setCourseDiscussions] = useState<{ [courseId: string]: { id: string; sender: string; role: string; time: string; text: string }[] }>({});
   const [newDiscussionText, setNewDiscussionText] = useState("");
   const [feedbackRating, setFeedbackRating] = useState<number>(0);
+  const [feedbackTitle, setFeedbackTitle] = useState<string>("");
   const [feedbackText, setFeedbackText] = useState("");
   const [feedbackSubmitted, setFeedbackSubmitted] = useState<boolean>(false);
+  const [isSubmittingFeedback, setIsSubmittingFeedback] = useState<boolean>(false);
+  const [feedbackError, setFeedbackError] = useState<string | null>(null);
+  const [feedbackSuccess, setFeedbackSuccess] = useState<string | null>(null);
+  const [courseFeedbackMap, setCourseFeedbackMap] = useState<
+    Record<string, { adminFeedback: any[]; studentFeedback: any[]; myFeedback: any | null; loading: boolean; error: string | null }>
+  >({});
+  const [courseTicketSearch, setCourseTicketSearch] = useState<string>("");
+  const [courseTicketStatusFilter, setCourseTicketStatusFilter] = useState<string>("All");
 
   const showCustomToast = (message: string, type: "info" | "success" | "warning" = "info") => {
     const id = Math.random().toString(36).substr(2, 9);
@@ -1143,6 +1158,181 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
 
   // Assignments interactive state
   const [assignments, setAssignments] = useState<AssignmentDetail[]>([]);
+
+  const reloadStudentAssignments = async (checkMounted: () => boolean = () => true) => {
+    try {
+      const res = await studentApi.getAssignments();
+      if (!checkMounted()) return;
+      if (res.success && Array.isArray(res.data)) {
+        const mappedAssignments: AssignmentDetail[] = res.data.map((a: any, idx: number) => {
+          const mappedAttachments = Array.isArray(a.attachments)
+            ? a.attachments.map((att: any) => ({
+                id: String(att.id),
+                name: att.fileName || "Attachment",
+                size: att.fileSize || "File",
+                type: att.fileType || "FILE",
+                url: att.downloadUrl || att.url || ""
+              }))
+            : [];
+          const hasGrade = a.mySubmission?.grade !== null && a.mySubmission?.grade !== undefined;
+          const mappedStatus: AssignmentDetail["status"] = a.mySubmission
+            ? hasGrade || a.mySubmission.status === "Graded"
+              ? "Graded"
+              : a.mySubmission.status === "Under Review"
+              ? "Under Review"
+              : "Submitted"
+            : "Not Submitted";
+          return {
+            id: String(a.id),
+            courseId: a.courseId ? String(a.courseId) : undefined,
+            assignmentNum: idx + 1,
+            title: a.title,
+            course: a.courseTitle || "",
+            description: a.description || a.instructions || "",
+            publishDate: a.publishDate || "",
+            dueDate: a.dueDate || "",
+            maxPoints: Number(a.maxPoints) || 100,
+            status: mappedStatus,
+            grade: hasGrade ? `${a.mySubmission.grade}%` : null,
+            published: true,
+            instructorFiles: mappedAttachments,
+            submittedFile: a.mySubmission?.fileName
+              ? {
+                  name: a.mySubmission.fileName,
+                  size: a.mySubmission.fileSize || "Uploaded File",
+                  type: (a.mySubmission.fileName.split(".").pop() || "FILE").toUpperCase()
+                }
+              : undefined,
+            submittedFileUrl: a.mySubmission?.submittedFileUrl || undefined,
+            submittedGithubUrl: a.mySubmission?.githubUrl || undefined,
+            submittedNotes: a.mySubmission?.notes || "",
+            submittedAt: a.mySubmission?.submittedAt || undefined,
+            submissionId: a.mySubmission?.id ? String(a.mySubmission.id) : undefined,
+            feedback: a.mySubmission?.feedback || undefined,
+            correctedFile: a.mySubmission?.correctedFileName
+              ? { name: a.mySubmission.correctedFileName, size: "Graded Annex" }
+              : undefined,
+            correctedFileUrl: a.mySubmission?.correctedFileUrl || undefined
+          };
+        });
+        setAssignments(mappedAssignments);
+      } else {
+        setAssignments([]);
+      }
+    } catch (err) {
+      console.warn("Assignments sync warning:", err);
+      if (checkMounted()) setAssignments([]);
+    }
+  };
+
+  const loadCourseFeedback = async (courseId: string) => {
+    setCourseFeedbackMap((prev) => ({
+      ...prev,
+      [courseId]: {
+        adminFeedback: prev[courseId]?.adminFeedback || [],
+        studentFeedback: prev[courseId]?.studentFeedback || [],
+        myFeedback: prev[courseId]?.myFeedback || null,
+        loading: true,
+        error: null
+      }
+    }));
+    try {
+      const res = await studentApi.getCourseFeedback(courseId);
+      if (res.success && res.data) {
+        setCourseFeedbackMap((prev) => ({
+          ...prev,
+          [courseId]: {
+            adminFeedback: Array.isArray(res.data.adminFeedback) ? res.data.adminFeedback : [],
+            studentFeedback: Array.isArray(res.data.studentFeedback) ? res.data.studentFeedback : [],
+            myFeedback: res.data.myFeedback || null,
+            loading: false,
+            error: null
+          }
+        }));
+      } else {
+        setCourseFeedbackMap((prev) => ({
+          ...prev,
+          [courseId]: {
+            adminFeedback: [],
+            studentFeedback: [],
+            myFeedback: null,
+            loading: false,
+            error: "Failed to load course feedback."
+          }
+        }));
+      }
+    } catch (err: any) {
+      setCourseFeedbackMap((prev) => ({
+        ...prev,
+        [courseId]: {
+          adminFeedback: prev[courseId]?.adminFeedback || [],
+          studentFeedback: prev[courseId]?.studentFeedback || [],
+          myFeedback: prev[courseId]?.myFeedback || null,
+          loading: false,
+          error: err?.message || "Failed to load course feedback."
+        }
+      }));
+    }
+  };
+
+  useEffect(() => {
+    if (selectedCourseId && courseDetailsTab === "Feedback") {
+      setFeedbackError(null);
+      setFeedbackSuccess(null);
+      loadCourseFeedback(selectedCourseId);
+    }
+  }, [selectedCourseId, courseDetailsTab]);
+
+  useEffect(() => {
+    if (!activeJoinSession) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setActiveJoinSession(null);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [activeJoinSession]);
+
+  const handleSubmitCourseFeedback = async (e: React.FormEvent, courseId: string) => {
+    e.preventDefault();
+    if (isSubmittingFeedback) return;
+    setFeedbackError(null);
+    setFeedbackSuccess(null);
+
+    if (feedbackRating < 1 || feedbackRating > 5) {
+      setFeedbackError("Please select a star rating between 1 and 5.");
+      return;
+    }
+    if (!feedbackText.trim() || feedbackText.trim().length < 10) {
+      setFeedbackError("Please write at least 10 characters of course feedback.");
+      return;
+    }
+
+    setIsSubmittingFeedback(true);
+    try {
+      const res = await studentApi.submitCourseFeedback(courseId, {
+        title: feedbackTitle.trim() || undefined,
+        content: feedbackText.trim(),
+        rating: feedbackRating
+      });
+      if (res.success) {
+        setFeedbackSubmitted(true);
+        setFeedbackTitle("");
+        setFeedbackText("");
+        setFeedbackRating(0);
+        setFeedbackSuccess("Your course evaluation has been submitted successfully.");
+        showCustomToast("Course evaluation submitted successfully.", "success");
+        await loadCourseFeedback(courseId);
+      } else {
+        setFeedbackError(res?.message || "Could not submit course evaluation.");
+      }
+    } catch (err: any) {
+      const msg = err?.message || "Could not submit course evaluation.";
+      setFeedbackError(msg);
+      showCustomToast(msg, "warning");
+    } finally {
+      setIsSubmittingFeedback(false);
+    }
+  };
 
   // Course resources interactive state
   const [resources, setResources] = useState<CourseResource[]>([]);
@@ -1225,47 +1415,7 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
     fetchStudentCoursesAndSessions(() => isMounted);
 
     // 4. Assignments
-    studentApi.getAssignments()
-      .then((res) => {
-        if (!isMounted) return;
-        if (res.success && Array.isArray(res.data)) {
-          const mappedAssignments: AssignmentDetail[] = res.data.map((a: any, idx: number) => {
-            const mappedAttachments = Array.isArray(a.attachments)
-              ? a.attachments.map((att: any) => ({
-                  id: String(att.id),
-                  name: att.fileName || "Attachment",
-                  size: att.fileSize || "File",
-                  type: att.fileType || "FILE",
-                  url: att.url
-                }))
-              : [];
-            return {
-              id: String(a.id),
-              assignmentNum: idx + 1,
-              title: a.title,
-              course: a.courseTitle || "",
-              description: a.description || "",
-              publishDate: a.publishDate || "",
-              dueDate: a.dueDate || "",
-              status: a.mySubmission ? (a.mySubmission.grade !== null ? "Graded" : (a.mySubmission.status === "Under Review" ? "Under Review" : "Submitted")) : "Not Submitted",
-              grade: a.mySubmission?.grade !== null && a.mySubmission?.grade !== undefined ? `${a.mySubmission.grade}%` : null,
-              published: true,
-              instructorFiles: mappedAttachments,
-              submittedFile: a.mySubmission?.fileName ? { name: a.mySubmission.fileName, size: "1.2 MB", type: "ZIP" } : undefined,
-              submittedGithubUrl: a.mySubmission?.githubUrl || undefined,
-              feedback: a.mySubmission?.feedback || undefined,
-              correctedFile: a.mySubmission?.correctedFileName ? { name: a.mySubmission.correctedFileName, size: "1.5 MB" } : undefined
-            };
-          });
-          setAssignments(mappedAssignments);
-        } else {
-          setAssignments([]);
-        }
-      })
-      .catch((err) => {
-        console.warn("Assignments sync warning:", err);
-        setAssignments([]);
-      });
+    reloadStudentAssignments(() => isMounted);
 
     // 5. Resources
     studentApi.getResources()
@@ -1434,6 +1584,11 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
   const [notesText, setNotesText] = useState("");
   const [githubError, setGithubError] = useState("");
   const [uploadedFileState, setUploadedFileState] = useState<{ name: string; size: string; type: string } | null>(null);
+  const [uploadedRawFile, setUploadedRawFile] = useState<File | null>(null);
+  const [isSubmittingAssignment, setIsSubmittingAssignment] = useState(false);
+  const [assignmentSubmitError, setAssignmentSubmitError] = useState<string | null>(null);
+  const [assignmentSubmitSuccess, setAssignmentSubmitSuccess] = useState<string | null>(null);
+  const [isUnlockingResubmit, setIsUnlockingResubmit] = useState(false);
   const assignmentFileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -1441,9 +1596,13 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
       const current = assignments.find(a => a.id === selectedAssignmentId);
       if (current) {
         setUploadedFileState(current.submittedFile || null);
+        setUploadedRawFile(null);
         setGithubUrl(current.submittedGithubUrl || "");
         setNotesText(current.submittedNotes || "");
         setGithubError("");
+        setAssignmentSubmitError(null);
+        setAssignmentSubmitSuccess(null);
+        setIsUnlockingResubmit(false);
         setUploadProgress(0);
         setIsUploading(false);
       }
@@ -4287,574 +4446,434 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                       transition={{ duration: 0.25 }}
                       className="w-full"
                     >
-                      {/* OVERVIEW TAB */}
-                      {courseDetailsTab === "Overview" && (
-                        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-                          
-                          {/* Left Column (Main details & syllabus) */}
-                          <div className="lg:col-span-7 space-y-6">
-                            {courseDetailError && (
-                              <div className="p-4 rounded-2xl bg-rose-500/10 border border-rose-500/20 flex items-center justify-between gap-3 text-left">
-                                <div className="flex items-center gap-2.5 text-rose-300 text-xs">
-                                  <AlertCircle size={16} className="shrink-0 text-rose-400" />
-                                  <span>{courseDetailError}</span>
-                                </div>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setCourseDetailError(null);
-                                    if (selectedCourseId) {
-                                      studentApi.getCourseById(selectedCourseId)
-                                        .then((res) => {
-                                          if (res.success && res.data) {
-                                            const refreshed = mapStudentCourseRecord(res.data);
-                                            setCourses((prev) => prev.map((c) => (c.id === String(selectedCourseId) ? { ...c, ...refreshed } : c)));
-                                          }
-                                        })
-                                        .catch((err: any) => setCourseDetailError(err?.message || "Failed to refresh course details."));
-                                    }
-                                  }}
-                                  className="px-3 py-1.5 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 text-[11px] font-bold transition-colors shrink-0 cursor-pointer"
-                                >
-                                  Retry
-                                </button>
-                              </div>
-                            )}
+                      {/* OVERVIEW TAB (Matched to Teacher Course Workspace Design, Real Backend Data Only) */}
+                      {courseDetailsTab === "Overview" && (() => {
+                        const overviewSessions = courseSessions[selectedCourse.id] || [];
+                        const upcomingSession =
+                          overviewSessions.find((s) => s.status === "Live") ||
+                          overviewSessions.find((s) => s.status === "Scheduled") ||
+                          null;
+                        const upcomingAvail = upcomingSession
+                          ? getSessionAvailability({
+                              date: upcomingSession.date,
+                              time: upcomingSession.time,
+                              duration: upcomingSession.duration,
+                              status: upcomingSession.status,
+                              timezone: upcomingSession.timezone || "Asia/Tehran"
+                            })
+                          : null;
 
-                            {/* Course Information Card */}
-                            <div className="bg-[#08080c] border border-white/[0.06] rounded-3xl p-6 sm:p-8 space-y-4 relative overflow-hidden shadow-[0_15px_30px_rgba(0,0,0,0.5)]">
-                              <div className="absolute top-0 right-0 h-32 w-32 pointer-events-none blur-3xl bg-indigo-500/[0.02] rounded-full" />
-                              <div className="flex flex-wrap items-center justify-between gap-2">
-                                <h3 className="text-xs font-bold text-white/40 uppercase tracking-widest text-left">Course Information</h3>
-                                <div className="flex flex-wrap items-center gap-1.5">
-                                  {selectedCourse.code && (
-                                    <span className="px-2 py-0.5 rounded-md bg-white/[0.04] border border-white/10 text-[10px] font-mono text-white/60">
-                                      {selectedCourse.code}
-                                    </span>
-                                  )}
-                                  {selectedCourse.categoryName && (
-                                    <span className="px-2.5 py-0.5 rounded-md bg-indigo-500/10 border border-indigo-500/20 text-[10px] font-mono text-indigo-300">
-                                      {selectedCourse.categoryName}
-                                    </span>
-                                  )}
-                                </div>
-                              </div>
-                              
-                              <div className="space-y-2 text-left">
-                                <h2 className="font-sans text-xl font-black text-white">{selectedCourse.title}</h2>
-                                {selectedCourse.shortDescription && selectedCourse.description && selectedCourse.shortDescription !== selectedCourse.description && (
-                                  <p className="text-xs text-indigo-300/90 font-semibold leading-relaxed">
-                                    {selectedCourse.shortDescription}
-                                  </p>
-                                )}
-                                <p className="text-xs text-white/60 leading-relaxed font-medium whitespace-pre-line">
-                                  {selectedCourse.description || selectedCourse.shortDescription || "No course description provided for this course."}
-                                </p>
-                              </div>
-
-                              <div className="flex flex-wrap items-center gap-6 pt-4 border-t border-white/[0.04]">
-                                <div>
-                                  <span className="block text-[10px] text-white/30 uppercase tracking-wider font-bold mb-0.5 text-left">Faculty Lead</span>
-                                  <span className="text-xs font-bold text-indigo-400 block text-left">{selectedCourse.instructor}</span>
-                                </div>
-                                <div>
-                                  <span className="block text-[10px] text-white/30 uppercase tracking-wider font-bold mb-0.5 text-left">Curriculum Duration</span>
-                                  <span className="text-xs font-semibold text-white/80 block text-left">{selectedCourse.totalSessions} Sessions</span>
-                                </div>
-                                {selectedCourse.categoryName && (
-                                  <div>
-                                    <span className="block text-[10px] text-white/30 uppercase tracking-wider font-bold mb-0.5 text-left">Department</span>
-                                    <span className="text-xs font-semibold text-white/80 block text-left">{selectedCourse.categoryName}</span>
+                        return (
+                          <div data-student-overview-redesign="true" className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start text-left">
+                            {/* Left Column (8 cols: Cover & Course Details, Progress, Syllabus) */}
+                            <div className="lg:col-span-8 space-y-6">
+                              {courseDetailError && (
+                                <div className="p-4 rounded-2xl bg-rose-500/10 border border-rose-500/20 flex items-center justify-between gap-3">
+                                  <div className="flex items-center gap-2.5 text-rose-300 text-xs">
+                                    <AlertCircle size={16} className="shrink-0 text-rose-400" />
+                                    <span>{courseDetailError}</span>
                                   </div>
-                                )}
-                              </div>
-                            </div>
-
-                            {/* Course Progress Section */}
-                            <div className="bg-[#08080c] border border-white/[0.06] rounded-3xl p-6 relative overflow-hidden shadow-[0_15px_30px_rgba(0,0,0,0.5)]">
-                              <div className="absolute top-0 right-0 h-32 w-32 pointer-events-none blur-3xl bg-emerald-500/[0.02] rounded-full" />
-                              <div className="flex justify-between items-center mb-3">
-                                <h3 className="text-xs font-bold text-white/40 uppercase tracking-widest">Course Progress</h3>
-                                <div className="flex items-baseline gap-1">
-                                  <span className="font-mono text-xl font-black text-emerald-400">{selectedCourse.progress}%</span>
-                                  <span className="text-[10px] text-white/30">Completed</span>
-                                </div>
-                              </div>
-                              <div className="h-3 w-full bg-white/[0.05] rounded-full overflow-hidden relative">
-                                <motion.div 
-                                  initial={{ width: 0 }}
-                                  animate={{ width: `${selectedCourse.progress}%` }}
-                                  transition={{ duration: 1.2, ease: "easeOut" }}
-                                  className="h-full bg-gradient-to-r from-indigo-500 via-purple-500 to-emerald-400 rounded-full relative"
-                                >
-                                  <div className="absolute inset-0 bg-gradient-to-r from-transparent via-white/10 to-transparent animate-[shimmer_2s_infinite]" style={{ backgroundSize: '200% 100%' }} />
-                                </motion.div>
-                              </div>
-                              <div className="flex justify-between items-center mt-3 text-[10px] text-white/40 font-bold">
-                                <span>Session 0</span>
-                                <span>{selectedCourse.completedSessions} of {selectedCourse.totalSessions} Sessions Completed</span>
-                                <span>Session {selectedCourse.totalSessions}</span>
-                              </div>
-                            </div>
-
-                            {/* Course Syllabus Accordion */}
-                            <div className="space-y-3 text-left">
-                              <h3 className="text-xs font-bold text-white/40 uppercase tracking-widest mb-2">
-                                Academic Syllabus ({Array.isArray(selectedCourse.syllabus) ? selectedCourse.syllabus.length : 0} Modules)
-                              </h3>
-                              {(!Array.isArray(selectedCourse.syllabus) || selectedCourse.syllabus.length === 0) ? (
-                                <div className="p-8 rounded-2xl border border-dashed border-white/10 bg-[#08080c] text-center space-y-2">
-                                  <BookOpen size={24} className="mx-auto text-white/20" />
-                                  <p className="text-xs font-bold text-white/70">No syllabus available yet.</p>
-                                  <p className="text-[11px] text-white/40">
-                                    Syllabus modules and lesson outlines have not been added for this course yet.
-                                  </p>
-                                </div>
-                              ) : (
-                                <div className="space-y-2">
-                                  {selectedCourse.syllabus.map((mod: any, index: number) => {
-                                    const isCompleted = index < selectedCourse.completedSessions;
-                                    const isOpen = expandedSessions.includes(index);
-                                    const modTitle = typeof mod === "string" ? mod : (mod.title || `Module ${index + 1}`);
-                                    const modDuration = typeof mod === "object" && mod?.duration ? mod.duration : "";
-                                    const modDescription = typeof mod === "object" && mod?.description ? mod.description : "";
-                                    const modTopics: string[] = typeof mod === "object" && Array.isArray(mod?.topics) ? mod.topics : [];
-                                    
-                                    return (
-                                      <div 
-                                        key={mod?.id || index} 
-                                        className={`border rounded-2xl overflow-hidden transition-all duration-300 ${
-                                          isCompleted 
-                                            ? "bg-emerald-500/[0.01] border-emerald-500/10 hover:border-emerald-500/20" 
-                                            : isOpen
-                                            ? "bg-indigo-500/[0.01] border-indigo-500/20"
-                                            : "bg-[#08080c] border-white/[0.06] hover:border-white/10"
-                                        }`}
-                                      >
-                                        {/* Accordion Trigger Header */}
-                                        <button
-                                          onClick={() => {
-                                            setExpandedSessions(prev => 
-                                              prev.includes(index) 
-                                                ? prev.filter(i => i !== index) 
-                                                : [...prev, index]
-                                            );
-                                          }}
-                                          className="w-full p-4 flex items-center justify-between gap-4 text-left transition-colors cursor-pointer"
-                                        >
-                                          <div className="flex items-center gap-3 min-w-0">
-                                            <div className={`h-6 w-6 rounded-lg flex items-center justify-center font-mono text-[10px] font-bold border transition-all shrink-0 ${
-                                              isCompleted 
-                                                ? "bg-emerald-500/10 border-emerald-500/20 text-emerald-400" 
-                                                : isOpen
-                                                ? "bg-indigo-500/10 border-indigo-500/20 text-indigo-400"
-                                                : "bg-white/[0.02] border-white/10 text-white/40"
-                                            }`}>
-                                              {mod?.moduleNumber || index + 1}
-                                            </div>
-                                            <div className="flex flex-wrap items-center gap-2 min-w-0">
-                                              <span className={`font-sans text-xs sm:text-sm font-bold transition-all ${
-                                                isCompleted 
-                                                  ? "text-emerald-400" 
-                                                  : "text-white/90"
-                                              }`}>
-                                                {modTitle}
-                                              </span>
-                                              {modDuration && (
-                                                <span className="px-2 py-0.5 rounded bg-white/[0.04] border border-white/10 font-mono text-[10px] text-white/50">
-                                                  {modDuration}
-                                                </span>
-                                              )}
-                                              {isCompleted && (
-                                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/10 text-[8px] font-extrabold uppercase tracking-widest text-emerald-400 border border-emerald-500/20 shadow-[0_0_8px_rgba(16,185,129,0.1)]">
-                                                  Completed
-                                                </span>
-                                              )}
-                                            </div>
-                                          </div>
-                                          
-                                          <div className="text-white/40 hover:text-white transition-colors shrink-0">
-                                            {isOpen ? (
-                                              <ChevronDown size={16} className="text-indigo-400" />
-                                            ) : (
-                                              <ChevronRight size={16} />
-                                            )}
-                                          </div>
-                                        </button>
-
-                                        {/* Accordion Expandable Content */}
-                                        <AnimatePresence initial={false}>
-                                          {isOpen && (
-                                            <motion.div
-                                              initial={{ height: 0, opacity: 0 }}
-                                              animate={{ height: "auto", opacity: 1 }}
-                                              exit={{ height: 0, opacity: 0 }}
-                                              transition={{ duration: 0.25, ease: "easeInOut" }}
-                                              className="overflow-hidden border-t border-white/[0.04] bg-[#050508]/40"
-                                            >
-                                              <div className="p-4 space-y-3 text-xs leading-relaxed text-white/60">
-                                                {modDescription ? (
-                                                  <p className="font-medium text-white/75 whitespace-pre-line">
-                                                    {modDescription}
-                                                  </p>
-                                                ) : (
-                                                  <p className="text-white/40 italic">
-                                                    No additional description provided for this module.
-                                                  </p>
-                                                )}
-                                                {modTopics.length > 0 && (
-                                                  <div className="pt-2 text-[11px] border-t border-white/[0.04] space-y-1.5">
-                                                    <span className="block text-[10px] text-white/40 uppercase tracking-wider font-bold">
-                                                      Topics Covered
-                                                    </span>
-                                                    <ul className="list-disc pl-4 space-y-1 text-white/70 font-medium">
-                                                      {modTopics.map((topic: string, tIdx: number) => (
-                                                        <li key={tIdx}>{topic}</li>
-                                                      ))}
-                                                    </ul>
-                                                  </div>
-                                                )}
-                                              </div>
-                                            </motion.div>
-                                          )}
-                                        </AnimatePresence>
-                                      </div>
-                                    );
-                                  })}
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setCourseDetailError(null);
+                                      if (selectedCourseId) {
+                                        studentApi.getCourseById(selectedCourseId)
+                                          .then((res) => {
+                                            if (res.success && res.data) {
+                                              const refreshed = mapStudentCourseRecord(res.data);
+                                              setCourses((prev) => prev.map((c) => (c.id === String(selectedCourseId) ? { ...c, ...refreshed } : c)));
+                                            }
+                                          })
+                                          .catch((err: any) => setCourseDetailError(err?.message || "Failed to refresh course details."));
+                                      }
+                                    }}
+                                    className="px-3 py-1.5 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 text-[11px] font-bold transition-colors shrink-0 cursor-pointer"
+                                  >
+                                    Retry
+                                  </button>
                                 </div>
                               )}
-                            </div>
-                          </div>
 
-                          {/* Right Column (Dates, Contacts, Next Class) */}
-                          <div className="lg:col-span-5 space-y-6">
-                            
-                            {/* Course Dates Card */}
-                            <div className="bg-[#08080c] border border-white/[0.06] rounded-3xl p-5 sm:p-6 space-y-4 shadow-[0_15px_30px_rgba(0,0,0,0.5)]">
-                              <h3 className="text-xs font-bold text-white/40 uppercase tracking-widest text-left">Academic Dates</h3>
-                              <div className="grid grid-cols-2 gap-4">
-                                <div className="p-3.5 rounded-2xl bg-white/[0.02] border border-white/[0.04] flex flex-col gap-1.5 text-left">
-                                  <div className="h-6 w-6 rounded-lg bg-indigo-500/10 border border-indigo-500/20 text-indigo-400 flex items-center justify-center">
-                                    <CalendarIcon size={12} />
+                              {/* Course Hero & Information Card */}
+                              <div className="rounded-2xl border border-white/[0.06] bg-[#08080c] overflow-hidden shadow-lg">
+                                <div className="grid grid-cols-1 sm:grid-cols-12">
+                                  <div className="sm:col-span-5 aspect-[16/9] sm:aspect-auto sm:min-h-[210px] bg-black/40 border-b sm:border-b-0 sm:border-r border-white/[0.06] overflow-hidden">
+                                    <CourseCoverImage
+                                      src={selectedCourse.thumbnail}
+                                      alt={selectedCourse.title}
+                                      className="w-full h-full object-cover"
+                                    />
                                   </div>
-                                  <div>
-                                    <span className="block text-[9px] text-white/30 uppercase tracking-wider font-bold">Term Begins</span>
-                                    <span className="text-xs font-bold text-white/90">{selectedCourse.startDate || "Not set"}</span>
-                                  </div>
-                                </div>
-                                <div className="p-3.5 rounded-2xl bg-white/[0.02] border border-white/[0.04] flex flex-col gap-1.5 text-left">
-                                  <div className="h-6 w-6 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 flex items-center justify-center">
-                                    <CalendarIcon size={12} />
-                                  </div>
-                                  <div>
-                                    <span className="block text-[9px] text-white/30 uppercase tracking-wider font-bold">Term Concludes</span>
-                                    <span className="text-xs font-bold text-white/90">{selectedCourse.endDate || "Ongoing"}</span>
-                                  </div>
-                                </div>
-                              </div>
-                            </div>
+                                  <div className="sm:col-span-7 p-5 sm:p-6 flex flex-col justify-between gap-4">
+                                    <div className="space-y-2.5">
+                                      <div className="flex flex-wrap items-center gap-2">
+                                        {selectedCourse.code && (
+                                          <span className="px-2 py-0.5 rounded-md bg-white/[0.04] border border-white/10 text-[10px] font-mono text-white/65">
+                                            {selectedCourse.code}
+                                          </span>
+                                        )}
+                                        {selectedCourse.categoryName && (
+                                          <span className="px-2.5 py-0.5 rounded-md bg-indigo-500/10 border border-indigo-500/20 text-[10px] font-mono text-indigo-300">
+                                            {selectedCourse.categoryName}
+                                          </span>
+                                        )}
+                                        {renderStatusBadge(selectedCourse.status as any)}
+                                      </div>
+                                      <h2 dir="auto" className="font-sans text-lg sm:text-xl font-extrabold text-white leading-snug">
+                                        {selectedCourse.title}
+                                      </h2>
+                                      {selectedCourse.shortDescription && selectedCourse.description && selectedCourse.shortDescription !== selectedCourse.description && (
+                                        <p dir="auto" className="text-xs text-indigo-300/90 font-semibold leading-relaxed">
+                                          {selectedCourse.shortDescription}
+                                        </p>
+                                      )}
+                                      <p dir="auto" className="text-xs text-white/65 leading-relaxed whitespace-pre-line">
+                                        {selectedCourse.description || selectedCourse.shortDescription || "No course description provided for this course."}
+                                      </p>
+                                    </div>
 
-                            {/* Instructor Contact Card */}
-                            <div className="bg-[#08080c] border border-white/[0.06] rounded-3xl p-5 sm:p-6 space-y-4 shadow-[0_15px_30px_rgba(0,0,0,0.5)]">
-                              <h3 className="text-xs font-bold text-white/40 uppercase tracking-widest text-left">Instructor Contact</h3>
-                              {(() => {
-                                const getTelegramLink = (instructor: string) => {
-                                  if (instructor.includes("Sarah")) return { label: "@sarahvance_phd", url: "https://t.me/sarahvance_phd" };
-                                  if (instructor.includes("Marcus")) return { label: "@marcus_design", url: "https://t.me/marcus_design" };
-                                  return { label: "@alan_turing", url: "https://t.me/alan_turing" };
-                                };
-                                const tg = getTelegramLink(selectedCourse.instructor);
-                                return (
-                                  <a 
-                                    href={tg.url} 
-                                    target="_blank" 
-                                    rel="noopener noreferrer"
-                                    className="p-4 rounded-2xl bg-white/[0.02] border border-white/[0.04] hover:bg-white/[0.04] hover:border-white/10 transition-all flex items-center justify-between group cursor-pointer text-left"
-                                  >
-                                    <div className="flex items-center gap-3">
-                                      <div className="h-9 w-9 rounded-xl bg-sky-500/10 border border-sky-500/20 text-sky-400 flex items-center justify-center group-hover:scale-105 transition-transform">
-                                        <Send size={15} className="-rotate-45" />
+                                    <div className="grid grid-cols-3 gap-3 pt-3 border-t border-white/[0.06]">
+                                      <div>
+                                        <span className="block text-[9px] text-white/35 uppercase tracking-wider font-mono font-bold">Sessions</span>
+                                        <span className="text-xs font-bold text-white/90">{selectedCourse.totalSessions} Total</span>
                                       </div>
                                       <div>
-                                        <span className="block text-[10px] text-white/30 uppercase tracking-wider font-bold">Direct Telegram Chat</span>
-                                        <span className="text-xs font-bold text-sky-400 font-mono">{tg.label}</span>
+                                        <span className="block text-[9px] text-white/35 uppercase tracking-wider font-mono font-bold">Completed</span>
+                                        <span className="text-xs font-bold text-emerald-400">{selectedCourse.completedSessions} Done</span>
+                                      </div>
+                                      <div>
+                                        <span className="block text-[9px] text-white/35 uppercase tracking-wider font-mono font-bold">Attendance</span>
+                                        <span className="text-xs font-bold text-indigo-300">{selectedCourse.attendancePercentage}%</span>
                                       </div>
                                     </div>
-                                    <ExternalLink size={12} className="text-white/25 group-hover:text-white/60 transition-colors" />
-                                  </a>
-                                );
-                              })()}
+                                  </div>
+                                </div>
+                              </div>
+
+                              {/* Course Progress Bar Card */}
+                              <div className="rounded-2xl border border-white/[0.06] bg-white/[0.02] p-5 sm:p-6 space-y-3">
+                                <div className="flex items-center justify-between">
+                                  <h3 className="text-xs font-bold text-white/50 uppercase tracking-widest">Course Progress</h3>
+                                  <div className="flex items-baseline gap-1.5">
+                                    <span className="font-mono text-xl font-black text-emerald-400">{selectedCourse.progress}%</span>
+                                    <span className="text-[10px] text-white/40 font-mono uppercase">Completed</span>
+                                  </div>
+                                </div>
+                                <div className="h-2.5 w-full bg-white/[0.05] rounded-full overflow-hidden">
+                                  <div
+                                    className="h-full bg-gradient-to-r from-indigo-500 via-purple-500 to-emerald-400 rounded-full transition-all duration-700"
+                                    style={{ width: `${Math.min(100, Math.max(0, selectedCourse.progress))}%` }}
+                                  />
+                                </div>
+                                <div className="flex justify-between items-center text-[11px] text-white/45 font-medium">
+                                  <span>{selectedCourse.completedSessions} of {selectedCourse.totalSessions} sessions completed</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => setCourseDetailsTab("Schedule")}
+                                    className="text-indigo-400 hover:text-indigo-300 font-bold cursor-pointer transition-colors"
+                                  >
+                                    View Class Schedule →
+                                  </button>
+                                </div>
+                              </div>
+
+                              {/* Course Syllabus Accordion */}
+                              <div className="rounded-2xl border border-white/[0.06] bg-white/[0.02] p-5 sm:p-6 space-y-4">
+                                <div className="flex items-center justify-between">
+                                  <h3 className="text-xs font-bold text-white/50 uppercase tracking-widest">
+                                    Academic Syllabus ({Array.isArray(selectedCourse.syllabus) ? selectedCourse.syllabus.length : 0} Modules)
+                                  </h3>
+                                </div>
+                                {(!Array.isArray(selectedCourse.syllabus) || selectedCourse.syllabus.length === 0) ? (
+                                  <div className="p-8 rounded-2xl border border-dashed border-white/10 bg-[#08080c] text-center space-y-2">
+                                    <BookOpen size={24} className="mx-auto text-white/25" />
+                                    <p className="text-xs font-bold text-white/70">No syllabus available yet.</p>
+                                    <p className="text-[11px] text-white/40">
+                                      Syllabus modules and lesson outlines have not been published for this course yet.
+                                    </p>
+                                  </div>
+                                ) : (
+                                  <div className="space-y-2">
+                                    {selectedCourse.syllabus.map((mod: any, index: number) => {
+                                      const isCompleted = index < selectedCourse.completedSessions;
+                                      const isOpen = expandedSessions.includes(index);
+                                      const modTitle = typeof mod === "string" ? mod : (mod.title || `Module ${index + 1}`);
+                                      const modDuration = typeof mod === "object" && mod?.duration ? mod.duration : "";
+                                      const modDescription = typeof mod === "object" && mod?.description ? mod.description : "";
+                                      const modTopics: string[] = typeof mod === "object" && Array.isArray(mod?.topics) ? mod.topics : [];
+
+                                      return (
+                                        <div
+                                          key={mod?.id || index}
+                                          className={`border rounded-xl overflow-hidden transition-all ${
+                                            isCompleted
+                                              ? "bg-emerald-500/[0.02] border-emerald-500/15"
+                                              : isOpen
+                                              ? "bg-indigo-500/[0.02] border-indigo-500/25"
+                                              : "bg-[#08080c] border-white/[0.06] hover:border-white/15"
+                                          }`}
+                                        >
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              setExpandedSessions(prev =>
+                                                prev.includes(index)
+                                                  ? prev.filter(i => i !== index)
+                                                  : [...prev, index]
+                                              );
+                                            }}
+                                            className="w-full p-3.5 flex items-center justify-between gap-4 text-left transition-colors cursor-pointer"
+                                          >
+                                            <div className="flex items-center gap-3 min-w-0">
+                                              <div className={`h-6 w-6 rounded-lg flex items-center justify-center font-mono text-[10px] font-bold border shrink-0 ${
+                                                isCompleted
+                                                  ? "bg-emerald-500/10 border-emerald-500/20 text-emerald-400"
+                                                  : isOpen
+                                                  ? "bg-indigo-500/10 border-indigo-500/20 text-indigo-400"
+                                                  : "bg-white/[0.02] border-white/10 text-white/45"
+                                              }`}>
+                                                {mod?.moduleNumber || index + 1}
+                                              </div>
+                                              <div className="flex flex-wrap items-center gap-2 min-w-0">
+                                                <span dir="auto" className={`font-sans text-xs sm:text-sm font-bold ${isCompleted ? "text-emerald-400" : "text-white/90"}`}>
+                                                  {modTitle}
+                                                </span>
+                                                {modDuration && (
+                                                  <span className="px-2 py-0.5 rounded bg-white/[0.04] border border-white/10 font-mono text-[10px] text-white/50">
+                                                    {modDuration}
+                                                  </span>
+                                                )}
+                                                {isCompleted && (
+                                                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/10 text-[9px] font-bold uppercase text-emerald-400 border border-emerald-500/20">
+                                                    Completed
+                                                  </span>
+                                                )}
+                                              </div>
+                                            </div>
+                                            <div className="text-white/40 shrink-0">
+                                              {isOpen ? <ChevronDown size={15} className="text-indigo-400" /> : <ChevronRight size={15} />}
+                                            </div>
+                                          </button>
+
+                                          <AnimatePresence initial={false}>
+                                            {isOpen && (
+                                              <motion.div
+                                                initial={{ height: 0, opacity: 0 }}
+                                                animate={{ height: "auto", opacity: 1 }}
+                                                exit={{ height: 0, opacity: 0 }}
+                                                transition={{ duration: 0.2 }}
+                                                className="overflow-hidden border-t border-white/[0.05] bg-[#050508]/50"
+                                              >
+                                                <div className="p-4 space-y-3 text-xs leading-relaxed text-white/65">
+                                                  {modDescription ? (
+                                                    <p dir="auto" className="text-white/75 whitespace-pre-line">{modDescription}</p>
+                                                  ) : (
+                                                    <p className="text-white/40 italic">No additional description provided for this module.</p>
+                                                  )}
+                                                  {modTopics.length > 0 && (
+                                                    <div className="pt-2 border-t border-white/[0.05] space-y-1.5">
+                                                      <span className="block text-[10px] text-white/40 uppercase tracking-wider font-bold">Topics Covered</span>
+                                                      <ul className="list-disc pl-4 space-y-1 text-white/75">
+                                                        {modTopics.map((topic: string, tIdx: number) => (
+                                                          <li key={tIdx} dir="auto">{topic}</li>
+                                                        ))}
+                                                      </ul>
+                                                    </div>
+                                                  )}
+                                                </div>
+                                              </motion.div>
+                                            )}
+                                          </AnimatePresence>
+                                        </div>
+                                      );
+                                    })}
+                                  </div>
+                                )}
+                              </div>
                             </div>
 
-                            {/* Next Class */}
-                            <div className="bg-[#08080c] border border-white/[0.06] rounded-3xl p-5 sm:p-6 space-y-4 relative overflow-hidden shadow-[0_15px_30px_rgba(0,0,0,0.5)]">
-                              <div className="absolute top-0 right-0 h-24 w-24 pointer-events-none blur-3xl bg-indigo-500/[0.03] rounded-full" />
-                              <div className="flex items-center justify-between">
-                                <h3 className="text-xs font-bold text-white/40 uppercase tracking-widest text-left">Next Class</h3>
-                                <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-indigo-500/10 text-[9px] font-extrabold uppercase tracking-widest text-indigo-400 border border-indigo-500/20">
-                                  Live Room
-                                </span>
-                              </div>
-                              
-                              <div className="p-4 rounded-2xl bg-white/[0.02] border border-white/[0.04] flex items-center justify-between gap-4">
-                                <div className="flex items-center gap-3">
-                                  <div className="h-8 w-8 rounded-xl bg-white/[0.03] border border-white/[0.08] flex items-center justify-center text-white/70">
-                                    <Clock size={14} />
+                            {/* Right Column (4 cols: Term Dates, Instructor Card, Next Upcoming Session) */}
+                            <div className="lg:col-span-4 space-y-5">
+                              {/* Academic Dates Card */}
+                              <div className="rounded-2xl border border-white/[0.06] bg-white/[0.02] p-5 space-y-3.5">
+                                <h3 className="text-xs font-bold text-white/50 uppercase tracking-widest">Academic Term</h3>
+                                <div className="grid grid-cols-2 gap-3">
+                                  <div className="p-3 rounded-xl bg-[#08080c] border border-white/[0.05] space-y-1">
+                                    <span className="block text-[9px] text-white/35 uppercase font-mono font-bold">Start Date</span>
+                                    <span className="text-xs font-bold text-white/90 block">{selectedCourse.startDate || "Not set"}</span>
                                   </div>
-                                  <div className="text-left">
-                                    <span className="block text-[9px] text-white/30 uppercase tracking-wider font-bold">Scheduled Time</span>
-                                    <span className="text-sm font-black text-white">Saturday — 18:00</span>
+                                  <div className="p-3 rounded-xl bg-[#08080c] border border-white/[0.05] space-y-1">
+                                    <span className="block text-[9px] text-white/35 uppercase font-mono font-bold">End Date</span>
+                                    <span className="text-xs font-bold text-white/90 block">{selectedCourse.endDate || "Ongoing"}</span>
                                   </div>
                                 </div>
                               </div>
 
-                              {/* Class status simulation switcher */}
-                              <div className="p-3 rounded-2xl bg-[#0c0c14]/40 border border-white/[0.03] flex items-center justify-between gap-3 text-xs">
-                                <div className="text-left">
-                                  <span className="block text-[9px] text-white/30 uppercase tracking-wider font-bold">Simulator Controls</span>
-                                  <span className="text-[10px] text-white/60 font-medium font-sans block text-left">Is Scheduled Time Right Now?</span>
+                              {/* Real Instructor Information Card (Zero Fake Handles) */}
+                              <div className="rounded-2xl border border-white/[0.06] bg-white/[0.02] p-5 space-y-3.5">
+                                <h3 className="text-xs font-bold text-white/50 uppercase tracking-widest">Course Instructor</h3>
+                                <div className="p-3.5 rounded-xl bg-[#08080c] border border-white/[0.05] space-y-3">
+                                  <div className="flex items-center gap-3">
+                                    <div className="h-10 w-10 rounded-xl bg-indigo-500/15 border border-indigo-500/25 text-indigo-300 flex items-center justify-center font-bold text-sm shrink-0">
+                                      {(selectedCourse.instructor || "I").charAt(0).toUpperCase()}
+                                    </div>
+                                    <div className="min-w-0">
+                                      <p dir="auto" className="text-sm font-bold text-white truncate">{selectedCourse.instructor}</p>
+                                      {selectedCourse.instructorEmail && (
+                                        <p className="text-[11px] font-mono text-white/45 truncate">{selectedCourse.instructorEmail}</p>
+                                      )}
+                                    </div>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => setCourseDetailsTab("Discussion")}
+                                    className="w-full py-2.5 px-3 rounded-xl bg-white/[0.04] hover:bg-indigo-600/20 border border-white/10 hover:border-indigo-500/35 text-xs font-bold text-indigo-300 hover:text-white transition-all flex items-center justify-center gap-2 cursor-pointer"
+                                  >
+                                    <MessageSquare size={14} />
+                                    <span>Contact via Support Tickets</span>
+                                  </button>
                                 </div>
-                                <button
-                                  onClick={() => {
-                                    setIsClassNowSimulated(!isClassNowSimulated);
-                                    showCustomToast(
-                                      `Simulation toggled: ${!isClassNowSimulated ? "Class time is active!" : "Class time is inactive."}`, 
-                                      "info"
-                                    );
-                                  }}
-                                  className={`px-3 py-1.5 rounded-xl text-[10px] font-bold tracking-wider uppercase transition-all border shrink-0 cursor-pointer ${
-                                    isClassNowSimulated 
-                                      ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-400" 
-                                      : "bg-white/[0.03] border-white/10 text-white/40 hover:text-white/70"
-                                  }`}
-                                >
-                                  {isClassNowSimulated ? "Active Now" : "Inactive"}
-                                </button>
                               </div>
 
-                              <motion.button
-                                whileHover={{ scale: 1.02, y: -1 }}
-                                whileTap={{ scale: 0.98 }}
-                                onClick={() => {
-                                  if (!isClassNowSimulated) {
-                                    showCustomToast(
-                                      "Your class has not started yet. Please wait until the scheduled time.",
-                                      "warning"
-                                    );
-                                  } else {
-                                    showCustomToast(
-                                      "Your instructor is waiting for you. Please join the class from the Schedule tab.",
-                                      "success"
-                                    );
-                                  }
-                                }}
-                                className="w-full py-3 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl font-bold text-xs shadow-lg shadow-indigo-500/10 hover:shadow-indigo-500/20 transition-all text-center flex items-center justify-center gap-2 cursor-pointer"
-                              >
-                                <span>Join Class</span>
-                                <ArrowRight size={13} />
-                              </motion.button>
+                              {/* Real Next Upcoming Class Session Card */}
+                              <div className="rounded-2xl border border-white/[0.06] bg-white/[0.02] p-5 space-y-3.5">
+                                <div className="flex items-center justify-between">
+                                  <h3 className="text-xs font-bold text-white/50 uppercase tracking-widest">Next Upcoming Session</h3>
+                                  {upcomingSession && (
+                                    <span className={`px-2 py-0.5 rounded-full text-[9px] font-bold uppercase border ${
+                                      upcomingSession.status === "Live"
+                                        ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/30"
+                                        : "bg-indigo-500/10 text-indigo-300 border-indigo-500/25"
+                                    }`}>
+                                      {upcomingSession.status}
+                                    </span>
+                                  )}
+                                </div>
+
+                                {upcomingSession && upcomingAvail ? (
+                                  <div className="p-4 rounded-xl bg-[#08080c] border border-white/[0.05] space-y-3.5">
+                                    <div>
+                                      <span className="text-[10px] font-mono text-indigo-400 uppercase font-bold">
+                                        Session {upcomingSession.sessionNum}
+                                      </span>
+                                      <h4 dir="auto" className="text-sm font-bold text-white mt-0.5 leading-snug">
+                                        {upcomingSession.topic}
+                                      </h4>
+                                    </div>
+                                    <div className="space-y-1.5 text-xs text-white/60">
+                                      <div className="flex items-center gap-2">
+                                        <CalendarIcon size={13} className="text-indigo-400 shrink-0" />
+                                        <span className="font-mono">{upcomingSession.date}</span>
+                                      </div>
+                                      <div className="flex items-center gap-2">
+                                        <Clock size={13} className="text-indigo-400 shrink-0" />
+                                        <span className="font-mono">{upcomingSession.time} ({upcomingSession.duration})</span>
+                                      </div>
+                                    </div>
+                                    <button
+                                      type="button"
+                                      disabled={!upcomingAvail.canJoin || joiningSessionId === upcomingSession.id}
+                                      title={upcomingAvail.message}
+                                      onClick={async () => {
+                                        if (!upcomingAvail.canJoin) {
+                                          showCustomToast(upcomingAvail.message, "warning");
+                                          return;
+                                        }
+                                        setJoiningSessionId(upcomingSession.id);
+                                        try {
+                                          const joinRes = await studentApi.joinSession(upcomingSession.id);
+                                          if (joinRes.success) {
+                                            setActiveJoinSession({
+                                              ...upcomingSession,
+                                              meetingLink: joinRes.data?.link || upcomingSession.meetingLink
+                                            });
+                                          }
+                                        } catch (err: any) {
+                                          showCustomToast(err?.message || upcomingAvail.message, "warning");
+                                        } finally {
+                                          setJoiningSessionId(null);
+                                        }
+                                      }}
+                                      className={`w-full py-2.5 rounded-xl font-bold text-xs transition-all flex items-center justify-center gap-2 ${
+                                        upcomingAvail.canJoin
+                                          ? "bg-indigo-600 hover:bg-indigo-500 text-white shadow-lg shadow-indigo-600/20 cursor-pointer"
+                                          : "bg-white/[0.04] border border-white/10 text-white/40 cursor-not-allowed"
+                                      }`}
+                                    >
+                                      <Video size={14} />
+                                      <span>
+                                        {joiningSessionId === upcomingSession.id
+                                          ? "Connecting..."
+                                          : upcomingAvail.canJoin
+                                          ? "Join Live Class"
+                                          : upcomingAvail.label}
+                                      </span>
+                                    </button>
+                                    {!upcomingAvail.canJoin && (
+                                      <p className="text-[10px] text-amber-300/80 text-center leading-relaxed">
+                                        {upcomingAvail.message}
+                                      </p>
+                                    )}
+                                  </div>
+                                ) : (
+                                  <div className="p-5 rounded-xl border border-dashed border-white/10 bg-[#08080c] text-center space-y-1.5">
+                                    <CalendarIcon size={18} className="mx-auto text-white/25" />
+                                    <p className="text-xs font-semibold text-white/65">No upcoming live sessions</p>
+                                    <p className="text-[11px] text-white/40">
+                                      Check the Schedule tab for completed or future class dates.
+                                    </p>
+                                  </div>
+                                )}
+                              </div>
                             </div>
                           </div>
-                        </div>
-                      )}
+                        );
+                      })()}
 
-                      {/* SCHEDULE TAB */}
+                      {/* SCHEDULE TAB (Matched to Teacher Class Sessions Table Design — Strictly Read-Only Student Controls) */}
                       {courseDetailsTab === "Schedule" && (() => {
                         const currentCourseSessions = courseSessions[selectedCourse.id] || [];
                         return (
-                          <div className="space-y-6 text-left animate-fade-in">
-                            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                              <div className="space-y-1">
-                                <h2 className="font-sans text-xl font-black text-white">Class Schedule</h2>
-                                <p className="text-xs text-white/40">Overview of all upcoming live stream interactive sessions.</p>
+                          <div data-student-schedule-table="true" className="space-y-4 text-left animate-fade-in">
+                            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                              <div>
+                                <h3 className="text-sm font-bold text-white">
+                                  Class Schedule ({currentCourseSessions.length})
+                                </h3>
+                                <p className="text-xs text-white/45 mt-0.5">
+                                  Scheduled live sessions for {selectedCourse.title}. Join buttons unlock automatically during each session window.
+                                </p>
                               </div>
-                              
-                              {/* Simulator control toggler */}
-                              <button
-                                onClick={() => {
-                                  setShowSimulatorPanel(!showSimulatorPanel);
-                                  showCustomToast(
-                                    `Simulator Overlay Controls ${!showSimulatorPanel ? "Enabled" : "Disabled"}`,
-                                    "info"
-                                  );
-                                }}
-                                className={`px-4 py-2.5 rounded-xl border text-xs font-bold tracking-wide transition-all duration-300 flex items-center gap-2 cursor-pointer ${
-                                  showSimulatorPanel
-                                    ? "bg-indigo-600/15 border-indigo-500/40 text-indigo-300 shadow-[0_0_15px_rgba(99,102,241,0.15)]"
-                                    : "bg-[#0c0c14] border-white/[0.06] text-white/60 hover:text-white hover:border-white/12"
-                                }`}
-                              >
-                                <div className={`h-2.5 w-2.5 rounded-full ${showSimulatorPanel ? "bg-indigo-400 animate-pulse" : "bg-white/20"}`} />
-                                <span>{showSimulatorPanel ? "Disable Simulation Mode" : "Enable Simulation Mode"}</span>
-                              </button>
                             </div>
 
-                            {/* Global Simulation Options panel */}
-                            <AnimatePresence>
-                              {showSimulatorPanel && (
-                                <motion.div
-                                  initial={{ height: 0, opacity: 0 }}
-                                  animate={{ height: "auto", opacity: 1 }}
-                                  exit={{ height: 0, opacity: 0 }}
-                                  className="overflow-hidden border border-indigo-500/20 bg-indigo-500/[0.02] rounded-3xl"
-                                >
-                                  <div className="p-5 space-y-4 text-xs">
-                                    <div className="flex items-center gap-2 font-black text-indigo-400 uppercase tracking-widest text-[10px]">
-                                      <Settings size={12} className="animate-spin" style={{ animationDuration: "12s" }} />
-                                      <span>Instructor Action Simulation Deck</span>
-                                    </div>
-                                    <p className="text-white/60 leading-relaxed max-w-xl">
-                                      Use these simulator controls to model the instructor's actions (cancelling/rescheduling) and dynamic system states (marking completed, or activating scheduled class hours) to watch the UI adapt instantly.
-                                    </p>
-                                    
-                                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-2">
-                                      {/* Reschedule Date option */}
-                                      <div className="space-y-1.5 text-left">
-                                        <label className="block text-[9px] text-white/40 uppercase font-bold tracking-wider font-sans">
-                                          Rescheduled Date
-                                        </label>
-                                        <input
-                                          type="text"
-                                          value={simRescheduleDate}
-                                          onChange={(e) => setSimRescheduleDate(e.target.value)}
-                                          className="w-full bg-[#050508] border border-white/10 rounded-xl px-3 py-2 text-white font-medium text-xs focus:outline-none focus:border-indigo-500/50"
-                                          placeholder="e.g. July 05, 2026"
-                                        />
-                                      </div>
-
-                                      {/* Reschedule Time option */}
-                                      <div className="space-y-1.5 text-left">
-                                        <label className="block text-[9px] text-white/40 uppercase font-bold tracking-wider font-sans">
-                                          Rescheduled Time Slot
-                                        </label>
-                                        <input
-                                          type="text"
-                                          value={simRescheduleTime}
-                                          onChange={(e) => setSimRescheduleTime(e.target.value)}
-                                          className="w-full bg-[#050508] border border-white/10 rounded-xl px-3 py-2 text-white font-medium text-xs focus:outline-none focus:border-indigo-500/50"
-                                          placeholder="e.g. 10:00 AM – 11:30 AM"
-                                        />
-                                      </div>
-
-                                      {/* Cancellation Reason option */}
-                                      <div className="space-y-1.5 text-left">
-                                        <label className="block text-[9px] text-white/40 uppercase font-bold tracking-wider font-sans">
-                                          Cancellation Reason
-                                        </label>
-                                        <input
-                                          type="text"
-                                          value={simCancelReason}
-                                          onChange={(e) => setSimCancelReason(e.target.value)}
-                                          className="w-full bg-[#050508] border border-white/10 rounded-xl px-3 py-2 text-white font-medium text-xs focus:outline-none focus:border-indigo-500/50"
-                                          placeholder="e.g. Instructor attending React Global Summit."
-                                        />
-                                      </div>
-                                    </div>
-                                  </div>
-                                </motion.div>
-                              )}
-                            </AnimatePresence>
-
-                            {/* Responsive Sessions Cards Grid */}
-                            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-                              {currentCourseSessions.map((session) => {
-                                const isCompleted = session.status === "Completed";
-                                const isScheduled = session.status === "Scheduled";
-                                const isCancelled = session.status === "Cancelled";
-                                const isNotHeld = session.status === "Not Held";
-                                const isClassActiveNow = simulatedNowSessions[session.id] || false;
-
-                                return (
-                                  <motion.div
-                                    key={session.id}
-                                    whileHover={{ y: -4, scale: 1.01 }}
-                                    transition={{ duration: 0.2 }}
-                                    className={`relative flex flex-col justify-between rounded-3xl border text-left p-5 shadow-lg transition-all overflow-hidden ${
-                                      isCompleted
-                                        ? "bg-emerald-500/[0.01] border-emerald-500/10 hover:border-emerald-500/20 opacity-80"
-                                        : isCancelled
-                                        ? "bg-rose-500/[0.01] border-rose-500/10 hover:border-rose-500/20"
-                                        : isScheduled
-                                        ? "bg-[#08080c] border-indigo-500/15 hover:border-indigo-500/30"
-                                        : "bg-[#08080c] border-white/[0.05] hover:border-white/10"
-                                    }`}
-                                  >
-                                    {/* Subtle completion visual overlay/accent */}
-                                    {isCompleted && (
-                                      <div className="absolute top-0 right-0 h-1 w-full bg-emerald-500/20" />
-                                    )}
-
-                                    <div>
-                                      {/* Card Header (Session Number & Status Badge) */}
-                                      <div className="flex items-center justify-between mb-4">
-                                        <span className="text-[10px] font-mono font-bold uppercase tracking-widest text-white/30">
-                                          Session {session.sessionNum}
-                                        </span>
-                                        
-                                        {/* Animated Status Badge Transitions */}
-                                        <div className="transition-all duration-300">
-                                          {isCompleted && (
-                                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[9px] font-extrabold uppercase tracking-widest bg-emerald-500/10 text-emerald-400 border border-emerald-500/25 shadow-[0_0_8px_rgba(16,185,129,0.1)]">
-                                              Completed
-                                            </span>
-                                          )}
-                                          {isScheduled && (
-                                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[9px] font-extrabold uppercase tracking-widest bg-blue-500/10 text-blue-400 border border-blue-500/25 shadow-[0_0_8px_rgba(59,130,246,0.1)]">
-                                              Scheduled
-                                            </span>
-                                          )}
-                                          {isNotHeld && (
-                                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[9px] font-extrabold uppercase tracking-widest bg-white/[0.04] text-white/40 border border-white/10">
-                                              Not Held
-                                            </span>
-                                          )}
-                                          {isCancelled && (
-                                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[9px] font-extrabold uppercase tracking-widest bg-rose-500/10 text-rose-400 border border-rose-500/25 shadow-[0_0_8px_rgba(244,63,94,0.1)]">
-                                              Cancelled
-                                            </span>
-                                          )}
-                                        </div>
-                                      </div>
-
-                                      {/* Card Body (Topics / Lesson) */}
-                                      <div className="space-y-4">
-                                        <h4 className={`font-sans text-sm font-bold text-white tracking-tight leading-snug group-hover:text-indigo-200 transition-colors ${
-                                          isCompleted ? "line-through text-white/60" : ""
-                                        }`}>
-                                          {session.topic}
-                                        </h4>
-
-                                        {/* Grid details */}
-                                        <div className="grid grid-cols-1 gap-2 pt-4 text-[10px] text-white/50 leading-normal font-medium border-t border-white/[0.03] mt-3">
-                                          <div className="flex items-center gap-2">
-                                            <Clock size={11} className="text-indigo-400 shrink-0" />
-                                            <span>Duration: {session.duration}</span>
-                                          </div>
-                                          <div className="flex items-center gap-2">
-                                            <CalendarIcon size={11} className="text-indigo-400 shrink-0" />
-                                            <span>Date: {session.date}</span>
-                                          </div>
-                                          <div className="flex items-center gap-2">
-                                            <Clock size={11} className="text-indigo-400 shrink-0" />
-                                            <span>Time: {session.time}</span>
-                                          </div>
-                                        </div>
-                                      </div>
-                                    </div>
-
-                                    {/* Alert Callouts & Join class button footer */}
-                                    <div className="mt-4 pt-1">
-                                      {isCancelled && (
-                                        <div className="bg-rose-500/5 border border-rose-500/15 rounded-xl p-3 text-[10px] text-rose-300 leading-normal">
-                                          <span className="font-extrabold block text-rose-400 mb-0.5">⚠️ Session Cancelled</span>
-                                          <p className="font-medium text-white/60">
-                                            {session.cancellationReason || "The instructor has cancelled this lecture session."}
-                                          </p>
-                                        </div>
-                                      )}
-
-                                      {/* Join Class button with strict scheduled date/time availability */}
-                                      {(isScheduled || isNotHeld) && (() => {
+                            <div className="rounded-2xl border border-white/[0.06] bg-white/[0.02] overflow-hidden">
+                              {currentCourseSessions.length === 0 ? (
+                                <div className="p-10 text-center space-y-2">
+                                  <CalendarIcon size={24} className="mx-auto text-white/25" />
+                                  <p className="text-xs font-bold text-white/70">No class sessions scheduled yet</p>
+                                  <p className="text-[11px] text-white/40">
+                                    Your instructor has not scheduled any live sessions for this course yet.
+                                  </p>
+                                </div>
+                              ) : (
+                                <div className="overflow-x-auto">
+                                  <table className="w-full text-left text-xs text-white/80">
+                                    <thead className="bg-white/[0.03] border-b border-white/[0.06] text-white/40 uppercase font-mono text-[10px]">
+                                      <tr>
+                                        <th className="py-3 px-4">Session Title</th>
+                                        <th className="py-3 px-4">Date &amp; Time</th>
+                                        <th className="py-3 px-4">Duration</th>
+                                        <th className="py-3 px-4">Status</th>
+                                        <th className="py-3 px-4 text-right">Class Link</th>
+                                      </tr>
+                                    </thead>
+                                    <tbody className="divide-y divide-white/[0.05]">
+                                      {currentCourseSessions.map((session) => {
+                                        const isCompleted = session.status === "Completed";
+                                        const isCancelled = session.status === "Cancelled";
+                                        const isLive = session.status === "Live";
+                                        const isScheduled = session.status === "Scheduled" || session.status === "Not Held";
                                         const avail = getSessionAvailability({
                                           date: session.date,
                                           time: session.time,
@@ -4862,242 +4881,109 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                                           status: session.status,
                                           timezone: session.timezone || "Asia/Tehran"
                                         });
-                                        const canJoinNow = avail.canJoin || isClassActiveNow;
+                                        const canJoinNow = avail.canJoin && !isCompleted && !isCancelled;
+
                                         return (
-                                          <div className="space-y-1.5">
-                                            <motion.button
-                                              whileHover={canJoinNow ? { scale: 1.02 } : undefined}
-                                              whileTap={canJoinNow ? { scale: 0.98 } : undefined}
-                                              disabled={!canJoinNow || joiningSessionId === session.id}
-                                              title={avail.message}
-                                              onClick={async () => {
-                                                if (!canJoinNow) {
-                                                  showCustomToast(avail.message, "warning");
-                                                  return;
-                                                }
-                                                if (isClassActiveNow && !avail.canJoin) {
-                                                  setActiveJoinSession(session);
-                                                  return;
-                                                }
-                                                setJoiningSessionId(session.id);
-                                                try {
-                                                  const joinRes = await studentApi.joinSession(session.id);
-                                                  if (joinRes.success) {
-                                                    setActiveJoinSession({
-                                                      ...session,
-                                                      meetingLink: joinRes.data?.link || session.meetingLink
-                                                    });
-                                                  }
-                                                } catch (err: any) {
-                                                  showCustomToast(err?.message || avail.message, "warning");
-                                                } finally {
-                                                  setJoiningSessionId(null);
-                                                }
-                                              }}
-                                              className={`w-full py-2.5 rounded-xl font-bold text-xs transition-all text-center flex items-center justify-center gap-1.5 font-sans ${
-                                                canJoinNow
-                                                  ? "bg-indigo-600 hover:bg-indigo-500 text-white shadow-lg shadow-indigo-600/20 hover:shadow-indigo-600/35 cursor-pointer"
-                                                  : "bg-white/[0.04] border border-white/10 text-white/35 cursor-not-allowed"
-                                              }`}
-                                            >
-                                              <span>
-                                                {joiningSessionId === session.id
-                                                  ? "Checking..."
-                                                  : canJoinNow
-                                                  ? "Join Class"
-                                                  : avail.label}
+                                          <tr key={session.id} className="hover:bg-white/[0.02] transition-colors">
+                                            <td className="py-3.5 px-4">
+                                              <div className="flex flex-col gap-0.5">
+                                                <span className="text-[10px] font-mono text-indigo-400 uppercase font-bold">
+                                                  Session {session.sessionNum}
+                                                </span>
+                                                <span dir="auto" className="font-bold text-white">
+                                                  {session.topic}
+                                                </span>
+                                                {isCancelled && session.cancellationReason && (
+                                                  <span dir="auto" className="text-[11px] text-rose-300/80">
+                                                    Cancelled: {session.cancellationReason}
+                                                  </span>
+                                                )}
+                                              </div>
+                                            </td>
+                                            <td className="py-3.5 px-4 font-mono text-white/65 whitespace-nowrap">
+                                              <div>{session.date}</div>
+                                              <div className="text-[11px] text-white/45">{session.time}</div>
+                                            </td>
+                                            <td className="py-3.5 px-4 font-mono text-white/65 whitespace-nowrap">
+                                              {session.duration}
+                                            </td>
+                                            <td className="py-3.5 px-4 whitespace-nowrap">
+                                              <span className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${
+                                                isCompleted
+                                                  ? "bg-emerald-500/10 text-emerald-400 border-emerald-500/20"
+                                                  : isLive
+                                                  ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/30"
+                                                  : isCancelled
+                                                  ? "bg-rose-500/10 text-rose-400 border-rose-500/20"
+                                                  : "bg-indigo-500/10 text-indigo-300 border-indigo-500/20"
+                                              }`}>
+                                                {session.status}
                                               </span>
-                                              {canJoinNow && <ArrowRight size={13} />}
-                                            </motion.button>
-                                            {!canJoinNow && (
-                                              <p className="text-[10px] text-amber-300/80 text-center font-medium">
-                                                {avail.message}
-                                              </p>
-                                            )}
-                                          </div>
+                                            </td>
+                                            <td className="py-3.5 px-4 text-right whitespace-nowrap">
+                                              {isCompleted ? (
+                                                <span className="text-[11px] text-white/35 font-medium">Session Completed</span>
+                                              ) : isCancelled ? (
+                                                <span className="text-[11px] text-rose-400/75 font-medium">Cancelled</span>
+                                              ) : (isScheduled || isLive) ? (
+                                                <div className="inline-flex flex-col items-end gap-1">
+                                                  <button
+                                                    type="button"
+                                                    disabled={!canJoinNow || joiningSessionId === session.id}
+                                                    title={avail.message}
+                                                    onClick={async () => {
+                                                      if (!canJoinNow) {
+                                                        showCustomToast(avail.message, "warning");
+                                                        return;
+                                                      }
+                                                      setJoiningSessionId(session.id);
+                                                      try {
+                                                        const joinRes = await studentApi.joinSession(session.id);
+                                                        if (joinRes.success) {
+                                                          setActiveJoinSession({
+                                                            ...session,
+                                                            meetingLink: joinRes.data?.link || session.meetingLink
+                                                          });
+                                                        }
+                                                      } catch (err: any) {
+                                                        showCustomToast(err?.message || avail.message, "warning");
+                                                      } finally {
+                                                        setJoiningSessionId(null);
+                                                      }
+                                                    }}
+                                                    className={`px-3 py-1.5 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 transition-all ${
+                                                      canJoinNow
+                                                        ? "bg-indigo-600 hover:bg-indigo-500 text-white shadow-md shadow-indigo-600/20 cursor-pointer"
+                                                        : "bg-white/[0.04] border border-white/10 text-white/40 cursor-not-allowed"
+                                                    }`}
+                                                  >
+                                                    <Video size={13} />
+                                                    <span>
+                                                      {joiningSessionId === session.id
+                                                        ? "Checking..."
+                                                        : canJoinNow
+                                                        ? "Join Class"
+                                                        : avail.label}
+                                                    </span>
+                                                  </button>
+                                                  {!canJoinNow && (
+                                                    <span className="text-[10px] text-amber-300/75 max-w-[220px] truncate" title={avail.message}>
+                                                      {avail.message}
+                                                    </span>
+                                                  )}
+                                                </div>
+                                              ) : (
+                                                <span className="text-white/30">—</span>
+                                              )}
+                                            </td>
+                                          </tr>
                                         );
-                                      })()}
-                                    </div>
-
-                                    {/* Inline card simulation deck */}
-                                    {showSimulatorPanel && (
-                                      <div className="mt-5 pt-3.5 border-t border-dashed border-white/10 text-left space-y-2">
-                                        <span className="block text-[8px] font-mono uppercase font-black text-indigo-400 tracking-wider">
-                                          Card Simulator
-                                        </span>
-                                        <div className="grid grid-cols-2 gap-1.5 text-[9px] font-bold">
-                                          <button
-                                            onClick={() => handleCancelSessionSim(session.id)}
-                                            className="px-2 py-1 bg-rose-500/10 hover:bg-rose-500/15 text-rose-400 border border-rose-500/15 rounded-lg text-center transition-colors cursor-pointer"
-                                          >
-                                            Cancel
-                                          </button>
-                                          <button
-                                            onClick={() => handleRescheduleSessionSim(session.id)}
-                                            className="px-2 py-1 bg-blue-500/10 hover:bg-blue-500/15 text-blue-400 border border-blue-500/15 rounded-lg text-center transition-colors cursor-pointer"
-                                          >
-                                            Reschedule
-                                          </button>
-                                          <button
-                                            onClick={() => handleCompleteSessionSim(session.id)}
-                                            className="px-2 py-1 bg-emerald-500/10 hover:bg-emerald-500/15 text-emerald-400 border border-emerald-500/15 rounded-lg text-center transition-colors cursor-pointer"
-                                          >
-                                            Complete
-                                          </button>
-                                          <button
-                                            onClick={() => handleResetSessionSim(session.id)}
-                                            className="px-2 py-1 bg-white/5 hover:bg-white/10 text-white/60 border border-white/10 rounded-lg text-center transition-colors cursor-pointer"
-                                          >
-                                            Reset
-                                          </button>
-                                        </div>
-
-                                        {(isScheduled || isNotHeld) && (
-                                          <button
-                                            onClick={() => handleToggleClassTimeSim(session.id)}
-                                            className={`w-full py-1 text-[8px] font-extrabold uppercase tracking-widest rounded-lg border text-center transition-colors cursor-pointer ${
-                                              isClassActiveNow
-                                                ? "bg-amber-500/15 border-amber-500/25 text-amber-400 font-sans"
-                                                : "bg-white/[0.02] border-white/10 text-white/40 hover:text-white/60 font-sans"
-                                            }`}
-                                          >
-                                            {isClassActiveNow ? "⚡ simulated: active now" : "⌛ simulate: set time to now"}
-                                          </button>
-                                        )}
-                                      </div>
-                                    )}
-                                  </motion.div>
-                                );
-                              })}
-                            </div>
-
-                            {/* Modern Join Modal Connection inside AnimatePresence */}
-                            <AnimatePresence>
-                              {activeJoinSession && (
-                                <motion.div
-                                  initial={{ opacity: 0 }}
-                                  animate={{ opacity: 1 }}
-                                  exit={{ opacity: 0 }}
-                                  className="fixed inset-0 z-[10000] flex items-center justify-center p-4 bg-black/80 backdrop-blur-md"
-                                >
-                                  <motion.div
-                                    initial={{ scale: 0.95, y: 20, opacity: 0 }}
-                                    animate={{ scale: 1, y: 0, opacity: 1 }}
-                                    exit={{ scale: 0.95, y: 15, opacity: 0 }}
-                                    transition={{ type: "spring", duration: 0.35 }}
-                                    className="relative w-full max-w-md p-6 bg-[#0a0a0f] border border-white/10 rounded-3xl shadow-2xl space-y-6 text-left overflow-hidden font-sans"
-                                  >
-                                    {/* Glow decorative background */}
-                                    <div className="absolute top-0 right-0 h-32 w-32 bg-indigo-500/10 rounded-full blur-3xl pointer-events-none" />
-                                    
-                                    {/* Modal Header */}
-                                    <div className="flex items-center justify-between border-b border-white/[0.06] pb-4">
-                                      <div className="flex items-center gap-2.5">
-                                        <div className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
-                                        <h3 className="font-sans text-xs font-extrabold text-white uppercase tracking-widest">
-                                          Live Classroom Connection
-                                        </h3>
-                                      </div>
-                                      <button
-                                        onClick={() => setActiveJoinSession(null)}
-                                        className="text-white/40 hover:text-white hover:bg-white/5 p-1.5 rounded-xl transition-all cursor-pointer"
-                                      >
-                                        <X size={16} />
-                                      </button>
-                                    </div>
-
-                                    {/* Modal Content */}
-                                    <div className="space-y-4">
-                                      <div className="space-y-1">
-                                        <span className="text-[10px] text-indigo-400 font-bold uppercase tracking-widest font-sans">
-                                          Session {activeJoinSession.sessionNum} Live Link
-                                        </span>
-                                        <h4 className="font-sans text-base font-black text-white leading-snug">
-                                          {activeJoinSession.topic}
-                                        </h4>
-                                      </div>
-
-                                      {/* New requested fields: Platform, Time, Instructor */}
-                                      <div className="grid grid-cols-2 gap-3 text-xs">
-                                        <div className="p-3 rounded-2xl bg-white/[0.02] border border-white/[0.04] space-y-1">
-                                          <span className="block text-[8px] text-white/30 uppercase tracking-wider font-bold">
-                                            Platform Name
-                                          </span>
-                                          <span className="font-bold text-white">
-                                            {activeJoinSession.meetingPlatform || "Google Meet"}
-                                          </span>
-                                        </div>
-                                        <div className="p-3 rounded-2xl bg-white/[0.02] border border-white/[0.04] space-y-1">
-                                          <span className="block text-[8px] text-white/30 uppercase tracking-wider font-bold">
-                                            Instructor
-                                          </span>
-                                          <span className="font-bold text-white truncate block">
-                                            {selectedCourse.instructor}
-                                          </span>
-                                        </div>
-                                      </div>
-
-                                      <div className="p-3 rounded-2xl bg-white/[0.02] border border-white/[0.04] space-y-1 text-xs">
-                                        <span className="block text-[8px] text-white/30 uppercase tracking-wider font-bold">
-                                          Class Scheduled Time
-                                        </span>
-                                        <span className="font-bold text-white font-mono">
-                                          {activeJoinSession.date} @ {activeJoinSession.time}
-                                        </span>
-                                      </div>
-
-                                      <div className="p-3.5 rounded-2xl bg-white/[0.02] border border-white/[0.04] space-y-2">
-                                        <span className="block text-[9px] text-white/30 uppercase tracking-wider font-bold font-sans">
-                                          Access Link URL
-                                        </span>
-                                        <div className="flex items-center gap-2 bg-[#050508] border border-white/10 rounded-xl px-3 py-2">
-                                          <span className="text-xs font-mono text-white/70 select-all truncate flex-1">
-                                            {activeJoinSession.meetingLink || `https://meet.google.com/roo-zzero-s${activeJoinSession.sessionNum}`}
-                                          </span>
-                                        </div>
-                                      </div>
-                                      
-                                      <div className="flex items-center gap-3 text-xs text-white/50 bg-indigo-500/5 border border-indigo-500/10 rounded-2xl p-3">
-                                        <Sparkles size={14} className="text-indigo-400 shrink-0" />
-                                        <p className="leading-normal font-sans">
-                                          Please ensure your webcam is active and your sound settings are verified before launching.
-                                        </p>
-                                      </div>
-                                    </div>
-
-                                    {/* Action Buttons */}
-                                    <div className="grid grid-cols-2 gap-3 pt-2">
-                                      <button
-                                        onClick={() => {
-                                          const link = activeJoinSession.meetingLink || `https://meet.google.com/roo-zzero-s${activeJoinSession.sessionNum}`;
-                                          navigator.clipboard.writeText(link);
-                                          showCustomToast("Meeting link copied successfully.", "success");
-                                        }}
-                                        className="py-3 bg-white/[0.02] hover:bg-white/[0.06] border border-white/10 text-white font-bold text-xs rounded-xl flex items-center justify-center gap-2 transition-all cursor-pointer hover:border-white/20 font-sans"
-                                      >
-                                        <Copy size={13} />
-                                        <span>Copy Link</span>
-                                      </button>
-                                      <button
-                                        onClick={() => {
-                                          const link = activeJoinSession.meetingLink || `https://meet.google.com/roo-zzero-s${activeJoinSession.sessionNum}`;
-                                          showCustomToast("Launching live classroom application...", "success");
-                                          try {
-                                            window.open(link, "_blank");
-                                          } catch (e) {
-                                            console.warn(e);
-                                          }
-                                        }}
-                                        className="py-3 bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs rounded-xl flex items-center justify-center gap-2 shadow-lg shadow-indigo-600/20 hover:shadow-indigo-600/35 transition-all cursor-pointer font-sans"
-                                      >
-                                        <ExternalLink size={13} />
-                                        <span>Join Meeting</span>
-                                      </button>
-                                    </div>
-                                  </motion.div>
-                                </motion.div>
+                                      })}
+                                    </tbody>
+                                  </table>
+                                </div>
                               )}
-                            </AnimatePresence>
+                            </div>
                           </div>
                         );
                       })()}
@@ -5108,77 +4994,69 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                           (a) => a.course === selectedCourse.title && a.published
                         );
 
-                        // If an assignment is selected, show details view
+                        // If an assignment is selected, show structured 6-section details view
                         if (selectedAssignmentId) {
                           const currentAssignment = assignments.find((a) => a.id === selectedAssignmentId);
                           if (currentAssignment && currentAssignment.course === selectedCourse.title) {
-                            // Helper for file type icons
                             const getFileIcon = (type: string) => {
                               switch (type?.toUpperCase()) {
                                 case "ZIP":
-                                  return <FileArchive className="text-yellow-400" size={18} />;
+                                case "RAR":
+                                  return <FileArchive className="text-amber-400" size={18} />;
                                 case "PDF":
                                   return <FileText className="text-rose-400" size={18} />;
                                 case "IMAGE":
+                                case "PNG":
+                                case "JPG":
+                                case "JPEG":
                                   return <FileImage className="text-emerald-400" size={18} />;
                                 case "SOURCE CODE":
+                                case "TS":
+                                case "TSX":
+                                case "JS":
+                                case "PY":
                                   return <FileCode className="text-indigo-400" size={18} />;
                                 default:
                                   return <FileText className="text-indigo-400" size={18} />;
                               }
                             };
 
-                            // File size / extension check
                             const validateFile = (file: File): boolean => {
-                              const maxSize = 10 * 1024 * 1024; // 10MB
+                              const maxSize = 25 * 1024 * 1024;
                               if (file.size > maxSize) {
-                                showCustomToast("File size exceeds 10MB limit.", "warning");
+                                setAssignmentSubmitError("File size exceeds the 25MB upload limit.");
+                                showCustomToast("File size exceeds 25MB limit.", "warning");
                                 return false;
                               }
                               const allowedExtensions = [
-                                "pdf", "zip", "rar", "png", "jpg", "jpeg", "gif", 
-                                "doc", "docx", "js", "ts", "tsx", "jsx", "py", "cpp", "c", "java", "html", "css"
+                                "pdf", "zip", "rar", "7z", "png", "jpg", "jpeg", "gif", "webp",
+                                "doc", "docx", "ppt", "pptx", "xls", "xlsx", "txt", "md",
+                                "js", "ts", "tsx", "jsx", "py", "cpp", "c", "java", "html", "css", "json"
                               ];
-                              const fileExtension = file.name.split('.').pop()?.toLowerCase() || "";
+                              const fileExtension = file.name.split(".").pop()?.toLowerCase() || "";
                               if (!allowedExtensions.includes(fileExtension)) {
+                                setAssignmentSubmitError(`Unsupported file format (.${fileExtension}).`);
                                 showCustomToast(`Unsupported file format (.${fileExtension}).`, "warning");
                                 return false;
                               }
                               return true;
                             };
 
-                            // Simulated progress upload
-                            const handleFileUpload = (file: File) => {
+                            const handleFileSelect = (file: File) => {
+                              setAssignmentSubmitError(null);
                               if (!validateFile(file)) return;
-                              setIsUploading(true);
-                              setUploadProgress(0);
-                              const interval = setInterval(() => {
-                                setUploadProgress((prev) => {
-                                  if (prev >= 100) {
-                                    clearInterval(interval);
-                                    setIsUploading(false);
-                                    const sizeStr = (file.size / (1024 * 1024)).toFixed(1) + " MB";
-                                    let typeStr = "Document";
-                                    const ext = file.name.split('.').pop()?.toLowerCase() || "";
-                                    if (["zip", "rar"].includes(ext)) typeStr = "ZIP";
-                                    else if (["png", "jpg", "jpeg", "gif"].includes(ext)) typeStr = "IMAGE";
-                                    else if (["pdf"].includes(ext)) typeStr = "PDF";
-                                    else if (["js", "ts", "tsx", "jsx", "py", "cpp", "c", "java", "html", "css"].includes(ext)) typeStr = "SOURCE CODE";
-
-                                    setUploadedFileState({
-                                      name: file.name,
-                                      size: sizeStr,
-                                      type: typeStr
-                                    });
-                                    showCustomToast("Solution file loaded successfully.", "success");
-                                    return 100;
-                                  }
-                                  return prev + 20;
-                                });
-                              }, 150);
+                              const sizeStr = file.size >= 1024 * 1024
+                                ? `${(file.size / (1024 * 1024)).toFixed(2)} MB`
+                                : `${Math.max(1, Math.round(file.size / 1024))} KB`;
+                              const ext = (file.name.split(".").pop() || "FILE").toUpperCase();
+                              setUploadedRawFile(file);
+                              setUploadedFileState({
+                                name: file.name,
+                                size: sizeStr,
+                                type: ext
+                              });
                             };
 
-                            // Drag & Drop handlers
                             const handleDrag = (e: React.DragEvent) => {
                               e.preventDefault();
                               e.stopPropagation();
@@ -5194,127 +5072,167 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                               e.stopPropagation();
                               setDragActive(false);
                               if (e.dataTransfer.files && e.dataTransfer.files[0]) {
-                                handleFileUpload(e.dataTransfer.files[0]);
+                                handleFileSelect(e.dataTransfer.files[0]);
                               }
                             };
 
-                            // Submit submission
-                            const handleSubmitSubmission = (e: React.FormEvent) => {
+                            const hasSubmitted =
+                              currentAssignment.status === "Submitted" ||
+                              currentAssignment.status === "Under Review" ||
+                              currentAssignment.status === "Graded";
+                            const canEditForm = currentAssignment.status === "Not Submitted" || isUnlockingResubmit;
+
+                            const handleSubmitSubmission = async (e: React.FormEvent) => {
                               e.preventDefault();
+                              if (isSubmittingAssignment) return;
+                              setAssignmentSubmitError(null);
+                              setAssignmentSubmitSuccess(null);
+
                               if (githubUrl.trim() && !validateGitHubUrl(githubUrl)) {
                                 setGithubError("Please enter a valid GitHub repository URL (e.g., https://github.com/user/repo)");
-                                showCustomToast("Invalid GitHub Repository URL.", "warning");
+                                setAssignmentSubmitError("Invalid GitHub repository URL.");
                                 return;
                               }
-                              if (!uploadedFileState && !githubUrl.trim()) {
-                                showCustomToast("Please upload a solution file or provide a GitHub repository link.", "warning");
+                              if (!uploadedRawFile && !uploadedFileState && !githubUrl.trim() && !notesText.trim()) {
+                                setAssignmentSubmitError("Please attach a solution file, provide a GitHub link, or enter submission notes.");
                                 return;
                               }
 
-                              const updated = assignments.map((a) => {
-                                if (a.id === currentAssignment.id) {
-                                  return {
-                                    ...a,
-                                    status: "Submitted" as const,
-                                    submittedFile: uploadedFileState || undefined,
-                                    submittedGithubUrl: githubUrl.trim() || undefined,
-                                    submittedNotes: notesText.trim() || undefined,
-                                    grade: null,
-                                    feedback: undefined
-                                  };
+                              setIsSubmittingAssignment(true);
+                              setIsUploading(true);
+                              try {
+                                const formData = new FormData();
+                                if (uploadedRawFile) {
+                                  formData.append("file", uploadedRawFile);
                                 }
-                                return a;
-                              });
+                                if (githubUrl.trim()) {
+                                  formData.append("githubUrl", githubUrl.trim());
+                                }
+                                if (notesText.trim()) {
+                                  formData.append("notes", notesText.trim());
+                                }
 
-                              setAssignments(updated);
-                              showCustomToast(`Solution submitted successfully for Assignment ${currentAssignment.assignmentNum}!`, "success");
-                              addNotification(
-                                "Assignment Submitted",
-                                `You submitted Solution for "${currentAssignment.title}".`,
-                                "assignment",
-                                currentAssignment.id
-                              );
+                                const res = await studentApi.submitAssignment(currentAssignment.id, formData);
+                                if (res.success) {
+                                  setIsUnlockingResubmit(false);
+                                  setUploadedRawFile(null);
+                                  setAssignmentSubmitSuccess(res.data?.message || "Your submission has been saved successfully.");
+                                  showCustomToast(`Submission saved for "${currentAssignment.title}".`, "success");
+                                  await reloadStudentAssignments();
+                                } else {
+                                  const msg = res?.message || "Failed to submit assignment.";
+                                  setAssignmentSubmitError(msg);
+                                  showCustomToast(msg, "warning");
+                                }
+                              } catch (err: any) {
+                                const msg = err?.message || "Failed to submit assignment. Please try again.";
+                                setAssignmentSubmitError(msg);
+                                showCustomToast(msg, "warning");
+                              } finally {
+                                setIsSubmittingAssignment(false);
+                                setIsUploading(false);
+                              }
                             };
 
                             return (
                               <motion.div
+                                data-student-assignment-details="true"
                                 initial={{ opacity: 0, y: 10 }}
                                 animate={{ opacity: 1, y: 0 }}
                                 exit={{ opacity: 0, y: -10 }}
                                 className="space-y-6 text-left"
                               >
-                                {/* Back Button header */}
-                                <div className="flex items-center gap-3">
+                                {/* Back bar */}
+                                <div className="flex flex-wrap items-center justify-between gap-3">
                                   <button
+                                    type="button"
                                     onClick={() => setSelectedAssignmentId(null)}
-                                    className="px-3 py-2 rounded-xl bg-white/5 border border-white/10 hover:border-white/20 hover:bg-white/10 text-white transition-all cursor-pointer flex items-center gap-2"
+                                    className="px-3.5 py-2 rounded-xl bg-white/[0.04] border border-white/10 hover:border-white/20 hover:bg-white/[0.08] text-white transition-all cursor-pointer flex items-center gap-2 text-xs font-bold"
                                   >
-                                    <ArrowLeft size={16} />
-                                    <span className="text-xs font-semibold font-sans">Back to Assignments</span>
+                                    <ArrowLeft size={15} />
+                                    <span>Back to Assignments</span>
                                   </button>
-                                  <div>
-                                    <span className="text-[9px] text-indigo-400 font-bold uppercase tracking-widest block font-mono">
-                                      Course Work / Assignment {currentAssignment.assignmentNum}
-                                    </span>
-                                    <h2 className="font-sans text-lg font-black text-white leading-tight">
-                                      {currentAssignment.title}
-                                    </h2>
-                                  </div>
+                                  {getStatusBadge(currentAssignment.status)}
                                 </div>
 
-                                <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-                                  {/* Left details & files pane (2/3 width on desktop) */}
-                                  <div className="lg:col-span-2 space-y-6">
-                                    {/* Description Card */}
-                                    <div className="bg-[#08080c] border border-white/[0.06] rounded-2xl p-5 space-y-4 shadow-lg">
-                                      <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-white/[0.04]">
-                                        <div className="flex items-center gap-4 text-xs text-white/40">
-                                          <div>
-                                            <span className="block text-[8px] uppercase tracking-wider text-white/30 font-bold font-mono">Published</span>
-                                            <span className="text-white/80 font-medium">{currentAssignment.publishDate}</span>
-                                          </div>
-                                          <div className="h-4 w-px bg-white/10" />
-                                          <div>
-                                            <span className="block text-[8px] uppercase tracking-wider text-white/30 font-bold font-mono">Deadline</span>
-                                            <span className="text-white/80 font-medium">{currentAssignment.dueDate}</span>
-                                          </div>
-                                        </div>
-                                        {getStatusBadge(currentAssignment.status)}
+                                <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+                                  {/* Left 8 columns: Sections 1, 2, 3, and 6 */}
+                                  <div className="lg:col-span-8 space-y-6">
+                                    {/* SECTION 1: Assignment Information */}
+                                    <div className="rounded-2xl border border-white/[0.06] bg-[#08080c] p-5 sm:p-6 space-y-4 shadow-lg">
+                                      <div className="space-y-1">
+                                        <span className="text-[10px] font-mono uppercase tracking-widest text-indigo-400 font-bold">
+                                          {selectedCourse.title} • Assignment {currentAssignment.assignmentNum}
+                                        </span>
+                                        <h2 dir="auto" className="text-lg sm:text-xl font-extrabold text-white leading-snug">
+                                          {currentAssignment.title}
+                                        </h2>
                                       </div>
 
-                                      <div className="space-y-2">
-                                        <h3 className="font-sans text-xs font-bold uppercase tracking-wider text-white/40">Assignment Details</h3>
-                                        <p className="font-sans text-sm text-white/70 leading-relaxed whitespace-pre-line">
-                                          {currentAssignment.description}
-                                        </p>
+                                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-3 border-t border-white/[0.05]">
+                                        <div className="p-3 rounded-xl bg-white/[0.02] border border-white/[0.05]">
+                                          <span className="block text-[9px] uppercase tracking-wider text-white/35 font-mono font-bold">Published</span>
+                                          <span className="text-xs font-bold text-white/85 mt-0.5 block">{currentAssignment.publishDate || "—"}</span>
+                                        </div>
+                                        <div className="p-3 rounded-xl bg-white/[0.02] border border-white/[0.05]">
+                                          <span className="block text-[9px] uppercase tracking-wider text-white/35 font-mono font-bold">Deadline</span>
+                                          <span className="text-xs font-bold text-amber-300 mt-0.5 block">{currentAssignment.dueDate || "No deadline"}</span>
+                                        </div>
+                                        <div className="p-3 rounded-xl bg-white/[0.02] border border-white/[0.05]">
+                                          <span className="block text-[9px] uppercase tracking-wider text-white/35 font-mono font-bold">Max Score</span>
+                                          <span className="text-xs font-mono font-bold text-indigo-300 mt-0.5 block">{currentAssignment.maxPoints || 100} pts</span>
+                                        </div>
+                                        <div className="p-3 rounded-xl bg-white/[0.02] border border-white/[0.05]">
+                                          <span className="block text-[9px] uppercase tracking-wider text-white/35 font-mono font-bold">Status</span>
+                                          <span className="text-xs font-bold text-white/90 mt-0.5 block">{currentAssignment.status}</span>
+                                        </div>
                                       </div>
                                     </div>
 
-                                    {/* Instructor Files Card (only show if any exist) */}
-                                    {currentAssignment.instructorFiles && currentAssignment.instructorFiles.length > 0 && (
-                                      <div className="bg-[#08080c] border border-white/[0.06] rounded-2xl p-5 space-y-3 shadow-lg">
-                                        <h3 className="font-sans text-xs font-bold uppercase tracking-wider text-white/40 flex items-center gap-1.5">
-                                          <Paperclip size={13} className="text-indigo-400" />
-                                          <span>Reference Materials & Resources</span>
-                                        </h3>
-                                        <div className="divide-y divide-white/[0.03]">
+                                    {/* SECTION 2: Instructions / Description */}
+                                    <div className="rounded-2xl border border-white/[0.06] bg-white/[0.02] p-5 sm:p-6 space-y-3">
+                                      <h3 className="text-xs font-bold uppercase tracking-widest text-white/50 flex items-center gap-2">
+                                        <FileText size={14} className="text-indigo-400" />
+                                        <span>Instructions &amp; Requirements</span>
+                                      </h3>
+                                      <p dir="auto" className="text-sm text-white/75 leading-relaxed whitespace-pre-line">
+                                        {currentAssignment.description || "No detailed instructions were provided for this assignment."}
+                                      </p>
+                                    </div>
+
+                                    {/* SECTION 3: Reference Attachments */}
+                                    <div className="rounded-2xl border border-white/[0.06] bg-white/[0.02] p-5 sm:p-6 space-y-3">
+                                      <h3 className="text-xs font-bold uppercase tracking-widest text-white/50 flex items-center gap-2">
+                                        <Paperclip size={14} className="text-indigo-400" />
+                                        <span>Reference Attachments ({currentAssignment.instructorFiles?.length || 0})</span>
+                                      </h3>
+                                      {currentAssignment.instructorFiles && currentAssignment.instructorFiles.length > 0 ? (
+                                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                                           {currentAssignment.instructorFiles.map((file, idx) => (
-                                            <div key={idx} className="flex items-center justify-between py-2.5 first:pt-0 last:pb-0 gap-3">
-                                              <div className="flex items-center gap-2.5 overflow-hidden">
-                                                {getFileIcon(file.type)}
-                                                <div className="truncate text-left">
-                                                  <span className="block text-xs font-semibold text-white/90 truncate max-w-[250px] sm:max-w-md" title={file.name}>
+                                            <div
+                                              key={file.id || idx}
+                                              className="flex items-center justify-between gap-3 p-3.5 rounded-xl bg-[#08080c] border border-white/[0.06] hover:border-indigo-500/30 transition-all"
+                                            >
+                                              <div className="flex items-center gap-3 min-w-0">
+                                                <div className="h-9 w-9 rounded-lg bg-white/[0.04] border border-white/10 flex items-center justify-center shrink-0">
+                                                  {getFileIcon(file.type)}
+                                                </div>
+                                                <div className="min-w-0">
+                                                  <span dir="auto" className="block text-xs font-bold text-white/90 truncate" title={file.name}>
                                                     {file.name}
                                                   </span>
-                                                  <span className="text-[10px] text-white/40 font-mono">{file.size} • {file.type}</span>
+                                                  <span className="text-[10px] text-white/40 font-mono">
+                                                    {file.size} • {file.type}
+                                                  </span>
                                                 </div>
                                               </div>
                                               <button
+                                                type="button"
                                                 onClick={async () => {
                                                   try {
                                                     if (file.url) {
                                                       await downloadProtectedFile(file.url, file.name);
-                                                      showCustomToast(`Downloading source material: ${file.name}`, "success");
+                                                      showCustomToast(`Downloading: ${file.name}`, "success");
                                                     } else {
                                                       showCustomToast(`No download link available for ${file.name}`, "warning");
                                                     }
@@ -5322,237 +5240,318 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                                                     showCustomToast(err?.message || `Failed to download ${file.name}`, "warning");
                                                   }
                                                 }}
-                                                className="p-1.5 rounded-lg bg-white/5 border border-white/5 hover:border-white/10 hover:bg-white/10 text-white/60 hover:text-white transition-all cursor-pointer"
+                                                className="px-2.5 py-1.5 rounded-lg bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/25 text-indigo-300 text-[11px] font-bold flex items-center gap-1 shrink-0 cursor-pointer transition-colors"
                                               >
-                                                <Download size={13} />
+                                                <Download size={12} />
+                                                <span>Download</span>
                                               </button>
                                             </div>
                                           ))}
                                         </div>
-                                      </div>
-                                    )}
+                                      ) : (
+                                        <p className="text-xs text-white/40 italic">
+                                          No reference files attached by the instructor.
+                                        </p>
+                                      )}
+                                    </div>
 
-                                    {/* Instructor Feedback section */}
-                                    {currentAssignment.status === "Graded" && (
-                                      <div className="bg-emerald-950/10 border border-emerald-500/20 rounded-2xl p-5 space-y-4 shadow-lg text-left relative overflow-hidden">
-                                        <div className="absolute top-0 right-0 h-24 w-24 bg-emerald-500/[0.02] rounded-full blur-2xl pointer-events-none" />
-                                        <div className="flex items-center justify-between">
-                                          <h3 className="font-sans text-xs font-bold uppercase tracking-wider text-emerald-400 flex items-center gap-1.5">
-                                            <Award size={14} className="text-emerald-400 animate-bounce" />
-                                            <span>Evaluation & Feedback</span>
+                                    {/* SECTION 6: Grade & Teacher Feedback (ONLY when Graded & published) */}
+                                    {currentAssignment.status === "Graded" && currentAssignment.grade !== null ? (
+                                      <div className="rounded-2xl border border-emerald-500/25 bg-emerald-950/15 p-5 sm:p-6 space-y-4 shadow-lg">
+                                        <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-emerald-500/15">
+                                          <h3 className="text-xs font-bold uppercase tracking-widest text-emerald-400 flex items-center gap-2">
+                                            <Award size={15} />
+                                            <span>Grade &amp; Teacher Feedback</span>
                                           </h3>
-                                          <div className="flex items-center gap-1">
-                                            <span className="text-[9px] uppercase tracking-wider font-bold text-white/40">Grade Received</span>
-                                            <span className="px-2.5 py-1 rounded bg-emerald-500/20 border border-emerald-500/30 font-mono text-xs font-black text-emerald-400">
+                                          <div className="flex items-center gap-2">
+                                            <span className="text-[10px] font-mono uppercase text-white/45">Final Grade:</span>
+                                            <span className="px-3 py-1 rounded-lg bg-emerald-500/20 border border-emerald-500/35 font-mono text-sm font-black text-emerald-300">
                                               {currentAssignment.grade}
                                             </span>
                                           </div>
                                         </div>
-                                        
-                                        {currentAssignment.feedback && (
-                                          <p className="font-sans text-xs text-white/80 leading-relaxed bg-black/30 border border-white/5 rounded-xl p-3.5 italic">
-                                            "{currentAssignment.feedback}"
-                                          </p>
+
+                                        {currentAssignment.feedback ? (
+                                          <div className="rounded-xl bg-black/30 border border-white/[0.06] p-4">
+                                            <span className="block text-[10px] font-mono uppercase text-white/40 mb-1.5">Instructor Feedback</span>
+                                            <p dir="auto" className="text-xs text-white/85 leading-relaxed whitespace-pre-line">
+                                              {currentAssignment.feedback}
+                                            </p>
+                                          </div>
+                                        ) : (
+                                          <p className="text-xs text-white/50">No written feedback notes were added with this grade.</p>
                                         )}
 
                                         {currentAssignment.correctedFile && (
-                                          <div className="flex items-center justify-between bg-black/20 border border-white/5 rounded-xl p-3 gap-3">
-                                            <div className="flex items-center gap-2">
-                                              <FileArchive size={15} className="text-yellow-400" />
-                                              <div className="text-left font-mono text-[10px]">
-                                                <span className="block font-bold text-white/90">{currentAssignment.correctedFile.name}</span>
-                                                <span className="text-white/40">{currentAssignment.correctedFile.size} • Graded Annex</span>
+                                          <div className="flex items-center justify-between bg-black/25 border border-white/[0.06] rounded-xl p-3.5 gap-3">
+                                            <div className="flex items-center gap-2.5 min-w-0">
+                                              <FileArchive size={16} className="text-amber-400 shrink-0" />
+                                              <div className="min-w-0">
+                                                <span dir="auto" className="block text-xs font-bold text-white/90 truncate">{currentAssignment.correctedFile.name}</span>
+                                                <span className="text-[10px] text-white/40 font-mono">Annotated Instructor File</span>
                                               </div>
                                             </div>
-                                            <button
-                                              onClick={() => showCustomToast(`Downloading corrected annotated work: ${currentAssignment.correctedFile?.name}`, "success")}
-                                              className="px-3 py-1 bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/20 text-emerald-400 rounded-lg text-[10px] font-bold transition-all cursor-pointer flex items-center gap-1"
-                                            >
-                                              <Download size={11} />
-                                              <span>Download</span>
-                                            </button>
+                                            {currentAssignment.correctedFileUrl && (
+                                              <button
+                                                type="button"
+                                                onClick={() =>
+                                                  downloadProtectedFile(currentAssignment.correctedFileUrl!, currentAssignment.correctedFile!.name)
+                                                    .then(() => showCustomToast(`Downloading: ${currentAssignment.correctedFile!.name}`, "success"))
+                                                    .catch((e: any) => showCustomToast(e?.message || "Failed to download file.", "warning"))
+                                                }
+                                                className="px-3 py-1.5 bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/25 text-emerald-300 rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer shrink-0"
+                                              >
+                                                <Download size={12} />
+                                                <span>Download</span>
+                                              </button>
+                                            )}
                                           </div>
                                         )}
                                       </div>
-                                    )}
-
-                                    {currentAssignment.status === "Under Review" && (
-                                      <div className="bg-amber-950/10 border border-amber-500/20 rounded-2xl p-5 flex items-start gap-3.5 shadow-lg">
+                                    ) : currentAssignment.status === "Under Review" ? (
+                                      <div className="rounded-2xl border border-amber-500/20 bg-amber-950/10 p-5 flex items-start gap-3">
                                         <AlertCircle className="text-amber-400 shrink-0 mt-0.5" size={16} />
                                         <div className="space-y-1">
-                                          <h4 className="text-xs font-bold text-amber-400 uppercase tracking-wider font-sans">Under Assessment</h4>
-                                          <p className="text-xs text-white/60 leading-relaxed font-sans">
-                                            Your coursework is currently being evaluated by the instructor. Grades and detailed annotated critiques will appear here as soon as published.
+                                          <h4 className="text-xs font-bold text-amber-300 uppercase tracking-wider">Under Instructor Review</h4>
+                                          <p className="text-xs text-white/60 leading-relaxed">
+                                            Your submission is currently being reviewed. Your published grade and instructor feedback will appear here once grading is complete.
                                           </p>
                                         </div>
                                       </div>
-                                    )}
+                                    ) : null}
                                   </div>
 
-                                  {/* Right submission panel */}
-                                  <div className="space-y-6">
-                                    <div className="bg-[#08080c] border border-white/[0.06] rounded-2xl p-5 space-y-4 shadow-lg">
-                                      <h3 className="font-sans text-xs font-bold uppercase tracking-wider text-white/40">
-                                        {currentAssignment.status === "Submitted" || currentAssignment.status === "Graded" || currentAssignment.status === "Under Review"
-                                          ? "Submission Logged"
-                                          : "Submit Implementation"
-                                        }
-                                      </h3>
+                                  {/* Right 4 columns: Sections 4 & 5 (Submission Status + Real Submission Form) */}
+                                  <div className="lg:col-span-4 space-y-5">
+                                    {/* SECTION 5: Submission Status Card */}
+                                    <div className="rounded-2xl border border-white/[0.06] bg-[#08080c] p-5 space-y-3.5 shadow-lg">
+                                      <div className="flex items-center justify-between">
+                                        <h3 className="text-xs font-bold uppercase tracking-widest text-white/50">Submission Status</h3>
+                                        {getStatusBadge(currentAssignment.status)}
+                                      </div>
 
-                                      <form onSubmit={handleSubmitSubmission} className="space-y-4 text-xs text-left">
-                                        {/* Drag & Drop Area */}
-                                        <div className="space-y-1.5">
-                                          <label className="block text-[10px] uppercase font-bold tracking-wider text-white/40">Solution File Archive (max 10MB)</label>
-                                          
-                                          {uploadedFileState ? (
-                                            <div className="bg-black/40 border border-white/10 rounded-xl p-3 flex items-center justify-between gap-3">
-                                              <div className="flex items-center gap-2 overflow-hidden">
-                                                {getFileIcon(uploadedFileState.type)}
-                                                <div className="truncate text-left font-mono text-[10px]">
-                                                  <span className="block font-bold text-white/90 truncate max-w-[120px]" title={uploadedFileState.name}>
-                                                    {uploadedFileState.name}
-                                                  </span>
-                                                  <span className="text-white/40">{uploadedFileState.size} • {uploadedFileState.type}</span>
-                                                </div>
+                                      {hasSubmitted ? (
+                                        <div className="space-y-3 text-xs">
+                                          {currentAssignment.submittedAt && (
+                                            <div className="flex items-center justify-between py-2 border-b border-white/[0.05]">
+                                              <span className="text-white/45">Submitted At</span>
+                                              <span className="font-mono text-white/85">
+                                                {new Date(currentAssignment.submittedAt).toLocaleString()}
+                                              </span>
+                                            </div>
+                                          )}
+                                          {currentAssignment.submittedFile && (
+                                            <div className="p-3 rounded-xl bg-white/[0.02] border border-white/[0.06] flex items-center justify-between gap-2">
+                                              <div className="flex items-center gap-2 min-w-0">
+                                                {getFileIcon(currentAssignment.submittedFile.type)}
+                                                <span dir="auto" className="font-semibold text-white/90 truncate" title={currentAssignment.submittedFile.name}>
+                                                  {currentAssignment.submittedFile.name}
+                                                </span>
                                               </div>
-                                              {currentAssignment.status === "Not Submitted" && (
+                                              {currentAssignment.submittedFileUrl && (
                                                 <button
                                                   type="button"
-                                                  onClick={() => setUploadedFileState(null)}
-                                                  className="p-1.5 rounded-lg bg-red-500/10 hover:bg-red-500/20 text-red-400 hover:text-red-300 transition-all cursor-pointer"
+                                                  onClick={() =>
+                                                    downloadProtectedFile(currentAssignment.submittedFileUrl!, currentAssignment.submittedFile!.name)
+                                                      .catch((e: any) => showCustomToast(e?.message || "Failed to download file.", "warning"))
+                                                  }
+                                                  className="p-1.5 rounded-lg bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-300 cursor-pointer shrink-0"
+                                                  title="Download your submitted file"
                                                 >
-                                                  <Trash2 size={13} />
+                                                  <Download size={13} />
                                                 </button>
                                               )}
                                             </div>
-                                          ) : (
-                                            <div
-                                              onDragEnter={handleDrag}
-                                              onDragOver={handleDrag}
-                                              onDragLeave={handleDrag}
-                                              onDrop={handleDrop}
-                                              onClick={() => assignmentFileInputRef.current?.click()}
-                                              className={`border-2 border-dashed rounded-xl p-5 flex flex-col items-center justify-center text-center cursor-pointer transition-all ${
-                                                dragActive 
-                                                  ? "border-indigo-500 bg-indigo-500/5" 
-                                                  : "border-white/10 hover:border-white/25 bg-black/10 hover:bg-black/20"
-                                              }`}
+                                          )}
+                                          {currentAssignment.submittedGithubUrl && (
+                                            <a
+                                              href={currentAssignment.submittedGithubUrl}
+                                              target="_blank"
+                                              rel="noopener noreferrer"
+                                              className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-white/[0.02] border border-white/[0.06] hover:border-indigo-500/30 text-indigo-300"
                                             >
-                                              <input
-                                                type="file"
-                                                ref={assignmentFileInputRef}
-                                                onChange={(e) => {
-                                                  if (e.target.files && e.target.files[0]) {
-                                                    handleFileUpload(e.target.files[0]);
-                                                  }
-                                                }}
-                                                className="hidden"
-                                                disabled={currentAssignment.status !== "Not Submitted"}
-                                              />
-                                              <Upload className="text-indigo-400/80 mb-2" size={20} />
-                                              <span className="font-semibold text-white/90 block mb-1">
-                                                Drag file here or click to browse
+                                              <span className="flex items-center gap-2 truncate">
+                                                <Github size={13} className="shrink-0" />
+                                                <span className="truncate font-mono text-[11px]">{currentAssignment.submittedGithubUrl}</span>
                                               </span>
-                                              <span className="text-[10px] text-white/40 block leading-normal">
-                                                Supports ZIP, PDF, Images, Documents & Source Code
-                                              </span>
+                                              <ExternalLink size={12} className="shrink-0" />
+                                            </a>
+                                          )}
+                                          {currentAssignment.submittedNotes && (
+                                            <div className="p-3 rounded-xl bg-white/[0.02] border border-white/[0.05]">
+                                              <span className="block text-[10px] uppercase font-mono text-white/35 mb-1">Your Notes</span>
+                                              <p dir="auto" className="text-white/75 whitespace-pre-line">{currentAssignment.submittedNotes}</p>
                                             </div>
                                           )}
 
-                                          {/* Uploading progress */}
-                                          {isUploading && (
-                                            <div className="space-y-1 pt-1.5">
-                                              <div className="flex justify-between text-[10px] font-mono text-indigo-400 font-bold">
-                                                <span>Uploading archive...</span>
-                                                <span>{uploadProgress}%</span>
-                                              </div>
-                                              <div className="h-1 w-full bg-white/5 rounded-full overflow-hidden">
-                                                <div 
-                                                  className="h-full bg-indigo-500 transition-all duration-150"
-                                                  style={{ width: `${uploadProgress}%` }}
-                                                />
-                                              </div>
-                                            </div>
-                                          )}
-                                        </div>
-
-                                        {/* GitHub URL input */}
-                                        <div className="space-y-1">
-                                          <label className="block text-[10px] uppercase font-bold tracking-wider text-white/40">GitHub Repository URL</label>
-                                          <div className="relative">
-                                            <Github size={13} className="absolute left-3 top-2.5 text-white/30" />
-                                            <input
-                                              type="text"
-                                              value={githubUrl}
-                                              onChange={(e) => {
-                                                const val = e.target.value;
-                                                setGithubUrl(val);
-                                                if (val.trim() && !validateGitHubUrl(val)) {
-                                                  setGithubError("Please enter a valid GitHub repository URL");
-                                                } else {
-                                                  setGithubError("");
-                                                }
-                                              }}
-                                              placeholder="https://github.com/username/repository"
-                                              disabled={currentAssignment.status !== "Not Submitted"}
-                                              className="w-full bg-[#030304] border border-white/10 rounded-xl pl-9 pr-4 py-2 text-xs text-white placeholder-white/20 focus:outline-none focus:border-indigo-500 disabled:opacity-50"
-                                            />
-                                          </div>
-                                          {githubError && (
-                                            <span className="text-[10px] text-red-400 block">{githubError}</span>
-                                          )}
-                                        </div>
-
-                                        {/* Additional Notes */}
-                                        <div className="space-y-1">
-                                          <label className="block text-[10px] uppercase font-bold tracking-wider text-white/40">Additional Notes</label>
-                                          <textarea
-                                            value={notesText}
-                                            onChange={(e) => setNotesText(e.target.value)}
-                                            rows={3}
-                                            placeholder="Write supplementary explanation or notes for the instructor..."
-                                            disabled={currentAssignment.status !== "Not Submitted"}
-                                            className="w-full bg-[#030304] border border-white/10 rounded-xl px-3 py-2 text-xs text-white placeholder-white/20 focus:outline-none focus:border-indigo-500 font-sans resize-none disabled:opacity-50"
-                                          />
-                                        </div>
-
-                                        {/* Submit CTA */}
-                                        {currentAssignment.status === "Not Submitted" ? (
-                                          <motion.button
-                                            whileTap={{ scale: 0.98 }}
-                                            type="submit"
-                                            className="w-full py-2.5 bg-indigo-600 hover:bg-indigo-500 text-white font-bold rounded-xl text-xs transition-colors shadow-lg shadow-indigo-600/15 flex items-center justify-center gap-1.5 cursor-pointer"
-                                          >
-                                            <CheckSquare size={13} />
-                                            <span>Submit Solution Work</span>
-                                          </motion.button>
-                                        ) : (
-                                          <div className="space-y-2">
-                                            <div className="bg-emerald-950/10 border border-emerald-500/10 rounded-xl p-3 flex items-center gap-2">
-                                              <Check size={14} className="text-emerald-400" />
-                                              <span className="text-emerald-400 font-semibold font-sans">Assignment Locked & Logged</span>
-                                            </div>
+                                          {currentAssignment.status !== "Graded" && !isUnlockingResubmit && (
                                             <button
                                               type="button"
                                               onClick={() => {
-                                                // unlock assignment submission
-                                                const updated = assignments.map((a) => {
-                                                  if (a.id === currentAssignment.id) {
-                                                    return { ...a, status: "Not Submitted" as const };
-                                                  }
-                                                  return a;
-                                                });
-                                                setAssignments(updated);
-                                                showCustomToast("Unlocked assignment details to allow re-submission.", "info");
+                                                setIsUnlockingResubmit(true);
+                                                setAssignmentSubmitSuccess(null);
+                                                setAssignmentSubmitError(null);
                                               }}
-                                              className="w-full py-2 bg-white/5 border border-white/10 hover:bg-white/10 text-white font-bold rounded-xl text-xs transition-all cursor-pointer text-center block font-sans"
+                                              className="w-full py-2.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-white font-bold text-xs transition-all cursor-pointer"
                                             >
-                                              Resubmit Assignment
+                                              Update / Resubmit Work
                                             </button>
+                                          )}
+                                        </div>
+                                      ) : (
+                                        <p className="text-xs text-white/50 leading-relaxed">
+                                          You have not submitted work for this assignment yet. Upload your file or attach a repository link below.
+                                        </p>
+                                      )}
+                                    </div>
+
+                                    {/* SECTION 4: Real Submission Form */}
+                                    {canEditForm && (
+                                      <div className="rounded-2xl border border-white/[0.06] bg-[#08080c] p-5 space-y-4 shadow-lg">
+                                        <div className="flex items-center justify-between">
+                                          <h3 className="text-xs font-bold uppercase tracking-widest text-white/50">
+                                            {isUnlockingResubmit ? "Update Submission" : "Submit Your Work"}
+                                          </h3>
+                                          {isUnlockingResubmit && (
+                                            <button
+                                              type="button"
+                                              onClick={() => setIsUnlockingResubmit(false)}
+                                              className="text-[11px] text-white/45 hover:text-white cursor-pointer"
+                                            >
+                                              Cancel
+                                            </button>
+                                          )}
+                                        </div>
+
+                                        {assignmentSubmitError && (
+                                          <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/25 text-xs text-rose-300 flex items-start gap-2">
+                                            <AlertCircle size={14} className="shrink-0 mt-0.5 text-rose-400" />
+                                            <span>{assignmentSubmitError}</span>
                                           </div>
                                         )}
-                                      </form>
-                                    </div>
+                                        {assignmentSubmitSuccess && (
+                                          <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/25 text-xs text-emerald-300 flex items-start gap-2">
+                                            <CheckCircle2 size={14} className="shrink-0 mt-0.5 text-emerald-400" />
+                                            <span>{assignmentSubmitSuccess}</span>
+                                          </div>
+                                        )}
+
+                                        <form onSubmit={handleSubmitSubmission} className="space-y-4 text-xs">
+                                          <div className="space-y-1.5">
+                                            <label className="block text-[10px] uppercase font-bold tracking-wider text-white/45">
+                                              Solution File (max 25MB)
+                                            </label>
+
+                                            {uploadedFileState ? (
+                                              <div className="bg-black/40 border border-white/10 rounded-xl p-3 flex items-center justify-between gap-2">
+                                                <div className="flex items-center gap-2.5 min-w-0">
+                                                  {getFileIcon(uploadedFileState.type)}
+                                                  <div className="min-w-0">
+                                                    <span dir="auto" className="block text-xs font-bold text-white/90 truncate" title={uploadedFileState.name}>
+                                                      {uploadedFileState.name}
+                                                    </span>
+                                                    <span className="text-[10px] text-white/40 font-mono">
+                                                      {uploadedFileState.size} • {uploadedFileState.type}
+                                                    </span>
+                                                  </div>
+                                                </div>
+                                                <button
+                                                  type="button"
+                                                  onClick={() => {
+                                                    setUploadedFileState(null);
+                                                    setUploadedRawFile(null);
+                                                    if (assignmentFileInputRef.current) assignmentFileInputRef.current.value = "";
+                                                  }}
+                                                  className="p-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 cursor-pointer shrink-0"
+                                                  title="Remove selected file"
+                                                >
+                                                  <Trash2 size={13} />
+                                                </button>
+                                              </div>
+                                            ) : (
+                                              <div
+                                                onDragEnter={handleDrag}
+                                                onDragOver={handleDrag}
+                                                onDragLeave={handleDrag}
+                                                onDrop={handleDrop}
+                                                onClick={() => assignmentFileInputRef.current?.click()}
+                                                className={`border-2 border-dashed rounded-xl p-5 flex flex-col items-center justify-center text-center cursor-pointer transition-all ${
+                                                  dragActive
+                                                    ? "border-indigo-500 bg-indigo-500/10"
+                                                    : "border-white/10 hover:border-white/25 bg-black/20 hover:bg-black/30"
+                                                }`}
+                                              >
+                                                <input
+                                                  type="file"
+                                                  ref={assignmentFileInputRef}
+                                                  onChange={(e) => {
+                                                    if (e.target.files && e.target.files[0]) {
+                                                      handleFileSelect(e.target.files[0]);
+                                                    }
+                                                  }}
+                                                  className="hidden"
+                                                />
+                                                <Upload className="text-indigo-400 mb-2" size={20} />
+                                                <span className="font-semibold text-white/90 block mb-1">
+                                                  Drag file here or click to browse
+                                                </span>
+                                                <span className="text-[10px] text-white/40">
+                                                  ZIP, PDF, Images, Office Docs &amp; Source Code
+                                                </span>
+                                              </div>
+                                            )}
+                                          </div>
+
+                                          <div className="space-y-1">
+                                            <label className="block text-[10px] uppercase font-bold tracking-wider text-white/45">
+                                              GitHub Repository URL (Optional)
+                                            </label>
+                                            <div className="relative">
+                                              <Github size={13} className="absolute left-3 top-2.5 text-white/35" />
+                                              <input
+                                                type="text"
+                                                value={githubUrl}
+                                                onChange={(e) => {
+                                                  const val = e.target.value;
+                                                  setGithubUrl(val);
+                                                  if (val.trim() && !validateGitHubUrl(val)) {
+                                                    setGithubError("Please enter a valid GitHub repository URL");
+                                                  } else {
+                                                    setGithubError("");
+                                                  }
+                                                }}
+                                                placeholder="https://github.com/username/repository"
+                                                className="w-full bg-[#030304] border border-white/10 rounded-xl pl-9 pr-3 py-2 text-xs text-white placeholder-white/25 focus:outline-none focus:border-indigo-500"
+                                              />
+                                            </div>
+                                            {githubError && <span className="text-[10px] text-rose-400 block">{githubError}</span>}
+                                          </div>
+
+                                          <div className="space-y-1">
+                                            <label className="block text-[10px] uppercase font-bold tracking-wider text-white/45">
+                                              Submission Notes (Optional)
+                                            </label>
+                                            <textarea
+                                              dir="auto"
+                                              value={notesText}
+                                              onChange={(e) => setNotesText(e.target.value)}
+                                              rows={3}
+                                              placeholder="Add notes or explanations for your instructor..."
+                                              className="w-full bg-[#030304] border border-white/10 rounded-xl px-3 py-2 text-xs text-white placeholder-white/25 focus:outline-none focus:border-indigo-500 resize-none"
+                                            />
+                                          </div>
+
+                                          <button
+                                            type="submit"
+                                            disabled={isSubmittingAssignment}
+                                            className="w-full py-2.5 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white font-bold rounded-xl text-xs transition-colors shadow-lg shadow-indigo-600/20 flex items-center justify-center gap-2 cursor-pointer"
+                                          >
+                                            <CheckSquare size={14} />
+                                            <span>{isSubmittingAssignment ? "Submitting..." : isUnlockingResubmit ? "Save Resubmission" : "Submit Assignment"}</span>
+                                          </button>
+                                        </form>
+                                      </div>
+                                    )}
                                   </div>
                                 </div>
                               </motion.div>
@@ -5583,8 +5582,17 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                                 {courseAssignments.map((assignment) => (
                                   <motion.div
                                     key={assignment.id}
+                                    role="button"
+                                    tabIndex={0}
+                                    onClick={() => setSelectedAssignmentId(assignment.id)}
+                                    onKeyDown={(e) => {
+                                      if (e.key === "Enter" || e.key === " ") {
+                                        e.preventDefault();
+                                        setSelectedAssignmentId(assignment.id);
+                                      }
+                                    }}
                                     whileHover={{ y: -3, scale: 1.01 }}
-                                    className="bg-[#08080c] border border-white/[0.06] hover:border-white/10 rounded-2xl p-5 flex flex-col justify-between gap-4 shadow-[0_4px_20px_rgba(0,0,0,0.4)] transition-all duration-300 relative overflow-hidden group"
+                                    className="bg-[#08080c] border border-white/[0.06] hover:border-indigo-500/35 rounded-2xl p-5 flex flex-col justify-between gap-4 shadow-[0_4px_20px_rgba(0,0,0,0.4)] transition-all duration-300 relative overflow-hidden group cursor-pointer"
                                   >
                                     {/* Subtle gradient glow */}
                                     <div className="absolute inset-0 bg-gradient-to-tr from-indigo-500/[0.02] to-transparent pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity duration-300" />
@@ -5598,10 +5606,10 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                                       </div>
 
                                       <div className="space-y-1.5">
-                                        <h4 className="font-sans text-sm font-bold text-white tracking-tight leading-snug group-hover:text-indigo-300 transition-colors duration-200">
+                                        <h4 dir="auto" className="font-sans text-sm font-bold text-white tracking-tight leading-snug group-hover:text-indigo-300 transition-colors duration-200">
                                           {assignment.title}
                                         </h4>
-                                        <p className="text-[11px] text-white/40 line-clamp-2 leading-relaxed">
+                                        <p dir="auto" className="text-[11px] text-white/40 line-clamp-2 leading-relaxed">
                                           {assignment.description}
                                         </p>
                                       </div>
@@ -5613,7 +5621,11 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                                         <span>Due: {assignment.dueDate}</span>
                                       </div>
                                       <button
-                                        onClick={() => setSelectedAssignmentId(assignment.id)}
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          setSelectedAssignmentId(assignment.id);
+                                        }}
                                         className="px-3 py-1.5 bg-white/[0.02] border border-white/10 hover:border-white/20 hover:bg-white/[0.05] text-white rounded-lg font-bold text-xs transition-all flex items-center gap-1 cursor-pointer font-sans"
                                       >
                                         <span>Details</span>
@@ -5745,11 +5757,22 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                         );
                       })()}
 
-                      {/* PRIVATE SUPPORT TICKETS TAB (COURSE WORKSPACE) */}
+                      {/* PRIVATE SUPPORT TICKETS TAB (COURSE WORKSPACE — Redesigned Toolbar + Scoped Tickets) */}
                       {courseDetailsTab === "Discussion" && (() => {
                         const courseTickets = supportTickets.filter(
                           (t) => String(t.courseId) === String(selectedCourse.id)
                         );
+                        const normalizedSearch = courseTicketSearch.trim().toLowerCase();
+                        const filteredCourseTickets = courseTickets.filter((t) => {
+                          const matchesStatus =
+                            courseTicketStatusFilter === "All" || t.status === courseTicketStatusFilter;
+                          const matchesSearch =
+                            !normalizedSearch ||
+                            String(t.subject || "").toLowerCase().includes(normalizedSearch) ||
+                            String(t.ticketNumber || "").toLowerCase().includes(normalizedSearch) ||
+                            String(t.teacherName || "").toLowerCase().includes(normalizedSearch);
+                          return matchesStatus && matchesSearch;
+                        });
                         const ticketStatusBadge = (st: string) => {
                           if (st === "Resolved") return "bg-emerald-500/10 text-emerald-400 border-emerald-500/25";
                           if (st === "Closed") return "bg-zinc-500/15 text-zinc-400 border-zinc-500/25";
@@ -5763,37 +5786,76 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                             : null;
 
                         return (
-                          <div className="space-y-6 text-left">
-                            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-white/[0.05] pb-5">
-                              <div className="space-y-1">
-                                <h2 className="font-sans text-xl font-black text-white tracking-tight flex items-center gap-2">
-                                  <MessageSquare className="text-indigo-400" size={20} />
-                                  <span>Course Support Tickets</span>
-                                </h2>
-                                <p className="text-xs text-white/40 font-sans">
-                                  Private one-to-one support channel with your assigned instructor ({selectedCourse.instructor}). Only you, your course teacher, and academy administrators can view these tickets.
-                                </p>
-                              </div>
-
-                              <button
-                                onClick={() => {
-                                  setNewDiscCourseId(String(selectedCourse.id));
-                                  setNewDiscTitle("");
-                                  setNewDiscBody("");
-                                  setNewTicketFile(null);
-                                  setShowCreateDiscussionModal(true);
-                                }}
-                                className="flex items-center gap-1.5 px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl font-bold text-xs transition-all cursor-pointer shadow-lg shadow-indigo-600/20 self-start sm:self-auto"
-                              >
-                                <PlusCircle size={14} />
-                                <span>Open Support Ticket</span>
-                              </button>
+                          <div className="space-y-5 text-left">
+                            {/* Header */}
+                            <div className="space-y-1">
+                              <h2 className="font-sans text-lg sm:text-xl font-extrabold text-white tracking-tight flex items-center gap-2">
+                                <MessageSquare className="text-indigo-400" size={20} />
+                                <span>Course Support Tickets</span>
+                              </h2>
+                              <p className="text-xs text-white/45 font-sans">
+                                Private one-to-one support channel with your assigned instructor ({selectedCourse.instructor}). Only you, your course teacher, and academy administrators can view these tickets.
+                              </p>
                             </div>
+
+                            {/* Redesigned Horizontal Desktop Toolbar: Search + Status Filter + Primary Create Ticket CTA */}
+                            {!selectedCourseTicket && (
+                              <div
+                                data-student-tickets-toolbar="true"
+                                className="flex flex-col md:flex-row items-stretch md:items-center gap-3 p-3.5 rounded-2xl bg-[#08080c] border border-white/[0.06]"
+                              >
+                                <div className="relative flex-1 min-w-0">
+                                  <Search size={14} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-white/35 pointer-events-none" />
+                                  <input
+                                    type="text"
+                                    value={courseTicketSearch}
+                                    onChange={(e) => setCourseTicketSearch(e.target.value)}
+                                    placeholder="Search by subject, ticket # or instructor..."
+                                    className="w-full bg-white/[0.03] border border-white/10 rounded-xl pl-9 pr-3.5 py-2.5 text-xs text-white placeholder-white/35 focus:outline-none focus:border-indigo-500/60 transition-colors"
+                                  />
+                                </div>
+
+                                <div className="flex items-center gap-2.5 shrink-0">
+                                  <div className="relative">
+                                    <Filter size={13} className="absolute left-3 top-1/2 -translate-y-1/2 text-white/40 pointer-events-none" />
+                                    <select
+                                      value={courseTicketStatusFilter}
+                                      onChange={(e) => setCourseTicketStatusFilter(e.target.value)}
+                                      aria-label="Filter tickets by status"
+                                      className="bg-[#0d0d14] border border-white/10 rounded-xl pl-8 pr-7 py-2.5 text-xs font-semibold text-white/85 focus:outline-none focus:border-indigo-500/60 cursor-pointer"
+                                    >
+                                      <option value="All">All Statuses ({courseTickets.length})</option>
+                                      <option value="Open">Open</option>
+                                      <option value="Waiting for Teacher">Waiting for Teacher</option>
+                                      <option value="Waiting for Student">Waiting for Student</option>
+                                      <option value="Resolved">Resolved</option>
+                                      <option value="Closed">Closed</option>
+                                    </select>
+                                  </div>
+
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setNewDiscCourseId(String(selectedCourse.id));
+                                      setNewDiscTitle("");
+                                      setNewDiscBody("");
+                                      setNewTicketFile(null);
+                                      setShowCreateDiscussionModal(true);
+                                    }}
+                                    className="inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-indigo-600 hover:bg-indigo-500 active:scale-[0.98] text-white rounded-xl font-bold text-xs transition-all cursor-pointer shadow-lg shadow-indigo-600/25 whitespace-nowrap"
+                                  >
+                                    <PlusCircle size={15} />
+                                    <span>Open Support Ticket</span>
+                                  </button>
+                                </div>
+                              </div>
+                            )}
 
                             {selectedCourseTicket ? (
                               <div className="space-y-4">
                                 <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 bg-[#08080c] border border-white/[0.06] rounded-2xl p-4">
                                   <button
+                                    type="button"
                                     onClick={() => setActiveTicketDetail(null)}
                                     className="flex items-center gap-2 px-3.5 py-1.5 bg-white/[0.02] hover:bg-white/[0.06] border border-white/10 rounded-xl text-xs font-bold text-white transition-colors cursor-pointer w-fit"
                                   >
@@ -5812,7 +5874,7 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
 
                                 <div className="bg-[#08080c] border border-white/[0.06] rounded-2xl p-5 space-y-4">
                                   <div>
-                                    <h3 className="text-base font-black text-white">{selectedCourseTicket.subject}</h3>
+                                    <h3 dir="auto" className="text-base font-black text-white">{selectedCourseTicket.subject}</h3>
                                     <p className="text-[11px] text-white/40 mt-1">
                                       Assigned Teacher: <span className="text-white/80 font-semibold">{selectedCourseTicket.teacherName}</span>
                                     </p>
@@ -5841,7 +5903,7 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                                               {msg.createdAt ? new Date(msg.createdAt).toLocaleString() : ""}
                                             </span>
                                           </div>
-                                          <p className="text-xs text-white/80 whitespace-pre-wrap leading-relaxed">{msg.message}</p>
+                                          <p dir="auto" className="text-xs text-white/80 whitespace-pre-wrap leading-relaxed">{msg.message}</p>
                                           {msg.attachment && (
                                             <button
                                               type="button"
@@ -5849,7 +5911,7 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                                               className="mt-2.5 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-[11px] text-indigo-300 font-medium cursor-pointer"
                                             >
                                               <Paperclip size={12} />
-                                              <span>{msg.attachment.fileName}</span>
+                                              <span dir="auto">{msg.attachment.fileName}</span>
                                               <Download size={11} />
                                             </button>
                                           )}
@@ -5866,6 +5928,7 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                                   ) : (
                                     <div className="space-y-3">
                                       <textarea
+                                        dir="auto"
                                         rows={3}
                                         value={discussionTabReplyText}
                                         onChange={(e) => setDiscussionTabReplyText(e.target.value)}
@@ -5896,40 +5959,66 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                                   )}
                                 </div>
                               </div>
-                            ) : courseTickets.length > 0 ? (
+                            ) : filteredCourseTickets.length > 0 ? (
                               <div className="grid grid-cols-1 gap-3">
-                                {courseTickets.map((t) => (
+                                {filteredCourseTickets.map((t) => (
                                   <div
                                     key={t.id}
+                                    role="button"
+                                    tabIndex={0}
                                     onClick={() => loadTicketDetail(String(t.id))}
+                                    onKeyDown={(e) => {
+                                      if (e.key === "Enter" || e.key === " ") {
+                                        e.preventDefault();
+                                        loadTicketDetail(String(t.id));
+                                      }
+                                    }}
                                     className="bg-[#08080c] border border-white/[0.06] hover:border-indigo-500/35 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 cursor-pointer transition-all"
                                   >
-                                    <div className="space-y-1.5">
+                                    <div className="space-y-1.5 min-w-0">
                                       <div className="flex flex-wrap items-center gap-2">
                                         <span className="font-mono text-[10px] font-bold text-indigo-400">{t.ticketNumber}</span>
                                         <span className={`px-2 py-0.5 rounded-full text-[9px] font-bold uppercase border ${ticketStatusBadge(t.status)}`}>
                                           {t.status}
                                         </span>
                                       </div>
-                                      <h4 className="text-sm font-bold text-white">{t.subject}</h4>
-                                      <div className="text-[11px] text-white/40 flex items-center gap-2">
+                                      <h4 dir="auto" className="text-sm font-bold text-white truncate">{t.subject}</h4>
+                                      <div className="text-[11px] text-white/45 flex items-center gap-2">
                                         <span>Instructor: {t.teacherName}</span>
                                         <span>•</span>
                                         <span>{t.messageCount || 1} message{(t.messageCount || 1) !== 1 ? "s" : ""}</span>
                                       </div>
                                     </div>
-                                    <span className="px-3.5 py-2 rounded-xl bg-white/[0.03] border border-white/10 text-xs font-bold text-white/80 shrink-0">
+                                    <span className="px-3.5 py-2 rounded-xl bg-white/[0.03] border border-white/10 text-xs font-bold text-white/80 shrink-0 self-start sm:self-center">
                                       Open Ticket
                                     </span>
                                   </div>
                                 ))}
                               </div>
+                            ) : courseTickets.length > 0 ? (
+                              <div className="text-center py-12 border border-dashed border-white/10 rounded-2xl bg-white/[0.01] space-y-3">
+                                <Search size={24} className="mx-auto text-white/25" />
+                                <h4 className="text-sm font-bold text-white">No matching tickets found</h4>
+                                <p className="text-xs text-white/45">
+                                  Try adjusting your search query or status filter.
+                                </p>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setCourseTicketSearch("");
+                                    setCourseTicketStatusFilter("All");
+                                  }}
+                                  className="px-4 py-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/10 text-xs font-bold text-white cursor-pointer"
+                                >
+                                  Clear Filters
+                                </button>
+                              </div>
                             ) : (
-                              <div className="text-center py-14 border border-dashed border-white/10 rounded-2xl bg-white/[0.01] space-y-2">
+                              <div className="text-center py-14 border border-dashed border-white/10 rounded-2xl bg-white/[0.01] space-y-2.5">
                                 <MessageSquare size={26} className="mx-auto text-white/25" />
                                 <h4 className="text-sm font-bold text-white">No support tickets for this course yet</h4>
-                                <p className="text-xs text-white/40 max-w-sm mx-auto">
-                                  Click "Open Support Ticket" to send a private question directly to your course instructor.
+                                <p className="text-xs text-white/45 max-w-sm mx-auto">
+                                  Click "Open Support Ticket" above to send a private question directly to your course instructor.
                                 </p>
                               </div>
                             )}
@@ -5937,186 +6026,281 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                         );
                       })()}
 
-                      {/* FEEDBACK TAB */}
+                      {/* FEEDBACK TAB (Redesigned Real Course Evaluation & Feedback — Zero Hardcoded Recommendations) */}
                       {courseDetailsTab === "Feedback" && (() => {
-                        const isPassed = selectedCourse.progress >= 60;
-                        const finalGrade = selectedCourse.progress >= 90 ? "A" : selectedCourse.progress >= 60 ? "B" : "C";
-                        const totalHours = selectedCourse.totalSessions * 4;
-
-                        let recommendation = {
-                          strengths: "Excellent grasp of concurrent rendering paradigms and performance tuning. Demonstrated exceptional engineering in designing custom hooks and memory leak audits.",
-                          weaknesses: "Could spend a bit more focus on documenting decoupled custom architectures and service-to-service state synchronization flows.",
-                          suggestions: "Deepen understanding of React Server Components (RSC) and study HTTP/3 streaming strategies for complex edge delivery.",
-                          comments: `${profileName || firstName || "Student"} has shown stellar performance throughout the core syllabus. Highly capable of leading complex web engineering projects.`
+                        const fbState = courseFeedbackMap[selectedCourse.id] || {
+                          adminFeedback: [],
+                          studentFeedback: [],
+                          myFeedback: null,
+                          loading: false,
+                          error: null
+                        };
+                        const myEval = fbState.myFeedback;
+                        const academyFeedbackList = fbState.adminFeedback || [];
+                        const ratingLabels: Record<number, string> = {
+                          1: "Needs Improvement",
+                          2: "Below Expectations",
+                          3: "Good",
+                          4: "Very Good",
+                          5: "Excellent"
                         };
 
-                        if (selectedCourse.title.toLowerCase().includes("design")) {
-                          recommendation = {
-                            strengths: "Unparalleled eye for pixel-perfection, Swiss typography principles, and WCAG AA contrast compliance in complex dark layouts.",
-                            weaknesses: "Occasionally spent too much time perfecting micro-interaction timing in early sandbox drafts before establishing baseline wireframes.",
-                            suggestions: "Perfect standard design token automation using Style Dictionary to scale systems across multiple platforms like Android and iOS.",
-                            comments: `A masterclass student. ${profileName || firstName || "Student"}'s ability to maintain a dark design theme with aesthetic harmony and high usability is phenomenal.`
-                          };
-                        } else if (selectedCourse.title.toLowerCase().includes("learning") || selectedCourse.title.toLowerCase().includes("machine")) {
-                          recommendation = {
-                            strengths: "Strong theoretical foundations in linear algebra and basic matrix operations.",
-                            weaknesses: "Lack of active session participation and practical coding lab hand-ins so far.",
-                            suggestions: "Allocate dedicated hours to step-by-step linear regression foundations and coding gradient descent algorithms from scratch.",
-                            comments: "Must prioritize syllabus lectures and homework submissions. With consistent attendance, has high potential to grasp advanced deep learning models."
-                          };
-                        }
-
                         return (
-                          <div className="space-y-8 text-left">
-                            <div className="space-y-1">
-                              <h2 className="font-sans text-xl font-black text-white">Course Evaluation & Feedback</h2>
-                              <p className="text-xs text-white/40">Review your final course grades, instructor recommendations, and graduation credentials.</p>
+                          <div data-student-feedback-redesign="true" className="space-y-6 text-left">
+                            {/* Section 1: Header & Course Academic Summary */}
+                            <div className="rounded-2xl border border-white/[0.06] bg-[#08080c] p-5 sm:p-6 flex flex-col md:flex-row md:items-center justify-between gap-4">
+                              <div className="space-y-1">
+                                <h2 className="font-sans text-lg sm:text-xl font-extrabold text-white">
+                                  Course Evaluation &amp; Feedback
+                                </h2>
+                                <p className="text-xs text-white/45">
+                                  Share your honest evaluation of {selectedCourse.title}, review official academy notes, and access your graduation certificate.
+                                </p>
+                              </div>
+                              <div className="flex flex-wrap items-center gap-3 shrink-0">
+                                <div className="px-3.5 py-2 rounded-xl bg-white/[0.03] border border-white/[0.06] text-xs">
+                                  <span className="text-white/40 mr-1.5">Progress:</span>
+                                  <strong className="font-mono text-emerald-400">{selectedCourse.progress}%</strong>
+                                </div>
+                                <div className="px-3.5 py-2 rounded-xl bg-white/[0.03] border border-white/[0.06] text-xs">
+                                  <span className="text-white/40 mr-1.5">Term:</span>
+                                  <strong className="text-white/85">{selectedCourse.startDate} – {selectedCourse.endDate}</strong>
+                                </div>
+                              </div>
                             </div>
 
-                            {/* FINAL REPORT CARD */}
-                            <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-                              {/* Left / Main Details */}
-                              <div className="lg:col-span-2 bg-[#08080c] border border-white/[0.06] rounded-2xl p-6 space-y-6 shadow-md relative overflow-hidden">
-                                <div className="absolute top-0 right-0 w-32 h-32 bg-indigo-500/5 rounded-full blur-2xl pointer-events-none" />
-                                
-                                <div className="border-b border-white/[0.05] pb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                                  <div>
-                                    <span className="text-[10px] text-indigo-400 font-mono font-bold uppercase tracking-wider">Academic Report</span>
-                                    <h3 className="font-sans text-base font-black text-white leading-snug mt-0.5">
-                                      {selectedCourse.title}
-                                    </h3>
+                            {fbState.error && (
+                              <div className="p-4 rounded-2xl bg-rose-500/10 border border-rose-500/20 flex items-center justify-between gap-3 text-xs text-rose-300">
+                                <div className="flex items-center gap-2">
+                                  <AlertCircle size={15} className="text-rose-400 shrink-0" />
+                                  <span>{fbState.error}</span>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => loadCourseFeedback(selectedCourse.id)}
+                                  className="px-3 py-1.5 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 font-bold cursor-pointer"
+                                >
+                                  Retry
+                                </button>
+                              </div>
+                            )}
+
+                            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+                              {/* Section 2: Student Course Evaluation Form (or Submitted State with Duplicate Prevention) */}
+                              <div className="lg:col-span-7 rounded-2xl border border-white/[0.06] bg-[#08080c] p-5 sm:p-6 space-y-5 shadow-lg">
+                                <div className="flex items-center justify-between border-b border-white/[0.05] pb-3.5">
+                                  <h3 className="text-xs font-bold uppercase tracking-widest text-white/55 flex items-center gap-2">
+                                    <Star size={14} className="text-amber-400" />
+                                    <span>Your Course Evaluation</span>
+                                  </h3>
+                                  {myEval && (
+                                    <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/25 text-[10px] font-bold text-emerald-400">
+                                      Submitted
+                                    </span>
+                                  )}
+                                </div>
+
+                                {fbState.loading ? (
+                                  <div className="py-10 text-center text-xs text-white/45">
+                                    Loading course evaluation status...
                                   </div>
-                                  <div className="flex items-center gap-2 self-start sm:self-auto">
-                                    <span className="text-[10px] text-white/30 uppercase font-bold tracking-widest font-mono">Status:</span>
-                                    {isPassed ? (
-                                      <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-wider bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 shadow-lg shadow-emerald-500/2">
-                                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                                        Passed
-                                      </span>
-                                    ) : (
-                                      <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-wider bg-rose-500/10 text-rose-400 border border-rose-500/20 shadow-lg shadow-rose-500/2">
-                                        <span className="w-1.5 h-1.5 rounded-full bg-rose-400" />
-                                        Failed
-                                      </span>
+                                ) : myEval ? (
+                                  <div className="space-y-4">
+                                    <div className="p-4 rounded-xl bg-emerald-500/[0.06] border border-emerald-500/20 flex items-start gap-3">
+                                      <CheckCircle2 size={18} className="text-emerald-400 shrink-0 mt-0.5" />
+                                      <div className="space-y-1">
+                                        <p className="text-xs font-bold text-emerald-300">
+                                          Thank you! Your evaluation for this course has been recorded.
+                                        </p>
+                                        <p className="text-[11px] text-white/55">
+                                          Each enrolled student can submit one evaluation per course.
+                                        </p>
+                                      </div>
+                                    </div>
+
+                                    <div className="p-4 rounded-xl bg-white/[0.02] border border-white/[0.06] space-y-3">
+                                      {myEval.rating ? (
+                                        <div className="flex items-center gap-1.5">
+                                          {[1, 2, 3, 4, 5].map((star) => (
+                                            <Star
+                                              key={star}
+                                              size={16}
+                                              className={
+                                                star <= Number(myEval.rating)
+                                                  ? "text-amber-400 fill-amber-400"
+                                                  : "text-white/15"
+                                              }
+                                            />
+                                          ))}
+                                          <span className="text-xs font-mono font-bold text-amber-300 ml-1">
+                                            {myEval.rating} / 5
+                                          </span>
+                                        </div>
+                                      ) : null}
+                                      {myEval.title && (
+                                        <h4 dir="auto" className="text-sm font-bold text-white">{myEval.title}</h4>
+                                      )}
+                                      <p dir="auto" className="text-xs text-white/75 leading-relaxed whitespace-pre-line">
+                                        {myEval.content}
+                                      </p>
+                                      {myEval.createdAt && (
+                                        <span className="block text-[10px] font-mono text-white/35">
+                                          Submitted on {new Date(myEval.createdAt).toLocaleString()}
+                                        </span>
+                                      )}
+                                    </div>
+                                  </div>
+                                ) : (
+                                  <form onSubmit={(e) => handleSubmitCourseFeedback(e, selectedCourse.id)} className="space-y-4">
+                                    {feedbackError && (
+                                      <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/25 text-xs text-rose-300 flex items-center gap-2">
+                                        <AlertCircle size={14} className="text-rose-400 shrink-0" />
+                                        <span>{feedbackError}</span>
+                                      </div>
                                     )}
-                                  </div>
-                                </div>
+                                    {feedbackSuccess && (
+                                      <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/25 text-xs text-emerald-300 flex items-center gap-2">
+                                        <CheckCircle2 size={14} className="text-emerald-400 shrink-0" />
+                                        <span>{feedbackSuccess}</span>
+                                      </div>
+                                    )}
 
-                                <div className="grid grid-cols-2 sm:grid-cols-3 gap-4">
-                                  <div className="space-y-1">
-                                    <span className="text-[9px] text-white/30 uppercase tracking-wider font-bold block font-mono">Start Date</span>
-                                    <p className="text-xs font-semibold text-white/80">{selectedCourse.startDate}</p>
-                                  </div>
-                                  <div className="space-y-1">
-                                    <span className="text-[9px] text-white/30 uppercase tracking-wider font-bold block font-mono">End Date</span>
-                                    <p className="text-xs font-semibold text-white/80">{selectedCourse.endDate}</p>
-                                  </div>
-                                  <div className="space-y-1 col-span-2 sm:col-span-1">
-                                    <span className="text-[9px] text-white/30 uppercase tracking-wider font-bold block font-mono">Total Duration</span>
-                                    <p className="text-xs font-semibold text-white/80">{totalHours} Academic Hours</p>
-                                  </div>
-                                </div>
+                                    <div className="space-y-2">
+                                      <label className="block text-[11px] font-bold uppercase tracking-wider text-white/50">
+                                        Overall Rating <span className="text-rose-400">*</span>
+                                      </label>
+                                      <div className="flex flex-wrap items-center gap-2">
+                                        {[1, 2, 3, 4, 5].map((star) => (
+                                          <button
+                                            key={star}
+                                            type="button"
+                                            onClick={() => {
+                                              setFeedbackRating(star);
+                                              setFeedbackError(null);
+                                            }}
+                                            aria-label={`Rate ${star} out of 5`}
+                                            className={`p-2 rounded-xl border transition-all cursor-pointer ${
+                                              star <= feedbackRating
+                                                ? "bg-amber-500/15 border-amber-500/35 text-amber-400"
+                                                : "bg-white/[0.02] border-white/10 text-white/30 hover:text-amber-300 hover:border-amber-500/25"
+                                            }`}
+                                          >
+                                            <Star
+                                              size={18}
+                                              className={star <= feedbackRating ? "fill-amber-400" : ""}
+                                            />
+                                          </button>
+                                        ))}
+                                        {feedbackRating > 0 && (
+                                          <span className="text-xs font-semibold text-amber-300 ml-1">
+                                            {feedbackRating}/5 — {ratingLabels[feedbackRating]}
+                                          </span>
+                                        )}
+                                      </div>
+                                    </div>
+
+                                    <div className="space-y-1.5">
+                                      <label className="block text-[11px] font-bold uppercase tracking-wider text-white/50">
+                                        Headline (Optional)
+                                      </label>
+                                      <input
+                                        dir="auto"
+                                        type="text"
+                                        value={feedbackTitle}
+                                        onChange={(e) => setFeedbackTitle(e.target.value)}
+                                        placeholder="Summarize your course experience..."
+                                        className="w-full bg-white/[0.03] border border-white/10 rounded-xl px-3.5 py-2.5 text-xs text-white placeholder-white/30 focus:outline-none focus:border-indigo-500/60"
+                                      />
+                                    </div>
+
+                                    <div className="space-y-1.5">
+                                      <label className="block text-[11px] font-bold uppercase tracking-wider text-white/50">
+                                        Written Feedback <span className="text-rose-400">*</span>
+                                      </label>
+                                      <textarea
+                                        dir="auto"
+                                        rows={4}
+                                        value={feedbackText}
+                                        onChange={(e) => {
+                                          setFeedbackText(e.target.value);
+                                          if (feedbackError) setFeedbackError(null);
+                                        }}
+                                        placeholder="Share what worked well, what could be improved, and feedback on instruction and materials..."
+                                        className="w-full bg-white/[0.03] border border-white/10 rounded-xl p-3.5 text-xs text-white placeholder-white/30 focus:outline-none focus:border-indigo-500/60 resize-none"
+                                      />
+                                    </div>
+
+                                    <button
+                                      type="submit"
+                                      disabled={isSubmittingFeedback}
+                                      className="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-bold inline-flex items-center gap-2 shadow-lg shadow-indigo-600/20 transition-all cursor-pointer"
+                                    >
+                                      <Send size={13} />
+                                      <span>{isSubmittingFeedback ? "Submitting..." : "Submit Course Evaluation"}</span>
+                                    </button>
+                                  </form>
+                                )}
                               </div>
 
-                              {/* Right / Circular Score Indicator */}
-                              <div className="bg-[#08080c] border border-white/[0.06] rounded-2xl p-6 flex flex-col items-center justify-center text-center shadow-md relative">
-                                <span className="absolute top-3 left-4 text-[9px] text-white/30 uppercase tracking-wider font-bold font-mono">Final Grade</span>
-                                
-                                <div className="relative flex items-center justify-center h-28 w-28 mt-2">
-                                  {/* Dynamic visual ring */}
-                                  <svg className="absolute inset-0 w-full h-full -rotate-90">
-                                    <circle
-                                      cx="56"
-                                      cy="56"
-                                      r="48"
-                                      className="stroke-white/[0.04] stroke-[6] fill-none"
-                                    />
-                                    <circle
-                                      cx="56"
-                                      cy="56"
-                                      r="48"
-                                      className={`stroke-[6] fill-none transition-all duration-1000 ${
-                                        finalGrade === "A" 
-                                          ? "stroke-emerald-400" 
-                                          : finalGrade === "B" 
-                                          ? "stroke-indigo-400" 
-                                          : "stroke-rose-400"
-                                      }`}
-                                      strokeDasharray={2 * Math.PI * 48}
-                                      strokeDashoffset={2 * Math.PI * 48 * (1 - (selectedCourse.progress / 100))}
-                                    />
-                                  </svg>
-                                  <div className="flex flex-col items-center justify-center">
-                                    <span className="text-4xl font-mono font-black text-white tracking-tight">
-                                      {finalGrade}
-                                    </span>
-                                    <span className="text-[10px] text-white/40 font-mono mt-0.5">
-                                      Score: {selectedCourse.progress}%
-                                    </span>
-                                  </div>
+                              {/* Section 3: Official Academy & Instructor Feedback from Real Database */}
+                              <div className="lg:col-span-5 rounded-2xl border border-white/[0.06] bg-white/[0.02] p-5 sm:p-6 space-y-4">
+                                <div className="flex items-center justify-between border-b border-white/[0.05] pb-3.5">
+                                  <h3 className="text-xs font-bold uppercase tracking-widest text-white/55 flex items-center gap-2">
+                                    <Award size={14} className="text-indigo-400" />
+                                    <span>Academy &amp; Instructor Notes</span>
+                                  </h3>
+                                  <span className="text-[10px] font-mono text-white/40">
+                                    {academyFeedbackList.length} Record{academyFeedbackList.length !== 1 ? "s" : ""}
+                                  </span>
                                 </div>
+
+                                {fbState.loading ? (
+                                  <p className="text-xs text-white/45 py-6 text-center">Loading academy feedback...</p>
+                                ) : academyFeedbackList.length > 0 ? (
+                                  <div className="space-y-3">
+                                    {academyFeedbackList.map((fb: any) => (
+                                      <div
+                                        key={fb.id}
+                                        className="p-4 rounded-xl bg-[#08080c] border border-white/[0.06] space-y-2"
+                                      >
+                                        <div className="flex items-center justify-between gap-2">
+                                          <span className="text-xs font-bold text-indigo-300">
+                                            {fb.authorName || "Academy Staff"}
+                                          </span>
+                                          {fb.createdAt && (
+                                            <span className="text-[10px] font-mono text-white/35">
+                                              {new Date(fb.createdAt).toLocaleDateString()}
+                                            </span>
+                                          )}
+                                        </div>
+                                        {fb.title && (
+                                          <h4 dir="auto" className="text-xs font-bold text-white">{fb.title}</h4>
+                                        )}
+                                        <p dir="auto" className="text-xs text-white/70 leading-relaxed whitespace-pre-line">
+                                          {fb.content}
+                                        </p>
+                                      </div>
+                                    ))}
+                                  </div>
+                                ) : (
+                                  <div className="py-8 px-4 rounded-xl border border-dashed border-white/10 bg-[#08080c] text-center space-y-1.5">
+                                    <MessageSquare size={20} className="mx-auto text-white/25" />
+                                    <p className="text-xs font-semibold text-white/65">No academy feedback published yet</p>
+                                    <p className="text-[11px] text-white/40">
+                                      Official instructor or academy evaluation notes for this course will appear here when posted.
+                                    </p>
+                                  </div>
+                                )}
                               </div>
                             </div>
 
-                            {/* INSTRUCTOR RECOMMENDATIONS CARD */}
-                            <div className="bg-[#08080c] border border-white/[0.06] rounded-2xl p-6 space-y-5 shadow-md text-left font-sans">
-                              <div className="border-b border-white/[0.04] pb-3 flex items-center gap-2">
-                                <Award className="text-indigo-400" size={18} />
-                                <h3 className="font-sans text-sm font-bold text-white uppercase tracking-wider">
-                                  Instructor's Performance Recommendation
-                                </h3>
-                              </div>
-
-                              <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                                <div className="space-y-4">
-                                  <div className="space-y-1.5">
-                                    <span className="inline-flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-emerald-400 bg-emerald-500/5 px-2 py-0.5 rounded border border-emerald-500/10 font-mono">
-                                      Primary Strengths
-                                    </span>
-                                    <p className="text-xs text-white/70 leading-relaxed font-sans font-medium pl-1">
-                                      {recommendation.strengths}
-                                    </p>
-                                  </div>
-
-                                  <div className="space-y-1.5">
-                                    <span className="inline-flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-rose-400 bg-rose-500/5 px-2 py-0.5 rounded border border-rose-500/10 font-mono">
-                                      Identified Weaknesses
-                                    </span>
-                                    <p className="text-xs text-white/70 leading-relaxed font-sans font-medium pl-1">
-                                      {recommendation.weaknesses}
-                                    </p>
-                                  </div>
-                                </div>
-
-                                <div className="space-y-4">
-                                  <div className="space-y-1.5">
-                                    <span className="inline-flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-indigo-400 bg-indigo-500/5 px-2 py-0.5 rounded border border-indigo-500/10 font-mono">
-                                      Future Learning Pathway
-                                    </span>
-                                    <p className="text-xs text-white/70 leading-relaxed font-sans font-medium pl-1">
-                                      {recommendation.suggestions}
-                                    </p>
-                                  </div>
-
-                                  <div className="space-y-1.5">
-                                    <span className="inline-flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-amber-400 bg-amber-500/5 px-2 py-0.5 rounded border border-amber-500/10 font-mono">
-                                      Overall Academic Comments
-                                    </span>
-                                    <p className="text-xs text-white/60 italic leading-relaxed font-sans font-medium pl-1">
-                                      "{recommendation.comments}"
-                                    </p>
-                                  </div>
-                                </div>
-                              </div>
-                            </div>
-
-                            {/* GRADUATION CERTIFICATE BLOCK */}
+                            {/* Section 4: Graduation Certificate */}
                             <div className="space-y-4 font-sans">
                               <div className="flex items-center justify-between border-b border-white/[0.05] pb-2">
-                                <h3 className="font-sans text-xs font-bold text-white/40 uppercase tracking-widest">
+                                <h3 className="font-sans text-xs font-bold text-white/45 uppercase tracking-widest">
                                   Graduation Certificate
                                 </h3>
-                                <span className="text-[10px] text-white/30 font-mono font-medium">Verified Credential</span>
+                                <span className="text-[10px] text-white/35 font-mono font-medium">Verified Credential</span>
                               </div>
 
                               <CertificateCard course={selectedCourse} showCustomToast={showCustomToast} />
@@ -6278,6 +6462,113 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                     </motion.div>
                   </AnimatePresence>
                 </div>
+
+                {/* Live Classroom Join Modal (Shared by Overview & Schedule tabs; closes on backdrop click & Escape) */}
+                <AnimatePresence>
+                  {activeJoinSession && (
+                    <motion.div
+                      initial={{ opacity: 0 }}
+                      animate={{ opacity: 1 }}
+                      exit={{ opacity: 0 }}
+                      onClick={() => setActiveJoinSession(null)}
+                      className="fixed inset-0 z-[10000] flex items-center justify-center p-4 bg-black/80 backdrop-blur-md"
+                    >
+                      <motion.div
+                        initial={{ scale: 0.95, y: 20, opacity: 0 }}
+                        animate={{ scale: 1, y: 0, opacity: 1 }}
+                        exit={{ scale: 0.95, y: 15, opacity: 0 }}
+                        transition={{ type: "spring", duration: 0.35 }}
+                        onClick={(e) => e.stopPropagation()}
+                        className="relative w-full max-w-md p-6 bg-[#0a0a0f] border border-white/10 rounded-3xl shadow-2xl space-y-6 text-left overflow-hidden font-sans"
+                      >
+                        <div className="flex items-center justify-between border-b border-white/[0.06] pb-4">
+                          <div className="flex items-center gap-2.5">
+                            <div className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
+                            <h3 className="font-sans text-xs font-extrabold text-white uppercase tracking-widest">
+                              Live Classroom Connection
+                            </h3>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setActiveJoinSession(null)}
+                            className="text-white/40 hover:text-white hover:bg-white/5 p-1.5 rounded-xl transition-all cursor-pointer"
+                          >
+                            <X size={16} />
+                          </button>
+                        </div>
+
+                        <div className="space-y-4">
+                          <div className="space-y-1">
+                            <span className="text-[10px] text-indigo-400 font-bold uppercase tracking-widest">
+                              Session {activeJoinSession.sessionNum} Live Link
+                            </span>
+                            <h4 dir="auto" className="font-sans text-base font-black text-white leading-snug">
+                              {activeJoinSession.topic}
+                            </h4>
+                          </div>
+
+                          <div className="grid grid-cols-2 gap-3 text-xs">
+                            <div className="p-3 rounded-2xl bg-white/[0.02] border border-white/[0.04] space-y-1">
+                              <span className="block text-[9px] text-white/35 uppercase tracking-wider font-bold">Platform</span>
+                              <span className="font-bold text-white">{activeJoinSession.meetingPlatform || "Online Classroom"}</span>
+                            </div>
+                            <div className="p-3 rounded-2xl bg-white/[0.02] border border-white/[0.04] space-y-1">
+                              <span className="block text-[9px] text-white/35 uppercase tracking-wider font-bold">Instructor</span>
+                              <span className="font-bold text-white truncate block">{selectedCourse.instructor}</span>
+                            </div>
+                          </div>
+
+                          <div className="p-3 rounded-2xl bg-white/[0.02] border border-white/[0.04] space-y-1 text-xs">
+                            <span className="block text-[9px] text-white/35 uppercase tracking-wider font-bold">Scheduled Time</span>
+                            <span className="font-bold text-white font-mono">
+                              {activeJoinSession.date} @ {activeJoinSession.time}
+                            </span>
+                          </div>
+
+                          {activeJoinSession.meetingLink ? (
+                            <div className="p-3.5 rounded-2xl bg-white/[0.02] border border-white/[0.04] space-y-2">
+                              <span className="block text-[9px] text-white/35 uppercase tracking-wider font-bold">Access Link URL</span>
+                              <div className="flex items-center gap-2 bg-[#050508] border border-white/10 rounded-xl px-3 py-2">
+                                <span className="text-xs font-mono text-white/75 select-all truncate flex-1">
+                                  {activeJoinSession.meetingLink}
+                                </span>
+                              </div>
+                            </div>
+                          ) : (
+                            <div className="p-3.5 rounded-2xl bg-amber-500/10 border border-amber-500/20 text-xs text-amber-200">
+                              No direct classroom URL has been attached by the instructor yet.
+                            </div>
+                          )}
+                        </div>
+
+                        {activeJoinSession.meetingLink && (
+                          <div className="grid grid-cols-2 gap-3 pt-2">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                navigator.clipboard.writeText(activeJoinSession.meetingLink!);
+                                showCustomToast("Meeting link copied successfully.", "success");
+                              }}
+                              className="py-3 bg-white/[0.02] hover:bg-white/[0.06] border border-white/10 text-white font-bold text-xs rounded-xl flex items-center justify-center gap-2 transition-all cursor-pointer"
+                            >
+                              <Copy size={13} />
+                              <span>Copy Link</span>
+                            </button>
+                            <a
+                              href={activeJoinSession.meetingLink}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="py-3 bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs rounded-xl flex items-center justify-center gap-2 shadow-lg shadow-indigo-600/20 transition-all cursor-pointer"
+                            >
+                              <ExternalLink size={13} />
+                              <span>Join Meeting</span>
+                            </a>
+                          </div>
+                        )}
+                      </motion.div>
+                    </motion.div>
+                  )}
+                </AnimatePresence>
               </div>
             );
           })()}

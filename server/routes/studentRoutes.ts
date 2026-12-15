@@ -705,41 +705,60 @@ router.post("/assignments/:id/submit", verifyStudentSubmissionEligibility, handl
     const isLate = assignment.due_date && new Date(assignment.due_date) < new Date();
     const submissionStatus = isLate ? "Late" : "Submitted";
 
-    const subId = `sub-${crypto.randomBytes(8).toString("hex")}`;
+    const [existingSubs]: [any[], any] = await query(
+      "SELECT id FROM assignment_submissions WHERE assignment_id = ? AND student_id = ? LIMIT 1",
+      [assignmentId, studentId]
+    );
+    const subId = existingSubs.length > 0 ? existingSubs[0].id : `sub-${crypto.randomBytes(8).toString("hex")}`;
     const file = req.file;
 
     // Insert or update submission
-    await query(`
-      INSERT INTO assignment_submissions
-      (id, assignment_id, student_id, github_url, notes, status, submitted_file_name, submitted_file_path, submitted_file_size, submitted_file_type, submitted_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())
-      ON DUPLICATE KEY UPDATE
-        github_url = VALUES(github_url),
-        notes = VALUES(notes),
-        status = VALUES(status),
-        submitted_file_name = COALESCE(VALUES(submitted_file_name), submitted_file_name),
-        submitted_file_path = COALESCE(VALUES(submitted_file_path), submitted_file_path),
-        submitted_file_size = COALESCE(VALUES(submitted_file_size), submitted_file_size),
-        submitted_file_type = COALESCE(VALUES(submitted_file_type), submitted_file_type),
-        submitted_at = NOW()
-    `, [
-      subId,
-      assignmentId,
-      studentId,
-      githubUrl || null,
-      notes || null,
-      submissionStatus,
-      file ? file.originalname : null,
-      file ? `/uploads/submissions/${file.filename}` : null,
-      file ? `${Math.round(file.size / 1024)} KB` : null,
-      file ? file.mimetype : null
-    ]);
+    if (existingSubs.length > 0) {
+      await query(`
+        UPDATE assignment_submissions
+        SET github_url = ?,
+            notes = ?,
+            status = ?,
+            submitted_file_name = COALESCE(?, submitted_file_name),
+            submitted_file_path = COALESCE(?, submitted_file_path),
+            submitted_file_size = COALESCE(?, submitted_file_size),
+            submitted_file_type = COALESCE(?, submitted_file_type),
+            submitted_at = NOW()
+        WHERE id = ?
+      `, [
+        githubUrl || null,
+        notes || null,
+        submissionStatus,
+        file ? file.originalname : null,
+        file ? `/uploads/submissions/${file.filename}` : null,
+        file ? `${Math.round(file.size / 1024)} KB` : null,
+        file ? file.mimetype : null,
+        subId
+      ]);
+    } else {
+      await query(`
+        INSERT INTO assignment_submissions
+        (id, assignment_id, student_id, github_url, notes, status, submitted_file_name, submitted_file_path, submitted_file_size, submitted_file_type, submitted_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())
+      `, [
+        subId,
+        assignmentId,
+        studentId,
+        githubUrl || null,
+        notes || null,
+        submissionStatus,
+        file ? file.originalname : null,
+        file ? `/uploads/submissions/${file.filename}` : null,
+        file ? `${Math.round(file.size / 1024)} KB` : null,
+        file ? file.mimetype : null
+      ]);
+    }
 
     // Log in submission history
     await query(`
       INSERT INTO submission_history (submission_id, changed_by, notes)
-      VALUES (?, ?, 'Assignment submitted by student')
-    `, [subId, studentId]);
+      VALUES (?, ?, ?)
+    `, [subId, studentId, existingSubs.length > 0 ? "Assignment resubmitted by student" : "Assignment submitted by student"]);
 
     // Notify assigned teacher
     if (assignment.teacher_id) {
@@ -1000,11 +1019,16 @@ router.get("/courses/:id/feedback", async (req: Request, res: Response) => {
       ORDER BY created_at DESC
     `, [courseId]);
 
+    const studentFeedbackRows = rows.filter((r: any) => r.feedbackType === "student");
+    const myFeedback =
+      studentFeedbackRows.find((r: any) => String(r.authorId) === String(studentId)) || null;
+
     return res.json({
       success: true,
       data: {
         adminFeedback: rows.filter((r: any) => r.feedbackType === "admin"),
-        studentFeedback: rows.filter((r: any) => r.feedbackType === "student")
+        studentFeedback: studentFeedbackRows,
+        myFeedback
       }
     });
   } catch (err: any) {
@@ -1032,6 +1056,17 @@ router.post("/courses/:id/feedback", async (req: Request, res: Response) => {
     );
     if (enr.length === 0) {
       return res.status(403).json({ success: false, error: { code: "ENROLLMENT_NOT_APPROVED", message: "Only students with approved enrollment can submit feedback for this course." } });
+    }
+
+    const [existingFeedback]: [any[], any] = await query(
+      "SELECT id FROM course_feedback WHERE course_id = ? AND author_id = ? AND feedback_type = 'student' AND deleted_at IS NULL LIMIT 1",
+      [courseId, studentId]
+    );
+    if (existingFeedback.length > 0) {
+      return res.status(409).json({
+        success: false,
+        error: { code: "ALREADY_SUBMITTED", message: "You have already submitted an evaluation for this course." }
+      });
     }
 
     const feedbackId = `fb-${Date.now()}-${crypto.randomBytes(3).toString("hex")}`;
