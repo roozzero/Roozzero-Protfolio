@@ -1,4 +1,5 @@
 import React, { useState } from "react";
+import { createPortal } from "react-dom";
 import { motion, AnimatePresence } from "motion/react";
 import {
   FileText, Award, MessageSquare, FolderOpen, Sliders, CheckCircle2,
@@ -77,6 +78,7 @@ export default function LmsTab({
 
   // Resource Upload state
   const [showAddResourceModal, setShowAddResourceModal] = useState(false);
+  const [showDiscardResourceConfirm, setShowDiscardResourceConfirm] = useState(false);
   const [resourceTitle, setResourceTitle] = useState("");
   const [resourceCourseId, setResourceCourseId] = useState("");
   const [resourceDescription, setResourceDescription] = useState("");
@@ -85,6 +87,49 @@ export default function LmsTab({
   const [resourceVisibility, setResourceVisibility] = useState<"Visible" | "Hidden">("Visible");
   const [isUploadingResource, setIsUploadingResource] = useState(false);
   const [resourceUploadError, setResourceUploadError] = useState<string | null>(null);
+
+  const hasUnsavedResourceChanges =
+    resourceTitle.trim() !== "" ||
+    resourceDescription.trim() !== "" ||
+    resourceExternalUrl.trim() !== "" ||
+    Boolean(resourceUploadFile) ||
+    resourceVisibility !== "Visible";
+
+  const resetAndCloseResourceModal = () => {
+    setShowDiscardResourceConfirm(false);
+    setShowAddResourceModal(false);
+    setResourceTitle("");
+    setResourceDescription("");
+    setResourceExternalUrl("");
+    setResourceUploadFile(null);
+    setResourceVisibility("Visible");
+    setResourceUploadError(null);
+  };
+
+  const handleAttemptCloseResourceModal = () => {
+    if (isUploadingResource) return;
+    if (hasUnsavedResourceChanges) {
+      setShowDiscardResourceConfirm(true);
+      return;
+    }
+    resetAndCloseResourceModal();
+  };
+
+  React.useEffect(() => {
+    if (!showAddResourceModal) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        if (showDiscardResourceConfirm) {
+          setShowDiscardResourceConfirm(false);
+        } else {
+          handleAttemptCloseResourceModal();
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [showAddResourceModal, showDiscardResourceConfirm, hasUnsavedResourceChanges, isUploadingResource]);
 
   // Admin Assignments Modal & Submissions state
   const [selectedAssignmentModal, setSelectedAssignmentModal] = useState<any | null>(null);
@@ -615,16 +660,71 @@ export default function LmsTab({
       </AnimatePresence>
 
       {/* Add Resource Modal */}
-      <AnimatePresence>
-        {showAddResourceModal && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm">
+      {typeof document !== "undefined" &&
+        createPortal(
+          <AnimatePresence>
+            {showAddResourceModal && (
+              <motion.div
+                key="admin-lms-add-resource-backdrop"
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                transition={{ duration: 0.14 }}
+                data-add-resource-modal="true"
+                onClick={(e) => {
+                  if (e.target === e.currentTarget) {
+                    handleAttemptCloseResourceModal();
+                  }
+                }}
+                className="fixed inset-0 z-[120] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm"
+              >
             <motion.div
               initial={{ opacity: 0, scale: 0.95 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.95 }}
-              className="w-full max-w-lg bg-[#090a0d] border border-white/10 rounded-2xl p-6 space-y-4"
+              transition={{ duration: 0.16 }}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-lg bg-[#090a0d] border border-white/10 rounded-2xl p-6 space-y-4 shadow-2xl max-h-[90vh] overflow-y-auto"
             >
-              <h3 className="text-sm font-bold text-white">Upload Curriculum Resource</h3>
+              <div className="flex items-center justify-between border-b border-white/[0.06] pb-3">
+                <h3 className="text-sm font-bold text-white">Upload Curriculum Resource</h3>
+                <button
+                  type="button"
+                  aria-label="Close Add Resource modal"
+                  onClick={handleAttemptCloseResourceModal}
+                  className="p-1 rounded-lg text-white/45 hover:text-white hover:bg-white/[0.06] transition-colors cursor-pointer"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+
+              {showDiscardResourceConfirm && (
+                <div
+                  data-unsaved-confirm="true"
+                  className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/30 space-y-2.5 text-xs"
+                >
+                  <p className="text-amber-200 font-semibold">
+                    You have unsaved resource details. Discard changes and close?
+                  </p>
+                  <div className="flex items-center justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowDiscardResourceConfirm(false)}
+                      className="px-3 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-white text-xs font-bold cursor-pointer"
+                    >
+                      Keep Editing
+                    </button>
+                    <button
+                      type="button"
+                      onClick={resetAndCloseResourceModal}
+                      className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold cursor-pointer"
+                    >
+                      Discard &amp; Close
+                    </button>
+                  </div>
+                </div>
+              )}
+
               <form onSubmit={handleCreateResource} className="space-y-3">
                 {resourceUploadError && (
                   <div className="p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/25 text-rose-300 text-xs">
@@ -707,7 +807,7 @@ export default function LmsTab({
                 <div className="flex justify-end gap-2 pt-3">
                   <button
                     type="button"
-                    onClick={() => setShowAddResourceModal(false)}
+                    onClick={handleAttemptCloseResourceModal}
                     className="px-4 py-2 text-xs text-white/60 hover:text-white cursor-pointer"
                   >
                     Cancel
@@ -717,14 +817,16 @@ export default function LmsTab({
                     disabled={isUploadingResource}
                     className="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-bold rounded-xl cursor-pointer"
                   >
-                    {isUploadingResource ? "Uploading..." : "Upload Resource"}
+                    {isUploadingResource ? "Uploading..." : "Add Resource"}
                   </button>
                 </div>
               </form>
             </motion.div>
-          </div>
+              </motion.div>
+            )}
+          </AnimatePresence>,
+          document.body
         )}
-      </AnimatePresence>
 
       {/* Admin Create / Edit Assignment Modal */}
       <AnimatePresence>

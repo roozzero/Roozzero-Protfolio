@@ -1,4 +1,5 @@
 import React, { useEffect } from "react";
+import { createPortal } from "react-dom";
 import { motion, AnimatePresence } from "motion/react";
 import { CheckCircle2, AlertCircle, X } from "lucide-react";
 
@@ -27,7 +28,9 @@ export default function SaveConfirmationToast({
     return () => window.clearTimeout(timer);
   }, [toast, durationMs, onDismiss]);
 
-  return (
+  if (typeof document === "undefined") return null;
+
+  return createPortal(
     <div
       className="fixed top-6 left-1/2 -translate-x-1/2 z-[10000] pointer-events-none px-4 w-full max-w-md flex justify-center"
       role="status"
@@ -62,13 +65,14 @@ export default function SaveConfirmationToast({
               type="button"
               aria-label="Dismiss notification"
               onClick={onDismiss}
-              className="p-1 rounded-lg text-white/45 hover:text-white hover:bg-white/10 transition-colors cursor-pointer shrink-0"
+              className="p-1 rounded-lg opacity-65 hover:opacity-100 hover:bg-white/10 transition-all cursor-pointer shrink-0"
             >
               <X size={14} />
             </button>
           </motion.div>
         )}
       </AnimatePresence>
-    </div>
+    </div>,
+    document.body
   );
 }

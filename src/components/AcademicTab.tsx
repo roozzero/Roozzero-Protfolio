@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from "react";
+import { createPortal } from "react-dom";
 import { motion, AnimatePresence } from "motion/react";
 import { 
   Plus, Edit2, Trash2, Check, X, Shield, BookOpen, Clock, Users, Award, 
@@ -24,6 +25,7 @@ import {
   filterResourcesList,
   getResourceIconBadge
 } from "./common/ResourceFilterBar";
+import CourseWorkspaceTitle from "./common/CourseWorkspaceTitle";
 
 interface AcademicTabProps {
   courses: any[];
@@ -351,11 +353,19 @@ export default function AcademicTab({
 
   // Course Resource Modal State
   const [showResourceModal, setShowResourceModal] = useState(false);
+  const [showDiscardResourceConfirm, setShowDiscardResourceConfirm] = useState(false);
   const [editingResourceId, setEditingResourceId] = useState<string | null>(null);
   const [resourceModalAlert, setResourceModalAlert] = useState<{ type: "error" | "success"; text: string } | null>(null);
   const [isSavingResource, setIsSavingResource] = useState(false);
   const [resourceFile, setResourceFile] = useState<File | null>(null);
   const [resourceForm, setResourceForm] = useState({
+    title: "",
+    description: "",
+    externalUrl: "",
+    fileType: "pdf",
+    visibility: "Visible"
+  });
+  const [resourceInitialSnapshot, setResourceInitialSnapshot] = useState({
     title: "",
     description: "",
     externalUrl: "",
@@ -798,31 +808,77 @@ export default function AcademicTab({
   };
 
   // --- COURSE RESOURCES HANDLERS ---
-  const handleOpenAddResource = () => {
-    setEditingResourceId(null);
-    setResourceModalAlert(null);
+  const hasUnsavedResourceChanges =
+    Boolean(resourceFile) ||
+    resourceForm.title.trim() !== resourceInitialSnapshot.title.trim() ||
+    resourceForm.description.trim() !== resourceInitialSnapshot.description.trim() ||
+    resourceForm.externalUrl.trim() !== resourceInitialSnapshot.externalUrl.trim() ||
+    resourceForm.fileType !== resourceInitialSnapshot.fileType ||
+    resourceForm.visibility !== resourceInitialSnapshot.visibility;
+
+  const forceCloseResourceModal = () => {
+    setShowDiscardResourceConfirm(false);
+    setShowResourceModal(false);
     setResourceFile(null);
-    setResourceForm({
+    setResourceModalAlert(null);
+  };
+
+  const handleAttemptCloseResourceModal = () => {
+    if (isSavingResource) return;
+    if (hasUnsavedResourceChanges) {
+      setShowDiscardResourceConfirm(true);
+      return;
+    }
+    forceCloseResourceModal();
+  };
+
+  useEffect(() => {
+    if (!showResourceModal) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        if (showDiscardResourceConfirm) {
+          setShowDiscardResourceConfirm(false);
+        } else {
+          handleAttemptCloseResourceModal();
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [showResourceModal, showDiscardResourceConfirm, hasUnsavedResourceChanges, isSavingResource]);
+
+  const handleOpenAddResource = () => {
+    const emptyState = {
       title: "",
       description: "",
       externalUrl: "",
       fileType: "pdf",
       visibility: "Visible"
-    });
+    };
+    setEditingResourceId(null);
+    setResourceModalAlert(null);
+    setResourceFile(null);
+    setShowDiscardResourceConfirm(false);
+    setResourceForm(emptyState);
+    setResourceInitialSnapshot(emptyState);
     setShowResourceModal(true);
   };
 
   const handleOpenEditResource = (resItem: any) => {
-    setEditingResourceId(resItem.id);
-    setResourceModalAlert(null);
-    setResourceFile(null);
-    setResourceForm({
+    const initialState = {
       title: resItem.title || "",
       description: resItem.description || "",
       externalUrl: resItem.externalUrl || "",
       fileType: resItem.fileType || "pdf",
       visibility: resItem.visibility || "Visible"
-    });
+    };
+    setEditingResourceId(resItem.id);
+    setResourceModalAlert(null);
+    setResourceFile(null);
+    setShowDiscardResourceConfirm(false);
+    setResourceForm(initialState);
+    setResourceInitialSnapshot(initialState);
     setShowResourceModal(true);
   };
 
@@ -1234,66 +1290,70 @@ export default function AcademicTab({
       {/* If Course Workspace is Open */}
       {selectedCourseId && currentCourse ? (
         <div className="space-y-6 animate-fade-in">
-          {/* Top Breadcrumb & Actions Bar */}
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-5 rounded-3xl bg-[#08080c] border border-white/[0.06] backdrop-blur-md">
-            <div className="flex items-center gap-4">
+          {/* Top Breadcrumb, Title & Actions Bar */}
+          <div className="flex flex-col gap-4 p-5 rounded-3xl bg-[#08080c] border border-white/[0.06] backdrop-blur-md">
+            <div className="flex flex-wrap items-center justify-between gap-3">
               <button
                 onClick={() => setSelectedCourseId(null)}
-                className="p-2.5 rounded-2xl bg-white/[0.02] border border-white/10 text-white/60 hover:text-white hover:bg-white/[0.06] transition-all cursor-pointer flex items-center gap-2 text-xs font-bold"
+                className="p-2.5 rounded-2xl bg-white/[0.02] border border-white/10 text-white/60 hover:text-white hover:bg-white/[0.06] transition-all cursor-pointer flex items-center gap-2 text-xs font-bold shrink-0"
               >
                 <ArrowLeft size={14} />
                 <span>Back to Catalog</span>
               </button>
-              <div>
-                <div className="flex items-center gap-2">
-                  <span className="font-mono text-[10px] text-indigo-400 font-bold bg-indigo-500/10 border border-indigo-500/20 px-2 py-0.5 rounded-full">
-                    {currentCourse.code}
-                  </span>
-                  <span
-                    className={`text-[9px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full ${
-                      currentCourse.isPublished || currentCourse.status === "Published"
-                        ? "bg-emerald-500/15 text-emerald-400 border border-emerald-500/30"
-                        : "bg-white/[0.04] text-white/50 border border-white/10"
-                    }`}
-                  >
-                    {currentCourse.isPublished || currentCourse.status === "Published" ? "Published" : (currentCourse.status || "Draft")}
-                  </span>
-                </div>
-                <h2 dir="auto" className="text-lg sm:text-xl font-black text-white mt-1">
-                  {currentCourse.title || currentCourse.courseName}
-                </h2>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  onClick={() => loadSelectedCourseDetail(selectedCourseId)}
+                  className="p-2.5 rounded-xl bg-white/[0.02] border border-white/10 text-white/60 hover:text-white transition-all cursor-pointer"
+                  title="Refresh Course Data"
+                >
+                  <RefreshCw size={14} className={isLoadingDetail ? "animate-spin" : ""} />
+                </button>
+                <button
+                  onClick={() => handleOpenAddSession(selectedCourseId)}
+                  className="px-3.5 py-2 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/30 text-emerald-300 text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Calendar size={13} />
+                  <span>+ Schedule Session</span>
+                </button>
+                <button
+                  onClick={(e) => handleOpenSyllabusModal(currentCourse, e)}
+                  className="px-3.5 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-white text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Layers size={13} className="text-indigo-400" />
+                  <span>Manage Syllabus</span>
+                </button>
+                <button
+                  onClick={() => handleOpenEditCourse(currentCourse)}
+                  className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold transition-all flex items-center gap-1.5 shadow-md shadow-indigo-600/20 cursor-pointer"
+                >
+                  <Edit2 size={13} />
+                  <span>Edit Course Settings</span>
+                </button>
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                onClick={() => loadSelectedCourseDetail(selectedCourseId)}
-                className="p-2.5 rounded-xl bg-white/[0.02] border border-white/10 text-white/60 hover:text-white transition-all cursor-pointer"
-                title="Refresh Course Data"
-              >
-                <RefreshCw size={14} className={isLoadingDetail ? "animate-spin" : ""} />
-              </button>
-              <button
-                onClick={() => handleOpenAddSession(selectedCourseId)}
-                className="px-3.5 py-2 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/30 text-emerald-300 text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer"
-              >
-                <Calendar size={13} />
-                <span>+ Schedule Session</span>
-              </button>
-              <button
-                onClick={(e) => handleOpenSyllabusModal(currentCourse, e)}
-                className="px-3.5 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-white text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer"
-              >
-                <Layers size={13} className="text-indigo-400" />
-                <span>Manage Syllabus</span>
-              </button>
-              <button
-                onClick={() => handleOpenEditCourse(currentCourse)}
-                className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold transition-all flex items-center gap-1.5 shadow-md shadow-indigo-600/20 cursor-pointer"
-              >
-                <Edit2 size={13} />
-                <span>Edit Course Settings</span>
-              </button>
+            <div className="pt-3 border-t border-white/[0.05]">
+              <CourseWorkspaceTitle
+                as="h2"
+                title={currentCourse.title || currentCourse.courseName}
+                badges={
+                  <>
+                    <span className="font-mono text-[10px] text-indigo-400 font-bold bg-indigo-500/10 border border-indigo-500/20 px-2.5 py-0.5 rounded-full">
+                      {currentCourse.code}
+                    </span>
+                    <span
+                      className={`text-[10px] font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-full ${
+                        currentCourse.isPublished || currentCourse.status === "Published"
+                          ? "bg-emerald-500/15 text-emerald-400 border border-emerald-500/30"
+                          : "bg-white/[0.04] text-white/50 border border-white/10"
+                      }`}
+                    >
+                      {currentCourse.isPublished || currentCourse.status === "Published" ? "Published" : (currentCourse.status || "Draft")}
+                    </span>
+                  </>
+                }
+              />
             </div>
           </div>
 
@@ -3544,13 +3604,30 @@ export default function AcademicTab({
       </AnimatePresence>
 
       {/* COURSE RESOURCE MODAL (ADD / EDIT) */}
-      <AnimatePresence>
-        {showResourceModal && (
-          <div className="fixed inset-0 bg-black/85 backdrop-blur-md flex items-center justify-center z-50 p-4">
+      {typeof document !== "undefined" &&
+        createPortal(
+          <AnimatePresence>
+            {showResourceModal && (
+              <motion.div
+                key="admin-course-resource-modal-backdrop"
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                transition={{ duration: 0.14 }}
+                data-add-resource-modal="true"
+                onClick={(e) => {
+                  if (e.target === e.currentTarget) {
+                    handleAttemptCloseResourceModal();
+                  }
+                }}
+                className="fixed inset-0 bg-black/85 backdrop-blur-md flex items-center justify-center z-[120] p-4"
+              >
             <motion.div
               initial={{ opacity: 0, scale: 0.95 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.95 }}
+              transition={{ duration: 0.16 }}
+              onClick={(e) => e.stopPropagation()}
               className="w-full max-w-lg bg-[#0d0d12] border border-white/10 rounded-3xl p-6 text-left space-y-4 shadow-2xl max-h-[90vh] overflow-y-auto"
             >
               <div className="flex justify-between items-center border-b border-white/[0.05] pb-3">
@@ -3563,10 +3640,42 @@ export default function AcademicTab({
                     Upload a learning material file or attach an external resource URL.
                   </p>
                 </div>
-                <button onClick={() => setShowResourceModal(false)} className="text-white/40 hover:text-white cursor-pointer">
+                <button
+                  type="button"
+                  aria-label="Close Add Resource modal"
+                  onClick={handleAttemptCloseResourceModal}
+                  className="p-1 rounded-lg text-white/40 hover:text-white hover:bg-white/[0.06] cursor-pointer"
+                >
                   <X size={16} />
                 </button>
               </div>
+
+              {showDiscardResourceConfirm && (
+                <div
+                  data-unsaved-confirm="true"
+                  className="p-3.5 rounded-2xl bg-amber-500/10 border border-amber-500/30 space-y-2.5 text-xs"
+                >
+                  <p className="text-amber-200 font-semibold">
+                    You have unsaved resource changes. Discard them and close?
+                  </p>
+                  <div className="flex items-center justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowDiscardResourceConfirm(false)}
+                      className="px-3 py-1.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] text-white text-xs font-bold cursor-pointer"
+                    >
+                      Keep Editing
+                    </button>
+                    <button
+                      type="button"
+                      onClick={forceCloseResourceModal}
+                      className="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold cursor-pointer"
+                    >
+                      Discard &amp; Close
+                    </button>
+                  </div>
+                </div>
+              )}
 
               {resourceModalAlert && (
                 <div className="p-3 rounded-xl border bg-rose-500/10 border-rose-500/30 text-rose-300 text-xs flex items-center gap-2">
@@ -3658,7 +3767,7 @@ export default function AcademicTab({
                 <div className="pt-3 border-t border-white/[0.05] flex justify-end gap-2">
                   <button
                     type="button"
-                    onClick={() => setShowResourceModal(false)}
+                    onClick={handleAttemptCloseResourceModal}
                     className="px-4 py-2 rounded-xl bg-white/[0.04] text-white/60 hover:text-white text-xs font-bold cursor-pointer"
                   >
                     Cancel
@@ -3674,9 +3783,11 @@ export default function AcademicTab({
                 </div>
               </form>
             </motion.div>
-          </div>
+              </motion.div>
+            )}
+          </AnimatePresence>,
+          document.body
         )}
-      </AnimatePresence>
 
       {/* COURSE ASSIGNMENT MODAL (CREATE / EDIT) */}
       <AnimatePresence>

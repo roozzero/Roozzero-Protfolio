@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from "react";
+import { createPortal } from "react-dom";
 import { motion, AnimatePresence } from "motion/react";
 import {
   LayoutDashboard, BookOpen, Users, Calendar, Award, MessageSquare,
@@ -27,6 +28,7 @@ import ResourcesSection from "./common/ResourcesSection";
 import AssignmentsSection from "./common/AssignmentsSection";
 import AssignmentSubmissionsModal from "./common/AssignmentSubmissionsModal";
 import SaveConfirmationToast, { SaveToastPayload } from "./common/SaveConfirmationToast";
+import CourseWorkspaceTitle from "./common/CourseWorkspaceTitle";
 
 interface TeacherDashboardProps {
   currentUser?: any;
@@ -869,14 +871,49 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
     }
   };
 
-  // Standalone Resources tab: Upload / Edit / Delete Resource for Teacher's Assigned Courses
-  const handleOpenGlobalResourceModal = (existing?: any) => {
+  const [showDiscardGlobalResourceConfirm, setShowDiscardGlobalResourceConfirm] = useState(false);
+
+  const hasUnsavedGlobalResourceChanges =
+    Boolean(globalResourceFile) ||
+    globalResourceForm.title.trim() !== (editingGlobalResource?.title || "").trim() ||
+    globalResourceForm.description.trim() !== (editingGlobalResource?.description || "").trim() ||
+    globalResourceForm.externalUrl.trim() !== (editingGlobalResource?.externalUrl || "").trim();
+
+  const handleAttemptCloseGlobalResourceModal = () => {
+    if (isSavingGlobalResource) return;
+    if (hasUnsavedGlobalResourceChanges) {
+      setShowDiscardGlobalResourceConfirm(true);
+      return;
+    }
+    setShowDiscardGlobalResourceConfirm(false);
+    setShowGlobalResourceModal(false);
+  };
+
+  useEffect(() => {
+    if (!showGlobalResourceModal) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        if (showDiscardGlobalResourceConfirm) {
+          setShowDiscardGlobalResourceConfirm(false);
+        } else {
+          handleAttemptCloseGlobalResourceModal();
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [showGlobalResourceModal, showDiscardGlobalResourceConfirm, hasUnsavedGlobalResourceChanges, isSavingGlobalResource]);
+
+  // Unified Teacher Resource Modal: Upload / Edit / Delete Resource for Teacher's Assigned Courses
+  const handleOpenGlobalResourceModal = (existing?: any, presetCourseId?: string) => {
     setGlobalResourceError(null);
     setGlobalResourceFile(null);
+    setShowDiscardGlobalResourceConfirm(false);
     if (existing) {
       setEditingGlobalResource(existing);
       setGlobalResourceForm({
-        courseId: String(existing.courseId || courses[0]?.id || ""),
+        courseId: String(existing.courseId || presetCourseId || courses[0]?.id || ""),
         title: existing.title || "",
         description: existing.description || "",
         externalUrl: existing.externalUrl || "",
@@ -886,7 +923,7 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
     } else {
       setEditingGlobalResource(null);
       setGlobalResourceForm({
-        courseId: String(courses[0]?.id || ""),
+        courseId: String(presetCourseId || selectedCourseId || courses[0]?.id || ""),
         title: "",
         description: "",
         externalUrl: "",
@@ -2770,37 +2807,40 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
                     <div className="space-y-6 animate-fade-in">
                       {/* Back Navigation & Course Header */}
                       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-white/[0.06]">
-                        <div className="flex items-center gap-3">
+                        <div className="flex items-center gap-3 min-w-0">
                           <button
                             type="button"
                             onClick={() => setSelectedCourseId(null)}
-                            className="p-2.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-white/80 hover:text-white transition-all cursor-pointer flex items-center gap-1.5 text-xs font-bold"
+                            className="p-2.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-white/80 hover:text-white transition-all cursor-pointer flex items-center gap-1.5 text-xs font-bold shrink-0"
                           >
                             <ArrowLeft size={14} />
                             <span>All Courses</span>
                           </button>
-                          <div>
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span className="text-[10px] font-mono uppercase px-2 py-0.5 rounded-full bg-indigo-500/15 text-indigo-300 border border-indigo-500/30 font-bold">
-                                {activeCourse.code || "CRS"}
-                              </span>
-                              <span className={`text-[10px] font-mono uppercase px-2 py-0.5 rounded-full border font-bold ${
-                                isRejectedCourse
-                                  ? "bg-rose-500/15 text-rose-300 border-rose-500/35"
-                                  : !isCourseApproved
-                                    ? "bg-amber-500/15 text-amber-300 border-amber-500/35"
-                                    : "bg-emerald-500/15 text-emerald-400 border-emerald-500/30"
-                              }`}>
-                                {isRejectedCourse ? "Rejected" : !isCourseApproved ? "Pending Approval" : (activeCourse.status || "Approved")}
-                              </span>
-                              {pendingSyllabusRev && (
-                                <span className="text-[10px] font-mono uppercase px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/35 font-bold">
-                                  Syllabus Update Pending
+                          <CourseWorkspaceTitle
+                            as="h3"
+                            title={activeCourse.title}
+                            badges={
+                              <>
+                                <span className="text-[10px] font-mono uppercase px-2 py-0.5 rounded-full bg-indigo-500/15 text-indigo-300 border border-indigo-500/30 font-bold">
+                                  {activeCourse.code || "CRS"}
                                 </span>
-                              )}
-                            </div>
-                            <h3 className="text-lg font-extrabold text-white mt-1">{activeCourse.title}</h3>
-                          </div>
+                                <span className={`text-[10px] font-mono uppercase px-2 py-0.5 rounded-full border font-bold ${
+                                  isRejectedCourse
+                                    ? "bg-rose-500/15 text-rose-300 border-rose-500/35"
+                                    : !isCourseApproved
+                                      ? "bg-amber-500/15 text-amber-300 border-amber-500/35"
+                                      : "bg-emerald-500/15 text-emerald-400 border-emerald-500/30"
+                                }`}>
+                                  {isRejectedCourse ? "Rejected" : !isCourseApproved ? "Pending Approval" : (activeCourse.status || "Approved")}
+                                </span>
+                                {pendingSyllabusRev && (
+                                  <span className="text-[10px] font-mono uppercase px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/35 font-bold">
+                                    Syllabus Update Pending
+                                  </span>
+                                )}
+                              </>
+                            }
+                          />
                         </div>
 
                         <div className="flex flex-wrap items-center gap-2">
@@ -3389,131 +3429,14 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
                           loading={isLoadingWorkspace}
                           error={resourcesLoadError}
                           onRetry={() => loadCourseWorkspace(activeCourse.id)}
+                          onCreateClick={() => handleOpenGlobalResourceModal(undefined, String(activeCourse.id))}
+                          createLabel="Add Resource"
                           onDownload={(res) =>
                             handleDownloadProtected(res.downloadUrl || res.fileUrl || "", res.fileName || res.title)
                           }
-                          onEdit={(res) => handleStartEditWsResource(res)}
+                          onEdit={(res) => handleOpenGlobalResourceModal(res, String(activeCourse.id))}
                           onDelete={(res) => handleWsDeleteResource(res.id)}
                           emptyMessage="No learning resources attached to this course yet."
-                          topSlot={
-                            <form onSubmit={handleWsCreateResource} className="p-5 rounded-2xl bg-[#08080c] border border-white/[0.06] space-y-3.5 text-left">
-                              <div className="flex items-center justify-between gap-2">
-                                <h4 className="text-xs font-bold uppercase tracking-wider text-indigo-300 flex items-center gap-2">
-                                  <Upload size={14} />
-                                  <span>{editingWsResourceId ? "Edit Course Resource" : "Upload Course Resource"}</span>
-                                </h4>
-                                {editingWsResourceId && (
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setEditingWsResourceId(null);
-                                      setWsResourceFile(null);
-                                      setWsResourceForm({
-                                        title: "",
-                                        externalUrl: "",
-                                        fileType: "pdf",
-                                        category: "Course Material",
-                                        visibility: "Visible",
-                                        description: ""
-                                      });
-                                    }}
-                                    className="text-[11px] font-bold text-white/55 hover:text-white cursor-pointer"
-                                  >
-                                    Cancel Edit
-                                  </button>
-                                )}
-                              </div>
-
-                              <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
-                                <input
-                                  type="text"
-                                  dir="auto"
-                                  required
-                                  placeholder="Resource Title (e.g. Week 2 Slides or برنامه امتحانات) *"
-                                  value={wsResourceForm.title}
-                                  onChange={(e) => setWsResourceForm((prev) => ({ ...prev, title: e.target.value }))}
-                                  className="bg-black/40 border border-white/10 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-indigo-500"
-                                />
-                                <select
-                                  value={wsResourceForm.fileType}
-                                  onChange={(e) => setWsResourceForm((prev) => ({ ...prev, fileType: e.target.value }))}
-                                  className="bg-zinc-900 border border-white/10 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-indigo-500"
-                                >
-                                  <option value="pdf">PDF Document</option>
-                                  <option value="doc">Word / Document</option>
-                                  <option value="slides">PowerPoint / Slides</option>
-                                  <option value="excel">Excel / Spreadsheet</option>
-                                  <option value="image">Diagram / Image</option>
-                                  <option value="video">Video Lecture</option>
-                                  <option value="audio">Audio Recording</option>
-                                  <option value="archive">ZIP / Archive</option>
-                                  <option value="code">Code / Exercise</option>
-                                  <option value="link">External Link</option>
-                                </select>
-                                <select
-                                  value={wsResourceForm.visibility}
-                                  onChange={(e) => setWsResourceForm((prev) => ({ ...prev, visibility: e.target.value }))}
-                                  className="bg-zinc-900 border border-white/10 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-indigo-500"
-                                >
-                                  <option value="Visible">Visible to Enrolled Students</option>
-                                  <option value="Hidden">Hidden (Draft / Instructor Only)</option>
-                                </select>
-                              </div>
-
-                              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
-                                <label className="flex items-center justify-between gap-2 bg-black/40 border border-dashed border-indigo-500/40 hover:border-indigo-400 rounded-xl px-3.5 py-2 text-white/80 cursor-pointer">
-                                  <span className="flex items-center gap-2 min-w-0">
-                                    <Upload size={14} className="text-indigo-400 shrink-0" />
-                                    <span dir="auto" className="truncate">
-                                      {wsResourceFile
-                                        ? wsResourceFile.name
-                                        : editingWsResourceId
-                                          ? "Upload Replacement File (Optional)"
-                                          : "Upload File from Computer (PDF, Word, PPT, Excel, ZIP, Media...)"}
-                                    </span>
-                                  </span>
-                                  <input
-                                    type="file"
-                                    className="hidden"
-                                    accept=".pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.zip,.rar,.7z,.tar,.gz,.txt,.md,.csv,.jpg,.jpeg,.png,.webp,.gif,.svg,.mp4,.webm,.mov,.mp3,.wav,.ogg,.m4a,.js,.ts,.py,.html,.css,.json"
-                                    onChange={(e) => setWsResourceFile(e.target.files?.[0] || null)}
-                                  />
-                                </label>
-                                <div className="relative">
-                                  <Link2 size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-white/35" />
-                                  <input
-                                    type="url"
-                                    placeholder="Optional External Resource URL (https://...)"
-                                    value={wsResourceForm.externalUrl}
-                                    onChange={(e) => setWsResourceForm((prev) => ({ ...prev, externalUrl: e.target.value }))}
-                                    className="w-full bg-black/40 border border-white/10 rounded-xl pl-9 pr-3 py-2 text-white focus:outline-none focus:border-indigo-500"
-                                  />
-                                </div>
-                              </div>
-
-                              <div className="flex flex-col sm:flex-row gap-3 text-xs">
-                                <input
-                                  type="text"
-                                  dir="auto"
-                                  placeholder="Short description or learning notes (optional)..."
-                                  value={wsResourceForm.description}
-                                  onChange={(e) => setWsResourceForm((prev) => ({ ...prev, description: e.target.value }))}
-                                  className="flex-1 bg-black/40 border border-white/10 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-indigo-500"
-                                />
-                                <button
-                                  type="submit"
-                                  disabled={isSavingWsResource}
-                                  className="px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold cursor-pointer disabled:opacity-50 shrink-0"
-                                >
-                                  {isSavingWsResource
-                                    ? "Saving..."
-                                    : editingWsResourceId
-                                      ? "Update Resource"
-                                      : "Upload Resource"}
-                                </button>
-                              </div>
-                            </form>
-                          }
                         />
                       )}
 
@@ -4415,7 +4338,7 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
               error={resourcesLoadError}
               onRetry={loadTeacherData}
               onCreateClick={courses.length > 0 ? () => handleOpenGlobalResourceModal() : undefined}
-              createLabel="Upload Resource"
+              createLabel="Add Resource"
               onDownload={(res) =>
                 handleDownloadProtected(res.downloadUrl || res.fileUrl || "", res.fileName || res.title)
               }
@@ -5698,29 +5621,77 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
         onNotify={(msg, type) => showToast(msg, type || "success")}
       />
 
-      {/* STANDALONE TEACHER RESOURCE UPLOAD / EDIT MODAL */}
-      <AnimatePresence>
-        {showGlobalResourceModal && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm">
+      {/* UNIFIED TEACHER RESOURCE UPLOAD / EDIT MODAL (Backdrop Click + Escape + Unsaved Guard) */}
+      {typeof document !== "undefined" &&
+        createPortal(
+          <AnimatePresence>
+            {showGlobalResourceModal && (
+              <motion.div
+                key="teacher-resource-modal-backdrop"
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                transition={{ duration: 0.14 }}
+                data-add-resource-modal="true"
+                onClick={(e) => {
+                  if (e.target === e.currentTarget) {
+                    handleAttemptCloseGlobalResourceModal();
+                  }
+                }}
+                className="fixed inset-0 z-[120] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm"
+              >
             <motion.div
               initial={{ opacity: 0, scale: 0.95 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.95 }}
-              className="w-full max-w-lg bg-[#090a0d] border border-white/10 rounded-2xl p-6 space-y-4 shadow-2xl text-left font-sans"
+              transition={{ duration: 0.16 }}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-lg bg-[#090a0d] border border-white/10 rounded-2xl p-6 space-y-4 shadow-2xl text-left font-sans max-h-[90vh] overflow-y-auto"
             >
               <div className="flex items-center justify-between border-b border-white/[0.08] pb-3">
                 <h3 className="text-sm font-bold text-white flex items-center gap-2">
                   <Upload size={16} className="text-indigo-400" />
-                  <span>{editingGlobalResource ? "Edit Course Resource" : "Upload Course Resource"}</span>
+                  <span>{editingGlobalResource ? "Edit Course Resource" : "Add Course Resource"}</span>
                 </h3>
                 <button
                   type="button"
-                  onClick={() => setShowGlobalResourceModal(false)}
-                  className="text-white/40 hover:text-white cursor-pointer"
+                  aria-label="Close Add Resource modal"
+                  onClick={handleAttemptCloseGlobalResourceModal}
+                  className="p-1 rounded-lg text-white/40 hover:text-white hover:bg-white/[0.06] cursor-pointer"
                 >
                   <X size={16} />
                 </button>
               </div>
+
+              {showDiscardGlobalResourceConfirm && (
+                <div
+                  data-unsaved-confirm="true"
+                  className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/30 space-y-2.5 text-xs"
+                >
+                  <p className="text-amber-200 font-semibold">
+                    You have unsaved resource changes. Discard them and close?
+                  </p>
+                  <div className="flex items-center justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowDiscardGlobalResourceConfirm(false)}
+                      className="px-3 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-white text-xs font-bold cursor-pointer"
+                    >
+                      Keep Editing
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowDiscardGlobalResourceConfirm(false);
+                        setShowGlobalResourceModal(false);
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold cursor-pointer"
+                    >
+                      Discard &amp; Close
+                    </button>
+                  </div>
+                </div>
+              )}
 
               <form onSubmit={handleSaveGlobalResource} className="space-y-3 text-xs">
                 {globalResourceError && (
@@ -5838,7 +5809,7 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
                 <div className="flex justify-end gap-2 pt-3 border-t border-white/[0.06]">
                   <button
                     type="button"
-                    onClick={() => setShowGlobalResourceModal(false)}
+                    onClick={handleAttemptCloseGlobalResourceModal}
                     className="px-4 py-2 rounded-xl text-xs text-white/60 hover:text-white cursor-pointer"
                   >
                     Cancel
@@ -5851,15 +5822,17 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
                     {isSavingGlobalResource
                       ? "Saving..."
                       : editingGlobalResource
-                        ? "Update Resource"
-                        : "Upload Resource"}
+                        ? "Save Changes"
+                        : "Add Resource"}
                   </button>
                 </div>
               </form>
             </motion.div>
-          </div>
+              </motion.div>
+            )}
+          </AnimatePresence>,
+          document.body
         )}
-      </AnimatePresence>
 
       {/* TEACHER CREATE SUPPORT TICKET MODAL */}
       <AnimatePresence>

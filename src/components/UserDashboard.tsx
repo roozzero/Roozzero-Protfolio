@@ -1,8 +1,11 @@
 import React, { useState, useEffect, useRef } from "react";
+import { createPortal } from "react-dom";
 import { motion, AnimatePresence } from "motion/react";
 import { studentApi, authApi } from "../lib/api";
 import { getSessionAvailability } from "../lib/sessionWindow";
 import { CourseCoverImage } from "./common/CourseCoverImage";
+import CourseWorkspaceTitle from "./common/CourseWorkspaceTitle";
+import SaveConfirmationToast from "./common/SaveConfirmationToast";
 import { 
   Send, Instagram, Github, Linkedin, Sparkles, ArrowRight, User, 
   Folder, CheckSquare, Inbox, Calendar as CalendarIcon, BarChart2, 
@@ -1531,6 +1534,7 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
   const [discussionTabFilterStatus, setDiscussionTabFilterStatus] = useState("all");
   const [selectedDiscussionTabId, setSelectedDiscussionTabId] = useState<string | null>(null);
   const [showCreateDiscussionModal, setShowCreateDiscussionModal] = useState(false);
+  const [showCloseTicketConfirm, setShowCloseTicketConfirm] = useState(false);
   const [newDiscCourseId, setNewDiscCourseId] = useState("");
   const [newDiscTitle, setNewDiscTitle] = useState("");
   const [newDiscBody, setNewDiscBody] = useState("");
@@ -1539,6 +1543,13 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
   const [discussionTabReplyText, setDiscussionTabReplyText] = useState("");
   const [ticketReplyFile, setTicketReplyFile] = useState<File | null>(null);
   const [isSendingTabReply, setIsSendingTabReply] = useState(false);
+
+  // Real Earned Certificates State (fetched from GET /api/student/certificates)
+  const [earnedCertificates, setEarnedCertificates] = useState<any[]>([]);
+  const [isLoadingCertificates, setIsLoadingCertificates] = useState(false);
+
+  // Student Settings save confirmation toast state
+  const [studentSaveNotice, setStudentSaveNotice] = useState<{ id: number; type: "success" | "error"; message: string } | null>(null);
 
   // Selected assignment for the premium details page
   const [selectedAssignmentId, setSelectedAssignmentId] = useState<string | null>(null);
@@ -1566,16 +1577,8 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
 
   const [dragActive, setDragActive] = useState(false);
 
-  // Achievements sub-tabs, certificates viewer and statistics animation states
-  const [achievementsTab, setAchievementsTab] = useState<"Overview" | "Certificates" | "Completed Courses" | "Teacher Feedback">("Overview");
-  const [achievementsAnimatedCounts, setAchievementsAnimatedCounts] = useState({
-    Certificates: 0,
-    CompletedCourses: 0,
-    AcademicGrade: 0,
-    CompletedAssignments: 0
-  });
-  const hasAnimatedAchievementsRef = useRef(false);
-  const activeAchievementsAnimationRef = useRef<number | null>(null);
+  // Achievements sub-tabs and certificate viewer states
+  const [achievementsTab, setAchievementsTab] = useState<"Overview" | "Certificates" | "Completed Courses" | "Academic Records">("Overview");
   const [viewingCertificateCourse, setViewingCertificateCourse] = useState<string | null>(null);
   const [viewingFeedbackCourse, setViewingFeedbackCourse] = useState<any | null>(null);
   const [isUploading, setIsUploading] = useState(false);
@@ -1811,6 +1814,24 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
       .catch((err) => {
         console.warn("Sessions sync warning:", err);
       });
+
+    setIsLoadingCertificates(true);
+    studentApi.getCertificates()
+      .then((res) => {
+        if (!checkMounted()) return;
+        if (res.success && Array.isArray(res.data)) {
+          setEarnedCertificates(res.data);
+        } else {
+          setEarnedCertificates([]);
+        }
+      })
+      .catch((err) => {
+        console.warn("Certificates sync warning:", err);
+        if (checkMounted()) setEarnedCertificates([]);
+      })
+      .finally(() => {
+        if (checkMounted()) setIsLoadingCertificates(false);
+      });
   };
 
   // Listen for course/enrollment updates so student dashboard refreshes automatically
@@ -1912,8 +1933,8 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
     setDraftBio(profileBio);
   }, [profileBio]);
   
-  // Navigation states
-  const [activeTab, setActiveTab] = useState<"dashboard" | "inbox" | "notifications" | "courses" | "assignments" | "exams" | "discussions" | "achievements" | "calendar" | "settings">("dashboard");
+  // Navigation states (Calendar menu removed from Student sidebar; Course Schedule remains inside Course Workspace)
+  const [activeTab, setActiveTab] = useState<"dashboard" | "inbox" | "notifications" | "courses" | "assignments" | "exams" | "discussions" | "achievements" | "settings">("dashboard");
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [isProfileModalOpen, setIsProfileModalOpen] = useState(false);
 
@@ -2028,46 +2049,64 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
     };
   }, [activeTab, assignments]);
 
-  // Trigger achievements stat animation only once when Achievements tab is viewed
+  // Refresh real certificates whenever Student opens Achievements tab
   useEffect(() => {
     if (activeTab !== "achievements") return;
-    if (hasAnimatedAchievementsRef.current) return;
-
-    const certsCount = courses.filter(c => c.status === "Completed").length;
-    const completedCoursesCount = courses.filter(c => c.status === "Completed").length;
-    const gradeValue = 4.0; // GPA 4.0
-    const completedAssignmentsCount = assignments.filter(a => a.status === "Graded" || a.status === "Completed").length;
-
-    hasAnimatedAchievementsRef.current = true;
-
-    const startTime = performance.now();
-    const duration = 1200; // ms
-
-    const animate = (currentTime: number) => {
-      const elapsed = currentTime - startTime;
-      const progress = Math.min(elapsed / duration, 1);
-      const easeProgress = 1 - Math.pow(1 - progress, 3); // Ease out cubic
-
-      setAchievementsAnimatedCounts({
-        Certificates: Math.round(easeProgress * certsCount),
-        CompletedCourses: Math.round(easeProgress * completedCoursesCount),
-        AcademicGrade: Math.round(easeProgress * gradeValue * 10) / 10,
-        CompletedAssignments: Math.round(easeProgress * completedAssignmentsCount)
+    let mounted = true;
+    setIsLoadingCertificates(true);
+    studentApi.getCertificates()
+      .then((res) => {
+        if (!mounted) return;
+        if (res.success && Array.isArray(res.data)) {
+          setEarnedCertificates(res.data);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (mounted) setIsLoadingCertificates(false);
       });
-
-      if (progress < 1) {
-        activeAchievementsAnimationRef.current = requestAnimationFrame(animate);
-      }
-    };
-
-    activeAchievementsAnimationRef.current = requestAnimationFrame(animate);
-
     return () => {
-      if (activeAchievementsAnimationRef.current) {
-        cancelAnimationFrame(activeAchievementsAnimationRef.current);
+      mounted = false;
+    };
+  }, [activeTab]);
+
+  // Escape key & unsaved guard helper for Open Private Support Ticket modal
+  const hasUnsavedTicketDraft = Boolean(
+    newDiscTitle.trim() || newDiscBody.trim() || newTicketFile
+  );
+
+  const closeCreateTicketModalDirectly = () => {
+    setShowCloseTicketConfirm(false);
+    setShowCreateDiscussionModal(false);
+    setNewDiscTitle("");
+    setNewDiscBody("");
+    setNewTicketFile(null);
+  };
+
+  const requestCloseCreateTicketModal = () => {
+    if (isCreatingDiscussion) return;
+    if (hasUnsavedTicketDraft) {
+      setShowCloseTicketConfirm(true);
+      return;
+    }
+    closeCreateTicketModalDirectly();
+  };
+
+  useEffect(() => {
+    if (!showCreateDiscussionModal) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        if (showCloseTicketConfirm) {
+          setShowCloseTicketConfirm(false);
+        } else {
+          requestCloseCreateTicketModal();
+        }
       }
     };
-  }, [activeTab, courses, assignments]);
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [showCreateDiscussionModal, showCloseTicketConfirm, hasUnsavedTicketDraft, isCreatingDiscussion]);
   
   // Drag and drop states
   const [dragOver, setDragOver] = useState(false);
@@ -2079,8 +2118,8 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
   const [ambientGlow, setAmbientGlow] = useState(true);
   const [settingsSuccess, setSettingsSuccess] = useState(false);
 
-  // Settings Redesign States
-  const [settingsActiveTab, setSettingsActiveTab] = useState<"Account" | "Profile" | "Appearance" | "Security">("Account");
+  // Settings Redesign States (Aligned 3-tab structure matching Admin & Teacher Settings)
+  const [settingsActiveTab, setSettingsActiveTab] = useState<"Account" | "Appearance" | "Security">("Account");
   
   const [firstName, setFirstName] = useState<string>("");
   const [lastName, setLastName] = useState<string>("");
@@ -3013,44 +3052,59 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
     }, 200);
   };
 
-  // Profile Save handler
+  // Profile Save handler (Strictly confirms backend persistence before showing success)
   const handleSaveProfile = () => {
+    if (isSavingProfile) return;
     setIsSavingProfile(true);
+    setStudentSaveNotice(null);
     studentApi.updateProfile({
       bio: draftBio,
       avatarUrl: draftProfilePic
     })
       .then((res) => {
         if (res.success && res.data) {
-          setProfileBio(res.data.bio || draftBio);
-          setProfilePic(res.data.avatar_url || draftProfilePic);
+          setProfileBio(res.data.bio ?? draftBio);
+          setProfilePic(res.data.avatar_url ?? draftProfilePic);
+          setSettingsSuccess(true);
+          setStudentSaveNotice({ id: Date.now(), type: "success", message: "Settings saved successfully." });
+          showCustomToast("Settings saved successfully.", "success");
+          setTimeout(() => setSettingsSuccess(false), 3000);
+        } else {
+          const msg = (res as any)?.message || "Failed to save profile settings. Please try again.";
+          setStudentSaveNotice({ id: Date.now(), type: "error", message: msg });
+          showCustomToast(msg, "warning");
         }
-        showCustomToast("Profile settings saved successfully!", "success");
       })
-      .catch((err) => {
+      .catch((err: any) => {
         console.error("Failed to update profile", err);
-        setProfilePic(draftProfilePic);
-        setProfileBio(draftBio);
-        showCustomToast("Profile settings saved.", "success");
+        const msg = err?.message || "Failed to save profile settings. Please try again.";
+        setStudentSaveNotice({ id: Date.now(), type: "error", message: msg });
+        showCustomToast(msg, "warning");
       })
       .finally(() => {
         setIsSavingProfile(false);
-        setSettingsSuccess(true);
-        setTimeout(() => setSettingsSuccess(false), 3000);
       });
   };
 
   // Appearance Tab Save handler
   const handleSaveAppearance = () => {
+    if (isSavingAppearance) return;
     setIsSavingAppearance(true);
-    setTimeout(() => {
+    setStudentSaveNotice(null);
+    try {
       localStorage.setItem("portalTheme", draftTheme);
       setTheme(draftTheme);
-      setIsSavingAppearance(false);
       setSettingsSuccess(true);
-      showCustomToast("Appearance settings saved successfully!", "success");
+      setStudentSaveNotice({ id: Date.now(), type: "success", message: "Settings saved successfully." });
+      showCustomToast("Settings saved successfully.", "success");
       setTimeout(() => setSettingsSuccess(false), 3000);
-    }, 1000);
+    } catch (err: any) {
+      const msg = err?.message || "Failed to save appearance settings.";
+      setStudentSaveNotice({ id: Date.now(), type: "error", message: msg });
+      showCustomToast(msg, "warning");
+    } finally {
+      setIsSavingAppearance(false);
+    }
   };
 
   // Password complexity check
@@ -3070,9 +3124,10 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
 
   // Security Tab Save handler
   const handleSaveSecurity = () => {
+    if (isSavingSecurity) return;
     const errors: Record<string, string> = {};
 
-    if (!isGoogleAccount && !secCurrentPassword) {
+    if (!secCurrentPassword) {
       errors.currentPassword = "Current password is required to change password.";
     }
 
@@ -3100,11 +3155,13 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
     if (Object.keys(errors).length > 0) {
       setSecuritySubmittedErrors(errors);
       const firstErrorMsg = Object.values(errors)[0];
+      setStudentSaveNotice({ id: Date.now(), type: "error", message: firstErrorMsg });
       showCustomToast(firstErrorMsg, "warning");
       return;
     }
 
     setSecuritySubmittedErrors({});
+    setStudentSaveNotice(null);
     setIsSavingSecurity(true);
     authApi.changePassword(secCurrentPassword, secNewPassword)
       .then((res) => {
@@ -3113,14 +3170,19 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
           setSecNewPassword("");
           setSecConfirmPassword("");
           setSettingsSuccess(true);
-          showCustomToast(isGoogleAccount ? "Password set successfully for your Google Sign-In!" : "Password updated successfully!", "success");
+          setStudentSaveNotice({ id: Date.now(), type: "success", message: "Settings saved successfully." });
+          showCustomToast("Settings saved successfully.", "success");
           setTimeout(() => setSettingsSuccess(false), 3000);
         } else {
-          showCustomToast("Failed to update password.", "warning");
+          const msg = (res as any)?.message || "Failed to update password. Please verify your current password.";
+          setStudentSaveNotice({ id: Date.now(), type: "error", message: msg });
+          showCustomToast(msg, "warning");
         }
       })
       .catch((err: any) => {
-        showCustomToast(err.message || "Failed to update password.", "warning");
+        const msg = err?.message || "Failed to update password. Please verify your current password.";
+        setStudentSaveNotice({ id: Date.now(), type: "error", message: msg });
+        showCustomToast(msg, "warning");
       })
       .finally(() => {
         setIsSavingSecurity(false);
@@ -3135,11 +3197,10 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
         lastName !== baselineAccountRef.current.lastName ||
         username !== baselineAccountRef.current.username ||
         emailAddress !== baselineAccountRef.current.email ||
-        phoneNumber !== baselineAccountRef.current.phone
+        phoneNumber !== baselineAccountRef.current.phone ||
+        draftProfilePic !== profilePic ||
+        draftBio !== profileBio
       );
-    }
-    if (settingsActiveTab === "Profile") {
-      return draftProfilePic !== profilePic || draftBio !== profileBio;
     }
     if (settingsActiveTab === "Appearance") {
       return draftTheme !== theme;
@@ -3162,15 +3223,13 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
       setPhoneNumber(baselineAccountRef.current.phone);
       setCountryCode("IR");
       setAccountSubmittedErrors({});
-      showCustomToast("Account changes discarded.", "info");
-    } else if (settingsActiveTab === "Profile") {
       setDraftProfilePic(profilePic);
       setDraftBio(profileBio);
       setIsEditingPhoto(false);
       setCropZoom(1);
       setCropRotate(0);
       setPhotoError(null);
-      showCustomToast("Profile changes discarded.", "info");
+      showCustomToast("Account & profile changes discarded.", "info");
     } else if (settingsActiveTab === "Appearance") {
       setDraftTheme(theme);
       showCustomToast("Appearance changes discarded.", "info");
@@ -3178,6 +3237,7 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
       setSecCurrentPassword("");
       setSecNewPassword("");
       setSecConfirmPassword("");
+      setSecuritySubmittedErrors({});
       showCustomToast("Security changes discarded.", "info");
     }
   };
@@ -3196,8 +3256,6 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
     if (e) e.preventDefault();
     if (settingsActiveTab === "Account") {
       handleSaveAccount({ preventDefault: () => {} } as any);
-    } else if (settingsActiveTab === "Profile") {
-      handleSaveProfile();
     } else if (settingsActiveTab === "Appearance") {
       handleSaveAppearance();
     } else if (settingsActiveTab === "Security") {
@@ -3273,11 +3331,13 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
     if (Object.keys(errors).length > 0) {
       setAccountSubmittedErrors(errors);
       const firstErrorMsg = Object.values(errors)[0];
+      setStudentSaveNotice({ id: Date.now(), type: "error", message: firstErrorMsg });
       showCustomToast(firstErrorMsg, "warning");
       return;
     }
 
     setAccountSubmittedErrors({});
+    setStudentSaveNotice(null);
     setIsSavingAccount(true);
 
     studentApi.updateProfile({
@@ -3286,7 +3346,9 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
       name: `${firstName} ${lastName}`.trim(),
       username,
       email: emailAddress,
-      phone: phoneNumber
+      phone: phoneNumber,
+      bio: draftBio,
+      avatarUrl: draftProfilePic
     })
       .then((res) => {
         if (res.success && res.data) {
@@ -3318,20 +3380,35 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
             setPhoneNumber(p);
             baselineAccountRef.current.phone = p;
           }
+          if (typeof u.bio === "string") {
+            setProfileBio(u.bio);
+            setDraftBio(u.bio);
+          } else {
+            setProfileBio(draftBio);
+          }
+          if (u.avatar_url) {
+            setProfilePic(u.avatar_url);
+            setDraftProfilePic(u.avatar_url);
+          }
           if (username !== savedUsername) {
             const todayStr = new Date().toISOString().split("T")[0];
             setLastUsernameChangeDate(todayStr);
             setAdminApproved(false);
           }
           setSettingsSuccess(true);
-          showCustomToast("Account settings saved successfully!", "success");
+          setStudentSaveNotice({ id: Date.now(), type: "success", message: "Settings saved successfully." });
+          showCustomToast("Settings saved successfully.", "success");
           setTimeout(() => setSettingsSuccess(false), 3000);
         } else {
-          showCustomToast("Failed to save account settings.", "warning");
+          const msg = (res as any)?.message || "Failed to save settings. Please try again.";
+          setStudentSaveNotice({ id: Date.now(), type: "error", message: msg });
+          showCustomToast(msg, "warning");
         }
       })
       .catch((err: any) => {
-        showCustomToast(err.message || "Failed to save account settings.", "warning");
+        const msg = err?.message || "Failed to save settings. Please try again.";
+        setStudentSaveNotice({ id: Date.now(), type: "error", message: msg });
+        showCustomToast(msg, "warning");
       })
       .finally(() => {
         setIsSavingAccount(false);
@@ -3423,7 +3500,7 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
     }
   };
 
-  // Unified list of sidebar navigation items (stating types cleanly)
+  // Unified list of sidebar navigation items (Calendar removed from Student navigation)
   const sidebarItems = [
     { id: "dashboard", label: "Dashboard", icon: LayoutDashboard },
     { id: "inbox", label: "Inbox", icon: Inbox, badge: emails.filter(e => !e.read).length },
@@ -3433,7 +3510,6 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
     { id: "exams", label: "Exams", icon: ClipboardList, badge: exams.filter(e => !e.submission).length },
     { id: "discussions", label: "Support Tickets", icon: MessageSquare, badge: supportTickets.filter(t => t.status === "Waiting for Student").length },
     { id: "achievements", label: "Achievements", icon: Award },
-    { id: "calendar", label: "Calendar", icon: CalendarIcon },
     { id: "settings", label: "Settings", icon: Settings },
   ] as const;
 
@@ -4378,21 +4454,26 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                       <ArrowLeft size={14} />
                       <span>All Courses</span>
                     </button>
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-[10px] font-mono uppercase px-2 py-0.5 rounded-full bg-indigo-500/15 text-indigo-300 border border-indigo-500/30 font-bold">
-                          {selectedCourse.instructor}
-                        </span>
-                        {renderStatusBadge(selectedCourse.status as any)}
-                        {selectedCourse.categoryName && (
-                          <span className="text-[10px] font-mono uppercase px-2 py-0.5 rounded-full bg-white/[0.04] text-white/65 border border-white/10 font-bold">
-                            {selectedCourse.categoryName}
-                          </span>
-                        )}
-                      </div>
-                      <h1 dir="auto" className="text-lg sm:text-xl font-extrabold text-white mt-1 truncate">
-                        {selectedCourse.title}
-                      </h1>
+                    <div className="min-w-0 flex-1">
+                      <CourseWorkspaceTitle
+                        as="h1"
+                        title={selectedCourse.title}
+                        badges={
+                          <>
+                            {renderStatusBadge(selectedCourse.status as any)}
+                            {selectedCourse.categoryName && (
+                              <span className="text-[10px] font-mono uppercase px-2 py-0.5 rounded-full bg-white/[0.04] text-white/65 border border-white/10 font-bold">
+                                {selectedCourse.categoryName}
+                              </span>
+                            )}
+                            {selectedCourse.instructor && (
+                              <span className="text-[10px] font-mono uppercase px-2 py-0.5 rounded-full bg-indigo-500/15 text-indigo-300 border border-indigo-500/30 font-bold">
+                                {selectedCourse.instructor}
+                              </span>
+                            )}
+                          </>
+                        }
+                      />
                     </div>
                   </div>
 
@@ -4446,7 +4527,7 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                       transition={{ duration: 0.25 }}
                       className="w-full"
                     >
-                      {/* OVERVIEW TAB (Matched to Teacher Course Workspace Design, Real Backend Data Only) */}
+                      {/* OVERVIEW TAB — Redesigned Organized Student Course Overview (100% Real Backend Data) */}
                       {courseDetailsTab === "Overview" && (() => {
                         const overviewSessions = courseSessions[selectedCourse.id] || [];
                         const upcomingSession =
@@ -4462,65 +4543,67 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                               timezone: upcomingSession.timezone || "Asia/Tehran"
                             })
                           : null;
+                        const syllabusModules = Array.isArray(selectedCourse.syllabus) ? selectedCourse.syllabus : [];
 
                         return (
-                          <div data-student-overview-redesign="true" className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start text-left">
-                            {/* Left Column (8 cols: Cover & Course Details, Progress, Syllabus) */}
-                            <div className="lg:col-span-8 space-y-6">
-                              {courseDetailError && (
-                                <div className="p-4 rounded-2xl bg-rose-500/10 border border-rose-500/20 flex items-center justify-between gap-3">
-                                  <div className="flex items-center gap-2.5 text-rose-300 text-xs">
-                                    <AlertCircle size={16} className="shrink-0 text-rose-400" />
-                                    <span>{courseDetailError}</span>
-                                  </div>
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setCourseDetailError(null);
-                                      if (selectedCourseId) {
-                                        studentApi.getCourseById(selectedCourseId)
-                                          .then((res) => {
-                                            if (res.success && res.data) {
-                                              const refreshed = mapStudentCourseRecord(res.data);
-                                              setCourses((prev) => prev.map((c) => (c.id === String(selectedCourseId) ? { ...c, ...refreshed } : c)));
-                                            }
-                                          })
-                                          .catch((err: any) => setCourseDetailError(err?.message || "Failed to refresh course details."));
-                                      }
-                                    }}
-                                    className="px-3 py-1.5 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 text-[11px] font-bold transition-colors shrink-0 cursor-pointer"
-                                  >
-                                    Retry
-                                  </button>
+                          <div data-student-overview-redesign="true" className="space-y-6 text-left">
+                            {courseDetailError && (
+                              <div className="p-4 rounded-2xl bg-rose-500/10 border border-rose-500/20 flex items-center justify-between gap-3">
+                                <div className="flex items-center gap-2.5 text-rose-300 text-xs">
+                                  <AlertCircle size={16} className="shrink-0 text-rose-400" />
+                                  <span>{courseDetailError}</span>
                                 </div>
-                              )}
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setCourseDetailError(null);
+                                    if (selectedCourseId) {
+                                      studentApi.getCourseById(selectedCourseId)
+                                        .then((res) => {
+                                          if (res.success && res.data) {
+                                            const refreshed = mapStudentCourseRecord(res.data);
+                                            setCourses((prev) => prev.map((c) => (c.id === String(selectedCourseId) ? { ...c, ...refreshed } : c)));
+                                          }
+                                        })
+                                        .catch((err: any) => setCourseDetailError(err?.message || "Failed to refresh course details."));
+                                    }
+                                  }}
+                                  className="px-3 py-1.5 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 text-[11px] font-bold transition-colors shrink-0 cursor-pointer"
+                                >
+                                  Retry
+                                </button>
+                              </div>
+                            )}
 
-                              {/* Course Hero & Information Card */}
-                              <div className="rounded-2xl border border-white/[0.06] bg-[#08080c] overflow-hidden shadow-lg">
-                                <div className="grid grid-cols-1 sm:grid-cols-12">
-                                  <div className="sm:col-span-5 aspect-[16/9] sm:aspect-auto sm:min-h-[210px] bg-black/40 border-b sm:border-b-0 sm:border-r border-white/[0.06] overflow-hidden">
-                                    <CourseCoverImage
-                                      src={selectedCourse.thumbnail}
-                                      alt={selectedCourse.title}
-                                      className="w-full h-full object-cover"
-                                    />
-                                  </div>
-                                  <div className="sm:col-span-7 p-5 sm:p-6 flex flex-col justify-between gap-4">
-                                    <div className="space-y-2.5">
-                                      <div className="flex flex-wrap items-center gap-2">
-                                        {selectedCourse.code && (
-                                          <span className="px-2 py-0.5 rounded-md bg-white/[0.04] border border-white/10 text-[10px] font-mono text-white/65">
-                                            {selectedCourse.code}
-                                          </span>
-                                        )}
-                                        {selectedCourse.categoryName && (
-                                          <span className="px-2.5 py-0.5 rounded-md bg-indigo-500/10 border border-indigo-500/20 text-[10px] font-mono text-indigo-300">
-                                            {selectedCourse.categoryName}
-                                          </span>
-                                        )}
-                                        {renderStatusBadge(selectedCourse.status as any)}
-                                      </div>
-                                      <h2 dir="auto" className="font-sans text-lg sm:text-xl font-extrabold text-white leading-snug">
+                            {/* Hero Course Overview Card: Cover + Description + Integrated Progress Bar */}
+                            <div className="rounded-3xl border border-white/[0.06] bg-[#08080c] overflow-hidden shadow-xl">
+                              <div className="grid grid-cols-1 lg:grid-cols-12">
+                                <div className="lg:col-span-5 aspect-[16/10] lg:aspect-auto lg:min-h-[240px] bg-black/50 border-b lg:border-b-0 lg:border-r border-white/[0.06] overflow-hidden relative">
+                                  <CourseCoverImage
+                                    src={selectedCourse.thumbnail}
+                                    alt={selectedCourse.title}
+                                    className="w-full h-full object-cover"
+                                  />
+                                </div>
+
+                                <div className="lg:col-span-7 p-6 flex flex-col justify-between gap-5">
+                                  <div className="space-y-3">
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      {selectedCourse.code && (
+                                        <span className="px-2.5 py-0.5 rounded-md bg-white/[0.04] border border-white/10 text-[10px] font-mono text-white/70 font-bold">
+                                          {selectedCourse.code}
+                                        </span>
+                                      )}
+                                      {selectedCourse.categoryName && (
+                                        <span className="px-2.5 py-0.5 rounded-md bg-indigo-500/10 border border-indigo-500/20 text-[10px] font-mono text-indigo-300 font-bold">
+                                          {selectedCourse.categoryName}
+                                        </span>
+                                      )}
+                                      {renderStatusBadge(selectedCourse.status as any)}
+                                    </div>
+
+                                    <div className="space-y-2">
+                                      <h2 dir="auto" className="font-sans text-xl font-black text-white leading-snug">
                                         {selectedCourse.title}
                                       </h2>
                                       {selectedCourse.shortDescription && selectedCourse.description && selectedCourse.shortDescription !== selectedCourse.description && (
@@ -4532,70 +4615,82 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                                         {selectedCourse.description || selectedCourse.shortDescription || "No course description provided for this course."}
                                       </p>
                                     </div>
+                                  </div>
 
-                                    <div className="grid grid-cols-3 gap-3 pt-3 border-t border-white/[0.06]">
-                                      <div>
-                                        <span className="block text-[9px] text-white/35 uppercase tracking-wider font-mono font-bold">Sessions</span>
-                                        <span className="text-xs font-bold text-white/90">{selectedCourse.totalSessions} Total</span>
+                                  {/* Integrated Progress & Key Course Metrics */}
+                                  <div className="pt-4 border-t border-white/[0.06] space-y-3.5">
+                                    <div className="flex items-center justify-between text-xs">
+                                      <span className="text-[11px] font-bold uppercase tracking-wider text-white/50">
+                                        Course Completion
+                                      </span>
+                                      <div className="flex items-center gap-2">
+                                        <span className="text-[11px] text-white/50 font-mono">
+                                          {selectedCourse.completedSessions} / {selectedCourse.totalSessions} sessions
+                                        </span>
+                                        <span className="font-mono text-sm font-black text-emerald-400">
+                                          {selectedCourse.progress}%
+                                        </span>
                                       </div>
-                                      <div>
-                                        <span className="block text-[9px] text-white/35 uppercase tracking-wider font-mono font-bold">Completed</span>
-                                        <span className="text-xs font-bold text-emerald-400">{selectedCourse.completedSessions} Done</span>
+                                    </div>
+                                    <div className="h-2 w-full bg-white/[0.06] rounded-full overflow-hidden">
+                                      <div
+                                        className="h-full bg-gradient-to-r from-indigo-500 via-purple-500 to-emerald-400 rounded-full transition-all duration-700"
+                                        style={{ width: `${Math.min(100, Math.max(0, selectedCourse.progress))}%` }}
+                                      />
+                                    </div>
+                                    <div className="grid grid-cols-3 gap-3 pt-1">
+                                      <div className="px-3 py-2 rounded-xl bg-white/[0.02] border border-white/[0.05]">
+                                        <span className="block text-[9px] text-white/40 uppercase tracking-wider font-mono font-bold">Total Sessions</span>
+                                        <span className="text-xs font-bold text-white mt-0.5 block">{selectedCourse.totalSessions}</span>
                                       </div>
-                                      <div>
-                                        <span className="block text-[9px] text-white/35 uppercase tracking-wider font-mono font-bold">Attendance</span>
-                                        <span className="text-xs font-bold text-indigo-300">{selectedCourse.attendancePercentage}%</span>
+                                      <div className="px-3 py-2 rounded-xl bg-white/[0.02] border border-white/[0.05]">
+                                        <span className="block text-[9px] text-white/40 uppercase tracking-wider font-mono font-bold">Completed</span>
+                                        <span className="text-xs font-bold text-emerald-400 mt-0.5 block">{selectedCourse.completedSessions}</span>
+                                      </div>
+                                      <div className="px-3 py-2 rounded-xl bg-white/[0.02] border border-white/[0.05]">
+                                        <span className="block text-[9px] text-white/40 uppercase tracking-wider font-mono font-bold">Attendance</span>
+                                        <span className="text-xs font-bold text-indigo-300 mt-0.5 block">{selectedCourse.attendancePercentage}%</span>
                                       </div>
                                     </div>
                                   </div>
                                 </div>
                               </div>
+                            </div>
 
-                              {/* Course Progress Bar Card */}
-                              <div className="rounded-2xl border border-white/[0.06] bg-white/[0.02] p-5 sm:p-6 space-y-3">
-                                <div className="flex items-center justify-between">
-                                  <h3 className="text-xs font-bold text-white/50 uppercase tracking-widest">Course Progress</h3>
-                                  <div className="flex items-baseline gap-1.5">
-                                    <span className="font-mono text-xl font-black text-emerald-400">{selectedCourse.progress}%</span>
-                                    <span className="text-[10px] text-white/40 font-mono uppercase">Completed</span>
+                            {/* Lower 12-Column Organized Grid: Syllabus (8 cols) + Action Sidebar (4 cols) */}
+                            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+                              {/* Left 8 Columns: Academic Syllabus */}
+                              <div className="lg:col-span-8 rounded-3xl border border-white/[0.06] bg-[#08080c] p-5 sm:p-6 space-y-4">
+                                <div className="flex items-center justify-between border-b border-white/[0.05] pb-3.5">
+                                  <div>
+                                    <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                                      <BookOpen size={15} className="text-indigo-400" />
+                                      <span>Academic Syllabus</span>
+                                    </h3>
+                                    <p className="text-[11px] text-white/45 mt-0.5">
+                                      {syllabusModules.length} structured {syllabusModules.length === 1 ? "module" : "modules"} published for this course
+                                    </p>
                                   </div>
-                                </div>
-                                <div className="h-2.5 w-full bg-white/[0.05] rounded-full overflow-hidden">
-                                  <div
-                                    className="h-full bg-gradient-to-r from-indigo-500 via-purple-500 to-emerald-400 rounded-full transition-all duration-700"
-                                    style={{ width: `${Math.min(100, Math.max(0, selectedCourse.progress))}%` }}
-                                  />
-                                </div>
-                                <div className="flex justify-between items-center text-[11px] text-white/45 font-medium">
-                                  <span>{selectedCourse.completedSessions} of {selectedCourse.totalSessions} sessions completed</span>
                                   <button
                                     type="button"
                                     onClick={() => setCourseDetailsTab("Schedule")}
-                                    className="text-indigo-400 hover:text-indigo-300 font-bold cursor-pointer transition-colors"
+                                    className="text-[11px] font-bold text-indigo-400 hover:text-indigo-300 transition-colors cursor-pointer shrink-0"
                                   >
-                                    View Class Schedule →
+                                    View Schedule →
                                   </button>
                                 </div>
-                              </div>
 
-                              {/* Course Syllabus Accordion */}
-                              <div className="rounded-2xl border border-white/[0.06] bg-white/[0.02] p-5 sm:p-6 space-y-4">
-                                <div className="flex items-center justify-between">
-                                  <h3 className="text-xs font-bold text-white/50 uppercase tracking-widest">
-                                    Academic Syllabus ({Array.isArray(selectedCourse.syllabus) ? selectedCourse.syllabus.length : 0} Modules)
-                                  </h3>
-                                </div>
-                                {(!Array.isArray(selectedCourse.syllabus) || selectedCourse.syllabus.length === 0) ? (
-                                  <div className="p-8 rounded-2xl border border-dashed border-white/10 bg-[#08080c] text-center space-y-2">
-                                    <BookOpen size={24} className="mx-auto text-white/25" />
+                                {syllabusModules.length === 0 ? (
+                                  <div className="p-8 rounded-2xl border border-dashed border-white/10 bg-white/[0.01] text-center space-y-2">
+                                    <BookOpen size={22} className="mx-auto text-white/25" />
                                     <p className="text-xs font-bold text-white/70">No syllabus available yet.</p>
                                     <p className="text-[11px] text-white/40">
                                       Syllabus modules and lesson outlines have not been published for this course yet.
                                     </p>
                                   </div>
                                 ) : (
-                                  <div className="space-y-2">
-                                    {selectedCourse.syllabus.map((mod: any, index: number) => {
+                                  <div className="space-y-2.5">
+                                    {syllabusModules.map((mod: any, index: number) => {
                                       const isCompleted = index < selectedCourse.completedSessions;
                                       const isOpen = expandedSessions.includes(index);
                                       const modTitle = typeof mod === "string" ? mod : (mod.title || `Module ${index + 1}`);
@@ -4606,12 +4701,12 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                                       return (
                                         <div
                                           key={mod?.id || index}
-                                          className={`border rounded-xl overflow-hidden transition-all ${
+                                          className={`border rounded-2xl overflow-hidden transition-all ${
                                             isCompleted
-                                              ? "bg-emerald-500/[0.02] border-emerald-500/15"
+                                              ? "bg-emerald-500/[0.03] border-emerald-500/20"
                                               : isOpen
-                                              ? "bg-indigo-500/[0.02] border-indigo-500/25"
-                                              : "bg-[#08080c] border-white/[0.06] hover:border-white/15"
+                                              ? "bg-indigo-500/[0.03] border-indigo-500/30"
+                                              : "bg-white/[0.015] border-white/[0.06] hover:border-white/15"
                                           }`}
                                         >
                                           <button
@@ -4623,29 +4718,29 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                                                   : [...prev, index]
                                               );
                                             }}
-                                            className="w-full p-3.5 flex items-center justify-between gap-4 text-left transition-colors cursor-pointer"
+                                            className="w-full p-4 flex items-center justify-between gap-4 text-left transition-colors cursor-pointer"
                                           >
                                             <div className="flex items-center gap-3 min-w-0">
-                                              <div className={`h-6 w-6 rounded-lg flex items-center justify-center font-mono text-[10px] font-bold border shrink-0 ${
+                                              <div className={`h-7 w-7 rounded-lg flex items-center justify-center font-mono text-[11px] font-bold border shrink-0 ${
                                                 isCompleted
-                                                  ? "bg-emerald-500/10 border-emerald-500/20 text-emerald-400"
+                                                  ? "bg-emerald-500/15 border-emerald-500/30 text-emerald-400"
                                                   : isOpen
-                                                  ? "bg-indigo-500/10 border-indigo-500/20 text-indigo-400"
-                                                  : "bg-white/[0.02] border-white/10 text-white/45"
+                                                  ? "bg-indigo-500/15 border-indigo-500/30 text-indigo-300"
+                                                  : "bg-white/[0.03] border-white/10 text-white/50"
                                               }`}>
                                                 {mod?.moduleNumber || index + 1}
                                               </div>
                                               <div className="flex flex-wrap items-center gap-2 min-w-0">
-                                                <span dir="auto" className={`font-sans text-xs sm:text-sm font-bold ${isCompleted ? "text-emerald-400" : "text-white/90"}`}>
+                                                <span dir="auto" className={`font-sans text-xs sm:text-sm font-bold ${isCompleted ? "text-emerald-300" : "text-white/90"}`}>
                                                   {modTitle}
                                                 </span>
                                                 {modDuration && (
-                                                  <span className="px-2 py-0.5 rounded bg-white/[0.04] border border-white/10 font-mono text-[10px] text-white/50">
+                                                  <span className="px-2 py-0.5 rounded-md bg-white/[0.04] border border-white/10 font-mono text-[10px] text-white/50">
                                                     {modDuration}
                                                   </span>
                                                 )}
                                                 {isCompleted && (
-                                                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/10 text-[9px] font-bold uppercase text-emerald-400 border border-emerald-500/20">
+                                                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-emerald-500/10 text-[9px] font-bold uppercase text-emerald-400 border border-emerald-500/20">
                                                     Completed
                                                   </span>
                                                 )}
@@ -4663,11 +4758,11 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                                                 animate={{ height: "auto", opacity: 1 }}
                                                 exit={{ height: 0, opacity: 0 }}
                                                 transition={{ duration: 0.2 }}
-                                                className="overflow-hidden border-t border-white/[0.05] bg-[#050508]/50"
+                                                className="overflow-hidden border-t border-white/[0.05] bg-[#050508]/60"
                                               >
                                                 <div className="p-4 space-y-3 text-xs leading-relaxed text-white/65">
                                                   {modDescription ? (
-                                                    <p dir="auto" className="text-white/75 whitespace-pre-line">{modDescription}</p>
+                                                    <p dir="auto" className="text-white/80 whitespace-pre-line">{modDescription}</p>
                                                   ) : (
                                                     <p className="text-white/40 italic">No additional description provided for this module.</p>
                                                   )}
@@ -4691,31 +4786,108 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                                   </div>
                                 )}
                               </div>
-                            </div>
 
-                            {/* Right Column (4 cols: Term Dates, Instructor Card, Next Upcoming Session) */}
-                            <div className="lg:col-span-4 space-y-5">
-                              {/* Academic Dates Card */}
-                              <div className="rounded-2xl border border-white/[0.06] bg-white/[0.02] p-5 space-y-3.5">
-                                <h3 className="text-xs font-bold text-white/50 uppercase tracking-widest">Academic Term</h3>
-                                <div className="grid grid-cols-2 gap-3">
-                                  <div className="p-3 rounded-xl bg-[#08080c] border border-white/[0.05] space-y-1">
-                                    <span className="block text-[9px] text-white/35 uppercase font-mono font-bold">Start Date</span>
-                                    <span className="text-xs font-bold text-white/90 block">{selectedCourse.startDate || "Not set"}</span>
+                              {/* Right 4 Columns: Next Live Session, Course Instructor, Academic Term */}
+                              <div className="lg:col-span-4 space-y-5">
+                                {/* Next Upcoming Session */}
+                                <div className="rounded-3xl border border-white/[0.06] bg-[#08080c] p-5 space-y-3.5">
+                                  <div className="flex items-center justify-between">
+                                    <h3 className="text-xs font-bold text-white/60 uppercase tracking-wider flex items-center gap-1.5">
+                                      <Video size={14} className="text-indigo-400" />
+                                      <span>Next Session</span>
+                                    </h3>
+                                    {upcomingSession && (
+                                      <span className={`px-2 py-0.5 rounded-full text-[9px] font-bold uppercase border ${
+                                        upcomingSession.status === "Live"
+                                          ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/30"
+                                          : "bg-indigo-500/10 text-indigo-300 border-indigo-500/25"
+                                      }`}>
+                                        {upcomingSession.status}
+                                      </span>
+                                    )}
                                   </div>
-                                  <div className="p-3 rounded-xl bg-[#08080c] border border-white/[0.05] space-y-1">
-                                    <span className="block text-[9px] text-white/35 uppercase font-mono font-bold">End Date</span>
-                                    <span className="text-xs font-bold text-white/90 block">{selectedCourse.endDate || "Ongoing"}</span>
-                                  </div>
+
+                                  {upcomingSession && upcomingAvail ? (
+                                    <div className="p-4 rounded-2xl bg-white/[0.02] border border-white/[0.06] space-y-3.5">
+                                      <div>
+                                        <span className="text-[10px] font-mono text-indigo-400 uppercase font-bold">
+                                          Session {upcomingSession.sessionNum}
+                                        </span>
+                                        <h4 dir="auto" className="text-sm font-bold text-white mt-0.5 leading-snug">
+                                          {upcomingSession.topic}
+                                        </h4>
+                                      </div>
+                                      <div className="space-y-1.5 text-xs text-white/65">
+                                        <div className="flex items-center gap-2">
+                                          <CalendarIcon size={13} className="text-indigo-400 shrink-0" />
+                                          <span className="font-mono">{upcomingSession.date}</span>
+                                        </div>
+                                        <div className="flex items-center gap-2">
+                                          <Clock size={13} className="text-indigo-400 shrink-0" />
+                                          <span className="font-mono">{upcomingSession.time} ({upcomingSession.duration})</span>
+                                        </div>
+                                      </div>
+                                      <button
+                                        type="button"
+                                        disabled={!upcomingAvail.canJoin || joiningSessionId === upcomingSession.id}
+                                        title={upcomingAvail.message}
+                                        onClick={async () => {
+                                          if (!upcomingAvail.canJoin) {
+                                            showCustomToast(upcomingAvail.message, "warning");
+                                            return;
+                                          }
+                                          setJoiningSessionId(upcomingSession.id);
+                                          try {
+                                            const joinRes = await studentApi.joinSession(upcomingSession.id);
+                                            if (joinRes.success) {
+                                              setActiveJoinSession({
+                                                ...upcomingSession,
+                                                meetingLink: joinRes.data?.link || upcomingSession.meetingLink
+                                              });
+                                            }
+                                          } catch (err: any) {
+                                            showCustomToast(err?.message || upcomingAvail.message, "warning");
+                                          } finally {
+                                            setJoiningSessionId(null);
+                                          }
+                                        }}
+                                        className={`w-full py-2.5 rounded-xl font-bold text-xs transition-all flex items-center justify-center gap-2 ${
+                                          upcomingAvail.canJoin
+                                            ? "bg-indigo-600 hover:bg-indigo-500 text-white shadow-lg shadow-indigo-600/20 cursor-pointer"
+                                            : "bg-white/[0.04] border border-white/10 text-white/40 cursor-not-allowed"
+                                        }`}
+                                      >
+                                        <Video size={14} />
+                                        <span>
+                                          {joiningSessionId === upcomingSession.id
+                                            ? "Connecting..."
+                                            : upcomingAvail.canJoin
+                                            ? "Join Live Class"
+                                            : upcomingAvail.label}
+                                        </span>
+                                      </button>
+                                      {!upcomingAvail.canJoin && (
+                                        <p className="text-[10px] text-amber-300/80 text-center leading-relaxed">
+                                          {upcomingAvail.message}
+                                        </p>
+                                      )}
+                                    </div>
+                                  ) : (
+                                    <div className="p-5 rounded-2xl border border-dashed border-white/10 bg-white/[0.01] text-center space-y-1.5">
+                                      <CalendarIcon size={18} className="mx-auto text-white/25" />
+                                      <p className="text-xs font-semibold text-white/65">No upcoming live sessions</p>
+                                      <p className="text-[11px] text-white/40">
+                                        Review completed or future dates in the Schedule tab.
+                                      </p>
+                                    </div>
+                                  )}
                                 </div>
-                              </div>
 
-                              {/* Real Instructor Information Card (Zero Fake Handles) */}
-                              <div className="rounded-2xl border border-white/[0.06] bg-white/[0.02] p-5 space-y-3.5">
-                                <h3 className="text-xs font-bold text-white/50 uppercase tracking-widest">Course Instructor</h3>
-                                <div className="p-3.5 rounded-xl bg-[#08080c] border border-white/[0.05] space-y-3">
+                                {/* Instructor Card */}
+                                <div className="rounded-3xl border border-white/[0.06] bg-[#08080c] p-5 space-y-3.5">
+                                  <h3 className="text-xs font-bold text-white/60 uppercase tracking-wider">Course Instructor</h3>
                                   <div className="flex items-center gap-3">
-                                    <div className="h-10 w-10 rounded-xl bg-indigo-500/15 border border-indigo-500/25 text-indigo-300 flex items-center justify-center font-bold text-sm shrink-0">
+                                    <div className="h-11 w-11 rounded-xl bg-indigo-500/15 border border-indigo-500/25 text-indigo-300 flex items-center justify-center font-bold text-sm shrink-0">
                                       {(selectedCourse.instructor || "I").charAt(0).toUpperCase()}
                                     </div>
                                     <div className="min-w-0">
@@ -4728,103 +4900,27 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                                   <button
                                     type="button"
                                     onClick={() => setCourseDetailsTab("Discussion")}
-                                    className="w-full py-2.5 px-3 rounded-xl bg-white/[0.04] hover:bg-indigo-600/20 border border-white/10 hover:border-indigo-500/35 text-xs font-bold text-indigo-300 hover:text-white transition-all flex items-center justify-center gap-2 cursor-pointer"
+                                    className="w-full py-2.5 px-3 rounded-xl bg-white/[0.03] hover:bg-indigo-600/20 border border-white/10 hover:border-indigo-500/35 text-xs font-bold text-indigo-300 hover:text-white transition-all flex items-center justify-center gap-2 cursor-pointer"
                                   >
                                     <MessageSquare size={14} />
                                     <span>Contact via Support Tickets</span>
                                   </button>
                                 </div>
-                              </div>
 
-                              {/* Real Next Upcoming Class Session Card */}
-                              <div className="rounded-2xl border border-white/[0.06] bg-white/[0.02] p-5 space-y-3.5">
-                                <div className="flex items-center justify-between">
-                                  <h3 className="text-xs font-bold text-white/50 uppercase tracking-widest">Next Upcoming Session</h3>
-                                  {upcomingSession && (
-                                    <span className={`px-2 py-0.5 rounded-full text-[9px] font-bold uppercase border ${
-                                      upcomingSession.status === "Live"
-                                        ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/30"
-                                        : "bg-indigo-500/10 text-indigo-300 border-indigo-500/25"
-                                    }`}>
-                                      {upcomingSession.status}
-                                    </span>
-                                  )}
+                                {/* Academic Term Card */}
+                                <div className="rounded-3xl border border-white/[0.06] bg-[#08080c] p-5 space-y-3.5">
+                                  <h3 className="text-xs font-bold text-white/60 uppercase tracking-wider">Academic Term</h3>
+                                  <div className="grid grid-cols-2 gap-3">
+                                    <div className="p-3 rounded-xl bg-white/[0.02] border border-white/[0.05] space-y-1">
+                                      <span className="block text-[9px] text-white/40 uppercase font-mono font-bold">Start Date</span>
+                                      <span className="text-xs font-bold text-white block">{selectedCourse.startDate || "Not set"}</span>
+                                    </div>
+                                    <div className="p-3 rounded-xl bg-white/[0.02] border border-white/[0.05] space-y-1">
+                                      <span className="block text-[9px] text-white/40 uppercase font-mono font-bold">End Date</span>
+                                      <span className="text-xs font-bold text-white block">{selectedCourse.endDate || "Ongoing"}</span>
+                                    </div>
+                                  </div>
                                 </div>
-
-                                {upcomingSession && upcomingAvail ? (
-                                  <div className="p-4 rounded-xl bg-[#08080c] border border-white/[0.05] space-y-3.5">
-                                    <div>
-                                      <span className="text-[10px] font-mono text-indigo-400 uppercase font-bold">
-                                        Session {upcomingSession.sessionNum}
-                                      </span>
-                                      <h4 dir="auto" className="text-sm font-bold text-white mt-0.5 leading-snug">
-                                        {upcomingSession.topic}
-                                      </h4>
-                                    </div>
-                                    <div className="space-y-1.5 text-xs text-white/60">
-                                      <div className="flex items-center gap-2">
-                                        <CalendarIcon size={13} className="text-indigo-400 shrink-0" />
-                                        <span className="font-mono">{upcomingSession.date}</span>
-                                      </div>
-                                      <div className="flex items-center gap-2">
-                                        <Clock size={13} className="text-indigo-400 shrink-0" />
-                                        <span className="font-mono">{upcomingSession.time} ({upcomingSession.duration})</span>
-                                      </div>
-                                    </div>
-                                    <button
-                                      type="button"
-                                      disabled={!upcomingAvail.canJoin || joiningSessionId === upcomingSession.id}
-                                      title={upcomingAvail.message}
-                                      onClick={async () => {
-                                        if (!upcomingAvail.canJoin) {
-                                          showCustomToast(upcomingAvail.message, "warning");
-                                          return;
-                                        }
-                                        setJoiningSessionId(upcomingSession.id);
-                                        try {
-                                          const joinRes = await studentApi.joinSession(upcomingSession.id);
-                                          if (joinRes.success) {
-                                            setActiveJoinSession({
-                                              ...upcomingSession,
-                                              meetingLink: joinRes.data?.link || upcomingSession.meetingLink
-                                            });
-                                          }
-                                        } catch (err: any) {
-                                          showCustomToast(err?.message || upcomingAvail.message, "warning");
-                                        } finally {
-                                          setJoiningSessionId(null);
-                                        }
-                                      }}
-                                      className={`w-full py-2.5 rounded-xl font-bold text-xs transition-all flex items-center justify-center gap-2 ${
-                                        upcomingAvail.canJoin
-                                          ? "bg-indigo-600 hover:bg-indigo-500 text-white shadow-lg shadow-indigo-600/20 cursor-pointer"
-                                          : "bg-white/[0.04] border border-white/10 text-white/40 cursor-not-allowed"
-                                      }`}
-                                    >
-                                      <Video size={14} />
-                                      <span>
-                                        {joiningSessionId === upcomingSession.id
-                                          ? "Connecting..."
-                                          : upcomingAvail.canJoin
-                                          ? "Join Live Class"
-                                          : upcomingAvail.label}
-                                      </span>
-                                    </button>
-                                    {!upcomingAvail.canJoin && (
-                                      <p className="text-[10px] text-amber-300/80 text-center leading-relaxed">
-                                        {upcomingAvail.message}
-                                      </p>
-                                    )}
-                                  </div>
-                                ) : (
-                                  <div className="p-5 rounded-xl border border-dashed border-white/10 bg-[#08080c] text-center space-y-1.5">
-                                    <CalendarIcon size={18} className="mx-auto text-white/25" />
-                                    <p className="text-xs font-semibold text-white/65">No upcoming live sessions</p>
-                                    <p className="text-[11px] text-white/40">
-                                      Check the Schedule tab for completed or future class dates.
-                                    </p>
-                                  </div>
-                                )}
                               </div>
                             </div>
                           </div>
@@ -5766,11 +5862,23 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                         const filteredCourseTickets = courseTickets.filter((t) => {
                           const matchesStatus =
                             courseTicketStatusFilter === "All" || t.status === courseTicketStatusFilter;
+                          const messageHaystack = [
+                            t.lastMessage,
+                            t.message,
+                            t.description,
+                            t.preview,
+                            ...(Array.isArray(t.messages) ? t.messages.map((m: any) => m?.message || "") : [])
+                          ]
+                            .filter(Boolean)
+                            .join(" ")
+                            .toLowerCase();
                           const matchesSearch =
                             !normalizedSearch ||
                             String(t.subject || "").toLowerCase().includes(normalizedSearch) ||
                             String(t.ticketNumber || "").toLowerCase().includes(normalizedSearch) ||
-                            String(t.teacherName || "").toLowerCase().includes(normalizedSearch);
+                            String(t.id || "").toLowerCase().includes(normalizedSearch) ||
+                            String(t.teacherName || "").toLowerCase().includes(normalizedSearch) ||
+                            messageHaystack.includes(normalizedSearch);
                           return matchesStatus && matchesSearch;
                         });
                         const ticketStatusBadge = (st: string) => {
@@ -5808,21 +5916,32 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                                   <Search size={14} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-white/35 pointer-events-none" />
                                   <input
                                     type="text"
+                                    dir="auto"
                                     value={courseTicketSearch}
                                     onChange={(e) => setCourseTicketSearch(e.target.value)}
-                                    placeholder="Search by subject, ticket # or instructor..."
-                                    className="w-full bg-white/[0.03] border border-white/10 rounded-xl pl-9 pr-3.5 py-2.5 text-xs text-white placeholder-white/35 focus:outline-none focus:border-indigo-500/60 transition-colors"
+                                    placeholder="Search by subject, ticket #, instructor, or message..."
+                                    className="w-full h-10 bg-white/[0.03] border border-white/10 rounded-xl pl-9 pr-9 text-xs text-white placeholder-white/35 focus:outline-none focus:border-indigo-500/60 transition-colors"
                                   />
+                                  {courseTicketSearch && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setCourseTicketSearch("")}
+                                      aria-label="Clear search"
+                                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-md text-white/40 hover:text-white cursor-pointer"
+                                    >
+                                      <X size={13} />
+                                    </button>
+                                  )}
                                 </div>
 
-                                <div className="flex items-center gap-2.5 shrink-0">
-                                  <div className="relative">
+                                <div className="flex flex-wrap sm:flex-nowrap items-center gap-2.5 shrink-0">
+                                  <div className="relative flex-1 sm:flex-none">
                                     <Filter size={13} className="absolute left-3 top-1/2 -translate-y-1/2 text-white/40 pointer-events-none" />
                                     <select
                                       value={courseTicketStatusFilter}
                                       onChange={(e) => setCourseTicketStatusFilter(e.target.value)}
                                       aria-label="Filter tickets by status"
-                                      className="bg-[#0d0d14] border border-white/10 rounded-xl pl-8 pr-7 py-2.5 text-xs font-semibold text-white/85 focus:outline-none focus:border-indigo-500/60 cursor-pointer"
+                                      className="w-full sm:w-auto h-10 bg-[#0d0d14] border border-white/10 rounded-xl pl-8 pr-7 text-xs font-semibold text-white/85 focus:outline-none focus:border-indigo-500/60 cursor-pointer"
                                     >
                                       <option value="All">All Statuses ({courseTickets.length})</option>
                                       <option value="Open">Open</option>
@@ -5835,16 +5954,18 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
 
                                   <button
                                     type="button"
+                                    data-create-ticket-button="true"
                                     onClick={() => {
                                       setNewDiscCourseId(String(selectedCourse.id));
                                       setNewDiscTitle("");
                                       setNewDiscBody("");
                                       setNewTicketFile(null);
+                                      setShowCloseTicketConfirm(false);
                                       setShowCreateDiscussionModal(true);
                                     }}
-                                    className="inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-indigo-600 hover:bg-indigo-500 active:scale-[0.98] text-white rounded-xl font-bold text-xs transition-all cursor-pointer shadow-lg shadow-indigo-600/25 whitespace-nowrap"
+                                    className="inline-flex items-center justify-center gap-2 h-10 px-4 bg-indigo-600 hover:bg-indigo-500 active:scale-[0.98] text-white rounded-xl font-bold text-xs transition-all cursor-pointer shadow-lg shadow-indigo-600/20 border border-indigo-500/40 whitespace-nowrap"
                                   >
-                                    <PlusCircle size={15} />
+                                    <Plus size={14} />
                                     <span>Open Support Ticket</span>
                                   </button>
                                 </div>
@@ -6915,56 +7036,6 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                   </div>
                 </div>
 
-                {/* 1. STATISTICS OVERVIEW */}
-                <div className="space-y-3">
-                  <h3 className="font-sans text-xs font-bold uppercase tracking-widest text-white/40">Statistics Overview</h3>
-                  <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
-                    {[
-                      { status: "Pending", title: "Pending", icon: Clock, count: animatedCounts.Pending, color: "text-amber-400", bg: "bg-amber-500/5", border: "border-amber-500/10", activeBorder: "border-amber-500/40 shadow-[0_0_20px_rgba(245,158,11,0.15)] bg-amber-500/[0.02]" },
-                      { status: "Submitted", title: "Submitted", icon: Send, count: animatedCounts.Submitted, color: "text-indigo-400", bg: "bg-indigo-500/5", border: "border-indigo-500/10", activeBorder: "border-indigo-500/40 shadow-[0_0_20px_rgba(99,102,241,0.15)] bg-indigo-500/[0.02]" },
-                      { status: "Reviewing", title: "Reviewing", icon: Search, count: animatedCounts.Reviewing, color: "text-blue-400", bg: "bg-blue-500/5", border: "border-blue-500/10", activeBorder: "border-blue-500/40 shadow-[0_0_20px_rgba(59,130,246,0.15)] bg-blue-500/[0.02]" },
-                      { status: "Revision Required", title: "Revision Required", icon: AlertTriangle, count: animatedCounts.RevisionRequired, color: "text-rose-400", bg: "bg-rose-500/5", border: "border-rose-500/10", activeBorder: "border-rose-500/40 shadow-[0_0_20px_rgba(244,63,94,0.15)] bg-rose-500/[0.02]" },
-                      { status: "Completed", title: "Completed", icon: Award, count: animatedCounts.Completed, color: "text-emerald-400", bg: "bg-emerald-500/5", border: "border-emerald-500/10", activeBorder: "border-emerald-500/40 shadow-[0_0_20px_rgba(16,185,129,0.15)] bg-emerald-500/[0.02]" }
-                    ].map((card) => {
-                      const IconComponent = card.icon;
-                      const isActive = assignmentStatusFilter === card.status;
-                      return (
-                        <motion.button
-                          key={card.status}
-                          whileHover={{ y: -4, scale: 1.02 }}
-                          whileTap={{ scale: 0.98 }}
-                          onClick={() => setAssignmentStatusFilter(isActive ? "All" : card.status as any)}
-                          className={`p-5 rounded-2xl border text-left flex flex-col justify-between h-32 transition-all duration-300 relative overflow-hidden group cursor-pointer ${
-                            isActive ? card.activeBorder : "bg-[#08080c] border-white/[0.06] hover:border-white/15"
-                          }`}
-                        >
-                          <div className="absolute inset-0 bg-gradient-to-tr from-white/[0.01] to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-300 pointer-events-none" />
-                          
-                          <div className="flex items-center justify-between w-full">
-                            <div className={`h-9 w-9 rounded-xl flex items-center justify-center border border-white/5 ${card.bg} ${card.color}`}>
-                              <IconComponent size={16} />
-                            </div>
-                            {isActive && (
-                              <span className={`text-[8px] font-extrabold uppercase tracking-widest px-1.5 py-0.5 rounded-full bg-white/5 border border-white/10 ${card.color}`}>
-                                Active Filter
-                              </span>
-                            )}
-                          </div>
-
-                          <div className="mt-3">
-                            <span className="block font-sans text-[10px] font-bold text-white/40 uppercase tracking-widest leading-none mb-1">
-                              {card.title}
-                            </span>
-                            <span className="font-sans text-2xl font-black text-white leading-none">
-                              {card.count}
-                            </span>
-                          </div>
-                        </motion.button>
-                      );
-                    })}
-                  </div>
-                </div>
-
                 {/* 2. FILTERS */}
                 <div className="bg-[#08080c] border border-white/[0.06] rounded-3xl p-5 space-y-4">
                   <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
@@ -7192,813 +7263,608 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
             );
           })()}
 
-          {activeTab === "achievements" && (
-            <div className="space-y-6 text-left animate-fade-in w-full">
-              {/* Header */}
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-white/[0.05] pb-5">
-                <div className="space-y-1">
-                  <h2 className="font-sans text-xl sm:text-2xl font-black text-white tracking-tight flex items-center gap-2">
-                    <Award className="text-indigo-400" size={24} />
-                    <span>Academic Achievements</span>
-                  </h2>
-                  <p className="text-xs text-white/40 font-sans">
-                    View your academic credentials, course completion statistics, grades transcript, and feedback.
-                  </p>
+          {activeTab === "achievements" && (() => {
+            const completedCoursesList = courses.filter(c => c.status === "Completed" || c.progress >= 100);
+            const gradedAssignmentsList = assignments.filter(
+              (a) => a.status === "Graded" || Boolean(a.grade) || Boolean(a.feedback)
+            );
+            const gradedExamsList = exams.filter(
+              (e) => e.submission && (e.submission.score !== null && e.submission.score !== undefined)
+            );
+
+            const openCertificatePreview = (cert: any) => {
+              const matchingCourse = courses.find(
+                (c) => String(c.id) === String(cert.courseId) || c.title === cert.courseTitle
+              );
+              setViewingCertificateCourse(
+                matchingCourse ? matchingCourse.title : (cert.courseTitle || cert.title || "Course Certificate")
+              );
+            };
+
+            return (
+              <div data-student-achievements-redesign="true" className="space-y-6 text-left animate-fade-in w-full">
+                {/* Header */}
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-white/[0.06] pb-5">
+                  <div className="space-y-1">
+                    <h2 className="font-sans text-xl sm:text-2xl font-black text-white tracking-tight flex items-center gap-2.5">
+                      <Award className="text-indigo-400" size={24} />
+                      <span>Academic Achievements</span>
+                    </h2>
+                    <p className="text-xs text-white/45 font-sans">
+                      Verified academy certificates, completed courses, and recorded assignment &amp; examination grades.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsLoadingCertificates(true);
+                      studentApi.getCertificates()
+                        .then((res) => {
+                          if (res.success && Array.isArray(res.data)) setEarnedCertificates(res.data);
+                        })
+                        .finally(() => setIsLoadingCertificates(false));
+                    }}
+                    className="px-4 py-2 rounded-xl bg-white/[0.03] border border-white/10 hover:bg-white/[0.06] text-xs font-bold text-white/80 transition-all flex items-center gap-2 self-start sm:self-center cursor-pointer"
+                  >
+                    <RefreshCw size={13} className={isLoadingCertificates ? "animate-spin" : ""} />
+                    <span>Refresh Records</span>
+                  </button>
                 </div>
-              </div>
 
-              {/* Sub-tab Navigation */}
-              <div className="sticky top-0 z-20 backdrop-blur-md bg-[#040407]/80 py-3 border-b border-white/[0.04] overflow-x-auto scrollbar-none flex items-center gap-1.5 transition-all">
-                {[
-                  "Overview",
-                  "Certificates",
-                  "Completed Courses",
-                  "Teacher Feedback"
-                ].map((tab) => {
-                  const isActive = achievementsTab === tab;
-                  return (
-                    <button
-                      key={tab}
-                      onClick={() => setAchievementsTab(tab as any)}
-                      className="relative px-3.5 py-2 rounded-xl text-xs font-bold tracking-wide transition-all shrink-0 cursor-pointer"
-                      style={{ WebkitTapHighlightColor: "transparent" }}
-                    >
-                      {isActive && (
-                        <motion.div
-                          layoutId="activeAchievementsTabIndicator"
-                          className="absolute inset-0 bg-indigo-600 rounded-xl shadow-lg shadow-indigo-600/20"
-                          transition={{ type: "spring", stiffness: 380, damping: 30 }}
-                        />
-                      )}
-                      <span className={`relative z-10 transition-colors duration-200 ${isActive ? "text-white" : "text-white/40 hover:text-white/80"}`}>
-                        {tab}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-
-              {/* Tab Contents with animations */}
-              <AnimatePresence mode="wait">
-                <motion.div
-                  key={achievementsTab}
-                  initial={{ opacity: 0, y: 10 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: -10 }}
-                  transition={{ duration: 0.2 }}
-                  className="space-y-6 pt-2"
-                >
-                  {/* OVERVIEW TAB */}
-                  {achievementsTab === "Overview" && (
-                    <div className="space-y-8">
-                      {/* Achievement Statistics */}
-                      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-                        {[
-                          { 
-                            title: "Certificates", 
-                            value: achievementsAnimatedCounts.Certificates, 
-                            icon: Award, 
-                            color: "text-amber-400", 
-                            bg: "bg-amber-500/5", 
-                            border: "border-amber-500/10",
-                            description: "Verifiable credentials"
-                          },
-                          { 
-                            title: "Completed Courses", 
-                            value: achievementsAnimatedCounts.CompletedCourses, 
-                            icon: BookOpen, 
-                            color: "text-indigo-400", 
-                            bg: "bg-indigo-500/5", 
-                            border: "border-indigo-500/10",
-                            description: "Fully completed syllabi"
-                          },
-                          { 
-                            title: "Academic Grade", 
-                            value: achievementsAnimatedCounts.AcademicGrade === 0 ? "..." : `${achievementsAnimatedCounts.AcademicGrade.toFixed(1)} GPA`, 
-                            icon: Sparkles, 
-                            color: "text-purple-400", 
-                            bg: "bg-purple-500/5", 
-                            border: "border-purple-500/10",
-                            description: "Current cumulative grade"
-                          },
-                          { 
-                            title: "Completed Assignments", 
-                            value: achievementsAnimatedCounts.CompletedAssignments, 
-                            icon: CheckSquare, 
-                            color: "text-emerald-400", 
-                            bg: "bg-emerald-500/5", 
-                            border: "border-emerald-500/10",
-                            description: "Syllabus hand-ins graded"
-                          }
-                        ].map((stat, i) => {
-                          const IconComponent = stat.icon;
-                          return (
-                            <motion.div
-                              key={stat.title}
-                              whileHover={{ y: -4, scale: 1.01 }}
-                              className="bg-[#08080c] border border-white/[0.06] hover:border-white/10 rounded-2xl p-5 flex flex-col justify-between h-32 shadow-[0_4px_20px_rgba(0,0,0,0.3)] transition-all relative overflow-hidden group text-left"
-                            >
-                              <div className="absolute inset-0 bg-gradient-to-tr from-white/[0.01] to-transparent pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity duration-300" />
-                              <div className="flex items-center justify-between w-full">
-                                <span className="text-[10px] font-bold text-white/40 uppercase tracking-wider">{stat.title}</span>
-                                <div className={`p-2 rounded-lg ${stat.bg} ${stat.border} ${stat.color}`}>
-                                  <IconComponent size={14} />
-                                </div>
-                              </div>
-                              <div className="mt-3 space-y-0.5">
-                                <span className="block text-2xl sm:text-3xl font-black text-white tracking-tight leading-none">
-                                  {stat.title === "Academic Grade" && achievementsAnimatedCounts.AcademicGrade > 0 ? "4.0 GPA" : stat.value}
-                                </span>
-                                <span className="block text-[9px] text-white/30 font-medium">{stat.description}</span>
-                              </div>
-                            </motion.div>
-                          );
-                        })}
-                      </div>
-
-                      {/* Achievement Summary Section */}
-                      <div className="space-y-4">
-                        <h3 className="font-sans text-xs font-bold uppercase tracking-widest text-white/40 border-b border-white/[0.04] pb-2">Achievement Summary</h3>
-                        <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-                          
-                          {/* Latest Certificate */}
-                          <div className="bg-[#08080c] border border-amber-500/10 hover:border-amber-500/20 rounded-2xl p-5 flex flex-col justify-between gap-4 shadow-[0_4px_25px_rgba(0,0,0,0.4)] transition-all duration-300 relative overflow-hidden group">
-                            <div className="absolute top-0 right-0 w-24 h-24 bg-amber-500/[0.02] rounded-full blur-2xl pointer-events-none" />
-                            {courses.filter(c => c.progress >= 60).length > 0 ? (
-                              <>
-                                <div className="space-y-3">
-                                  <div className="flex items-center justify-between">
-                                    <span className="text-[9px] text-amber-400 font-bold uppercase font-mono tracking-widest">Latest Certificate</span>
-                                    <span className="px-2 py-0.5 rounded-md text-[8px] font-extrabold uppercase font-mono bg-amber-500/10 text-amber-400 border border-amber-500/20">Credentials Active</span>
-                                  </div>
-                                  <div className="space-y-1">
-                                    <h4 className="font-sans text-sm font-black text-white group-hover:text-amber-300 transition-colors">
-                                      {courses.filter(c => c.progress >= 60)[0].title}
-                                    </h4>
-                                    <p className="text-[10px] text-white/40 font-mono">Issued: {courses.filter(c => c.progress >= 60)[0].startDate || "2026"}</p>
-                                  </div>
-                                </div>
-                                <button
-                                  onClick={() => setViewingCertificateCourse(courses.filter(c => c.progress >= 60)[0].title)}
-                                  className="w-full py-2 bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/20 hover:border-amber-500/30 text-amber-400 rounded-xl font-bold text-xs transition-all flex items-center justify-center gap-1.5 cursor-pointer font-sans mt-2"
-                                >
-                                  <span>View Certificate</span>
-                                  <ExternalLink size={12} />
-                                </button>
-                              </>
-                            ) : (
-                              <div className="py-8 flex flex-col items-center justify-center text-center space-y-2">
-                                <Award size={24} className="text-amber-500/30" />
-                                <h4 className="font-sans text-xs font-bold text-white">No Certificates Yet</h4>
-                                <p className="text-[10px] text-white/40">Complete courses to unlock verified certificates.</p>
-                              </div>
-                            )}
-                          </div>
-
-                          {/* Latest Completed Course */}
-                          <div className="bg-[#08080c] border border-indigo-500/10 hover:border-indigo-500/20 rounded-2xl p-5 flex flex-col justify-between gap-4 shadow-[0_4px_25px_rgba(0,0,0,0.4)] transition-all duration-300 relative overflow-hidden group">
-                            <div className="absolute top-0 right-0 w-24 h-24 bg-indigo-500/[0.02] rounded-full blur-2xl pointer-events-none" />
-                            {courses.filter(c => c.progress >= 60).length > 0 ? (
-                              <>
-                                <div className="space-y-3">
-                                  <div className="flex items-center justify-between">
-                                    <span className="text-[9px] text-indigo-400 font-bold uppercase font-mono tracking-widest">Completed Course</span>
-                                    <span className="px-2 py-0.5 rounded-md text-[8px] font-extrabold uppercase font-mono bg-indigo-500/10 text-indigo-400 border border-indigo-500/20">Syllabus complete</span>
-                                  </div>
-                                  <div className="space-y-1">
-                                    <h4 className="font-sans text-sm font-black text-white group-hover:text-indigo-300 transition-colors">
-                                      {courses.filter(c => c.progress >= 60)[0].title}
-                                    </h4>
-                                    <div className="flex items-center gap-2">
-                                      <span className="inline-flex items-center gap-1 text-[9px] font-bold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 px-1.5 py-0.5 rounded-md">
-                                        <span className="w-1 h-1 rounded-full bg-emerald-400" /> Completed
-                                      </span>
-                                      <span className="text-[10px] text-white/40 font-mono">• {courses.filter(c => c.progress >= 60)[0].startDate || "2026"}</span>
-                                    </div>
-                                  </div>
-                                </div>
-                                <div className="text-[10px] text-white/50 leading-relaxed font-sans bg-white/[0.01] border border-white/[0.03] p-2.5 rounded-xl">
-                                  {courses.filter(c => c.progress >= 60)[0].instructor}: "Stellar course performance by {profileName || 'Student'}."
-                                </div>
-                              </>
-                            ) : (
-                              <div className="py-8 flex flex-col items-center justify-center text-center space-y-2">
-                                <CheckSquare size={24} className="text-indigo-500/30" />
-                                <h4 className="font-sans text-xs font-bold text-white">No Completed Courses</h4>
-                                <p className="text-[10px] text-white/40">Finish course syllabi to display graduation milestones.</p>
-                              </div>
-                            )}
-                          </div>
-
-                          {/* Latest Teacher Feedback */}
-                          <div className="bg-[#08080c] border border-purple-500/10 hover:border-purple-500/20 rounded-2xl p-5 flex flex-col justify-between gap-4 shadow-[0_4px_25px_rgba(0,0,0,0.4)] transition-all duration-300 relative overflow-hidden group">
-                            <div className="absolute top-0 right-0 w-24 h-24 bg-purple-500/[0.02] rounded-full blur-2xl pointer-events-none" />
-                            {courses.length > 0 ? (
-                              <>
-                                <div className="space-y-3">
-                                  <div className="flex items-center justify-between">
-                                    <span className="text-[9px] text-purple-400 font-bold uppercase font-mono tracking-widest">Instructor Evaluation</span>
-                                    <span className="px-2 py-0.5 rounded-md text-[8px] font-extrabold uppercase font-mono bg-purple-500/10 text-purple-400 border border-purple-500/20">Evaluation</span>
-                                  </div>
-                                  <div className="space-y-1">
-                                    <h4 className="font-sans text-sm font-black text-white group-hover:text-purple-300 transition-colors">
-                                      {courses[0].title}
-                                    </h4>
-                                    <p className="text-[10px] text-white/40 font-mono">By Professor {courses[0].instructor}</p>
-                                  </div>
-                                </div>
-                                <div className="text-[11px] text-white/50 leading-relaxed font-sans line-clamp-2 bg-white/[0.01] border border-white/[0.03] p-2.5 rounded-xl">
-                                  "Consistent progress demonstrated by {profileName || 'Student'} across course sessions."
-                                </div>
-                                <button
-                                  onClick={() => {
-                                    setCourseDetailsTab("Feedback");
-                                    setSelectedCourseId(courses[0].id);
-                                    setActiveTab("courses");
-                                    showCustomToast("Switched to Course Evaluation view", "info");
-                                  }}
-                                  className="w-full py-2 bg-purple-500/10 hover:bg-purple-500/20 border border-purple-500/20 hover:border-purple-500/30 text-purple-400 rounded-xl font-bold text-xs transition-all flex items-center justify-center gap-1.5 cursor-pointer font-sans"
-                                >
-                                  <span>View Feedback</span>
-                                  <ArrowRight size={12} />
-                                </button>
-                              </>
-                            ) : (
-                              <div className="py-8 flex flex-col items-center justify-center text-center space-y-2">
-                                <Sparkles size={24} className="text-purple-500/30" />
-                                <h4 className="font-sans text-xs font-bold text-white">No Teacher Feedback</h4>
-                                <p className="text-[10px] text-white/40">Instructor evaluations will appear after assignment review.</p>
-                              </div>
-                            )}
-                          </div>
-
-                        </div>
-                      </div>
-                    </div>
-                  )}
-
-                  {/* CERTIFICATES TAB */}
-                  {achievementsTab === "Certificates" && (() => {
-                    const earnedCourses = courses.filter(c => c.progress >= 60);
-                    return (
-                      <div className="space-y-6">
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                          {earnedCourses.length === 0 ? (
-                            <div className="col-span-full py-16 px-6 bg-[#08080c] border border-white/[0.04] rounded-3xl text-center flex flex-col items-center justify-center max-w-md mx-auto space-y-4 shadow-2xl">
-                              <div className="h-16 w-16 rounded-full bg-amber-500/5 border border-amber-500/10 flex items-center justify-center text-amber-500/40">
-                                <Award size={32} className="stroke-[1.2]" />
-                              </div>
-                              <div className="space-y-1.5">
-                                <h4 className="font-sans text-base font-black text-white">No Certificates Earned</h4>
-                                <p className="font-sans text-xs text-white/40 leading-relaxed">
-                                  You haven't earned any certificates yet. Complete your courses successfully to receive your certificates.
-                                </p>
-                              </div>
-                            </div>
-                          ) : (
-                            earnedCourses.map((course) => {
-                              return (
-                                <motion.div
-                                  key={course.id}
-                                  initial={{ opacity: 0, y: 15 }}
-                                  animate={{ opacity: 1, y: 0 }}
-                                  className="bg-[#08080c] border border-white/[0.04] hover:border-amber-500/20 rounded-3xl p-5 flex flex-col justify-between gap-5 shadow-[0_4px_30px_rgba(0,0,0,0.5)] hover:-translate-y-1 transition-all duration-300 group h-full relative overflow-hidden"
-                                >
-                                  {/* Top right decorative glow */}
-                                  <div className="absolute -right-4 -top-4 w-24 h-24 bg-amber-500/[0.02] rounded-full blur-xl group-hover:bg-amber-500/[0.04] transition-all" />
-
-                                  {/* Certificate preview image (thumbnail) */}
-                                  <div className="aspect-[1.414/1] w-full rounded-2xl border-2 border-amber-500/15 bg-gradient-to-b from-[#0c0c12] to-[#040406] overflow-hidden relative flex flex-col items-center justify-between p-4 shadow-inner">
-                                    {/* Subtle decorative accents */}
-                                    <div className="absolute inset-1 border border-amber-500/5 rounded-xl pointer-events-none" />
-                                    <div className="absolute -top-12 -right-12 w-24 h-24 bg-amber-500/[0.02] rounded-full blur-xl pointer-events-none" />
-                                    <div className="absolute -bottom-12 -left-12 w-24 h-24 bg-indigo-500/[0.02] rounded-full blur-xl pointer-events-none" />
-                                    <div className="absolute inset-0 bg-[radial-gradient(#ffffff02_1px,transparent_1px)] [background-size:12px_12px] pointer-events-none" />
-
-                                    {/* Top: Academy name */}
-                                    <div className="text-center">
-                                      <h5 className="font-mono text-[7px] uppercase tracking-[0.2em] text-amber-400 font-extrabold leading-none">
-                                        ROOZZERO ACADEMY
-                                      </h5>
-                                      <span className="text-[5px] text-white/20 uppercase tracking-widest font-mono">VERIFIED CREDENTIAL</span>
-                                    </div>
-
-                                    {/* Center: Title & Student Name */}
-                                    <div className="text-center space-y-1">
-                                      <span className="text-[6px] text-white/30 uppercase tracking-widest font-mono">CERTIFICATE OF COMPLETION</span>
-                                      <h4 className="font-sans text-[9px] sm:text-[11px] font-black text-white uppercase tracking-wider line-clamp-1 px-2">
-                                        {course.title}
-                                      </h4>
-                                      <p className="text-[7px] text-amber-200/80 font-serif italic">Presented to {profileName}</p>
-                                    </div>
-
-                                    {/* Bottom: Grade, Seal, Date */}
-                                    <div className="w-full flex items-center justify-between text-[6px] text-white/40 font-mono border-t border-white/[0.04] pt-1.5">
-                                      <span>GRADE: {course.progress >= 90 ? "A" : "B"}</span>
-                                      <div className="h-4 w-4 rounded-full bg-amber-500/10 border border-amber-500/20 flex items-center justify-center text-amber-400">
-                                        <Sparkles size={8} />
-                                      </div>
-                                      <span>RZ-CRT-{course.id}092</span>
-                                    </div>
-
-                                    {/* Interactive hover overlay */}
-                                    <div className="absolute inset-0 bg-black/60 opacity-0 group-hover:opacity-100 transition-opacity duration-300 flex items-center justify-center cursor-pointer" onClick={() => setViewingCertificateCourse(course.title)}>
-                                      <div className="p-2.5 rounded-full bg-amber-500/20 border border-amber-500/40 text-amber-400 transform scale-90 group-hover:scale-100 transition-transform duration-300">
-                                        <ZoomIn size={18} />
-                                      </div>
-                                    </div>
-                                  </div>
-
-                                  {/* Info Content Section */}
-                                  <div className="space-y-3 flex-grow flex flex-col justify-between">
-                                    <div className="space-y-1.5">
-                                      <div className="flex items-center gap-1.5 text-amber-400/80">
-                                        <Award size={14} className="shrink-0" />
-                                        <span className="text-[10px] font-mono uppercase tracking-wider font-bold">Verified Academic Credential</span>
-                                      </div>
-                                      <h4 className="font-sans text-base font-black text-white group-hover:text-amber-300 transition-colors line-clamp-1">
-                                        {course.title}
-                                      </h4>
-                                    </div>
-
-                                    {/* Instructor and issue date */}
-                                    <div className="grid grid-cols-2 gap-2 text-[11px] border-t border-white/[0.04] pt-3 text-white/50 font-sans">
-                                      <div className="space-y-0.5">
-                                        <span className="text-[9px] text-white/30 uppercase font-mono tracking-wider block">Instructor</span>
-                                        <span className="font-semibold block text-white/80">{course.instructor}</span>
-                                      </div>
-                                      <div className="space-y-0.5 text-right">
-                                        <span className="text-[9px] text-white/30 uppercase font-mono tracking-wider block">Issue Date</span>
-                                        <span className="font-semibold block text-white/80">{course.startDate.split(",")[1]?.trim() || "2026"}</span>
-                                      </div>
-                                    </div>
-
-                                    {/* Certificate serial number */}
-                                    <div className="text-[10px] text-white/30 font-mono">
-                                      CREDENTIAL ID: <span className="text-white/50">RZ-CRT-{course.id}092-2026</span>
-                                    </div>
-                                  </div>
-
-                                  {/* Actions section */}
-                                  <div className="grid grid-cols-2 gap-3 pt-2">
-                                    <button
-                                      onClick={() => setViewingCertificateCourse(course.title)}
-                                      className="py-2.5 bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/20 hover:border-amber-500/30 text-amber-400 rounded-2xl font-bold text-xs transition-all flex items-center justify-center gap-1.5 cursor-pointer font-sans"
-                                    >
-                                      <ZoomIn size={12} />
-                                      <span>View</span>
-                                    </button>
-                                    <button
-                                      onClick={() => {
-                                        showCustomToast("Preparing PDF generation...", "info");
-                                        setTimeout(() => {
-                                          const docName = `RZ-CRT-${course.title.replace(/\s+/g, "-")}.pdf`;
-                                          const blob = new Blob(["%PDF-1.4 ..."], { type: "application/pdf" });
-                                          const url = URL.createObjectURL(blob);
-                                          const link = document.createElement("a");
-                                          link.href = url;
-                                          link.download = docName;
-                                          document.body.appendChild(link);
-                                          link.click();
-                                          document.body.removeChild(link);
-                                          URL.revokeObjectURL(url);
-                                          showCustomToast("Downloaded Course Certificate PDF successfully!", "success");
-                                        }, 1200);
-                                      }}
-                                      className="py-2.5 bg-white/[0.02] hover:bg-white/[0.06] border border-white/10 hover:border-white/15 text-white/85 hover:text-white rounded-2xl font-bold text-xs transition-all flex items-center justify-center gap-1.5 cursor-pointer font-sans"
-                                    >
-                                      <Download size={12} />
-                                      <span>Download PDF</span>
-                                    </button>
-                                  </div>
-                                </motion.div>
-                              );
-                            })
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })()}
-
-                  {/* COMPLETED COURSES TAB */}
-                  {achievementsTab === "Completed Courses" && (() => {
-                    const completedCoursesList = courses.filter(c => c.status === "Completed" || c.progress >= 100);
-                    return (
-                      <div className="space-y-6">
-                        {completedCoursesList.length === 0 ? (
-                          <div className="py-16 px-6 bg-[#08080c] border border-white/[0.04] rounded-3xl text-center flex flex-col items-center justify-center max-w-md mx-auto space-y-4 shadow-2xl">
-                            <div className="h-16 w-16 rounded-full bg-indigo-500/5 border border-indigo-500/10 flex items-center justify-center text-indigo-500/40">
-                              <BookOpen size={32} className="stroke-[1.2]" />
-                            </div>
-                            <div className="space-y-1.5">
-                              <h4 className="font-sans text-base font-black text-white">No Completed Courses</h4>
-                              <p className="font-sans text-xs text-white/40 leading-relaxed">
-                                You haven't completed any courses yet. Finish your enrolled courses to see them here.
-                              </p>
-                            </div>
-                          </div>
-                        ) : (
-                          <div className="grid grid-cols-1 md:grid-cols-2 gap-6 items-stretch">
-                            {completedCoursesList.map((course) => {
-                              const finalGrade = course.progress >= 90 ? "A" : course.progress >= 60 ? "B" : "C";
-                              return (
-                                <motion.div
-                                  key={course.id}
-                                  initial={{ opacity: 0, y: 15 }}
-                                  animate={{ opacity: 1, y: 0 }}
-                                  className="bg-[#08080c] border border-white/[0.06] hover:border-indigo-500/20 rounded-3xl p-5 flex flex-col justify-between gap-5 shadow-[0_4px_30px_rgba(0,0,0,0.5)] hover:-translate-y-1 transition-all duration-300 group h-full relative overflow-hidden"
-                                >
-                                  {/* Decorative Top-Right Glow */}
-                                  <div className="absolute -right-4 -top-4 w-24 h-24 bg-indigo-500/[0.02] rounded-full blur-xl group-hover:bg-indigo-500/[0.05] transition-all" />
-
-                                  {/* Thumbnail section */}
-                                  <CourseCoverImage
-                                    src={course.thumbnail}
-                                    alt={course.title}
-                                    aspectClass="aspect-[16/10]"
-                                    roundedClass="rounded-2xl"
-                                  >
-                                    {/* Grade badge overlay */}
-                                    <div className="absolute top-3 right-3 z-10">
-                                      <span className={`inline-flex px-3 py-1 rounded-full text-xs font-black tracking-wider uppercase shadow-lg border ${
-                                        finalGrade === "A" 
-                                          ? "bg-emerald-500/10 text-emerald-400 border-emerald-500/20 shadow-emerald-500/2" 
-                                          : finalGrade === "B" 
-                                          ? "bg-indigo-500/10 text-indigo-400 border-indigo-500/20 shadow-indigo-500/2" 
-                                          : "bg-amber-500/10 text-amber-400 border-amber-500/20 shadow-amber-500/2"
-                                      }`}>
-                                        Grade {finalGrade}
-                                      </span>
-                                    </div>
-                                    {/* Academy name badge on top left */}
-                                    <div className="absolute top-3 left-3 z-10 bg-black/60 backdrop-blur-sm px-2 py-0.5 rounded-md border border-white/5">
-                                      <span className="text-[8px] font-mono tracking-widest text-white/60 uppercase font-bold">RoZ Completed</span>
-                                    </div>
-                                  </CourseCoverImage>
-
-                                  {/* Info Area */}
-                                  <div className="space-y-4 flex-grow flex flex-col justify-between">
-                                    <div className="space-y-1.5">
-                                      <h3 className="font-sans text-lg font-black text-white group-hover:text-indigo-300 transition-colors leading-snug line-clamp-1">
-                                        {course.title}
-                                      </h3>
-                                      <div className="flex items-center gap-1.5 text-white/40 text-xs">
-                                        <Briefcase size={13} className="text-indigo-400" />
-                                        <span>Instructor: <strong className="text-white/75 font-semibold">{course.instructor}</strong></span>
-                                      </div>
-                                    </div>
-
-                                    {/* Date & Session statistics */}
-                                    <div className="grid grid-cols-2 gap-3 bg-white/[0.01] border border-white/[0.03] p-3 rounded-2xl text-xs font-sans">
-                                      <div className="space-y-1">
-                                        <span className="text-[9px] text-white/30 uppercase font-mono tracking-wider block">Duration</span>
-                                        <div className="flex items-center gap-1 text-white/80">
-                                          <CalendarIcon size={12} className="text-white/40" />
-                                          <span className="font-medium line-clamp-1">{course.startDate.split(",")[0]} - {course.endDate.split(",")[0]}</span>
-                                        </div>
-                                      </div>
-                                      <div className="space-y-1 text-right">
-                                        <span className="text-[9px] text-white/30 uppercase font-mono tracking-wider block">Sessions</span>
-                                        <div className="flex items-center gap-1 justify-end text-white/80">
-                                          <Clock size={12} className="text-white/40" />
-                                          <span className="font-mono font-bold">{course.totalSessions} sessions completed</span>
-                                        </div>
-                                      </div>
-                                    </div>
-                                  </div>
-
-                                  {/* Action Buttons Section */}
-                                  <div className="grid grid-cols-3 gap-2 pt-2 border-t border-white/[0.04]">
-                                    {/* View Course */}
-                                    <button
-                                      onClick={() => {
-                                        setActiveTab("courses");
-                                        setSelectedCourseId(course.id);
-                                        setCourseDetailsTab("Overview");
-                                        showCustomToast(`Navigated to ${course.title} course area`, "success");
-                                      }}
-                                      className="py-2.5 px-1 bg-indigo-600/10 hover:bg-indigo-600/20 border border-indigo-500/20 hover:border-indigo-500/30 text-indigo-400 rounded-xl font-bold text-[10px] sm:text-xs transition-all flex items-center justify-center gap-1 cursor-pointer font-sans"
-                                      title="Go to Course page"
-                                    >
-                                      <BookOpen size={12} />
-                                      <span>View Course</span>
-                                    </button>
-
-                                    {/* Certificate */}
-                                    <button
-                                      onClick={() => {
-                                        setViewingCertificateCourse(course.title);
-                                      }}
-                                      className="py-2.5 px-1 bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/20 hover:border-amber-500/30 text-amber-400 rounded-xl font-bold text-[10px] sm:text-xs transition-all flex items-center justify-center gap-1 cursor-pointer font-sans"
-                                      title="View Course Certificate"
-                                    >
-                                      <Award size={12} />
-                                      <span>Certificate</span>
-                                    </button>
-
-                                    {/* Teacher Feedback */}
-                                    <button
-                                      onClick={() => {
-                                        setViewingFeedbackCourse(course);
-                                      }}
-                                      className="py-2.5 px-1 bg-purple-500/10 hover:bg-purple-500/20 border border-purple-500/20 hover:border-purple-500/30 text-purple-400 rounded-xl font-bold text-[10px] sm:text-xs transition-all flex items-center justify-center gap-1 cursor-pointer font-sans"
-                                      title="View Instructor Written Feedback"
-                                    >
-                                      <ClipboardList size={12} />
-                                      <span>Feedback</span>
-                                    </button>
-                                  </div>
-                                </motion.div>
-                              );
-                            })}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })()}
-
-                  {/* TEACHER FEEDBACK TAB */}
-                  {achievementsTab === "Teacher Feedback" && (() => {
-                    const completedCoursesList = courses.filter(c => c.status === "Completed" || c.progress >= 100);
-                    return (
-                      <div className="space-y-6">
-                        {completedCoursesList.length === 0 ? (
-                          <div className="py-16 px-6 bg-[#08080c] border border-white/[0.04] rounded-3xl text-center flex flex-col items-center justify-center max-w-md mx-auto space-y-4 shadow-2xl font-sans">
-                            <div className="h-16 w-16 rounded-full bg-purple-500/5 border border-purple-500/10 flex items-center justify-center text-purple-500/40">
-                              <ClipboardList size={32} className="stroke-[1.2]" />
-                            </div>
-                            <div className="space-y-1.5">
-                              <h4 className="font-sans text-base font-black text-white">No Instructor Feedback</h4>
-                              <p className="font-sans text-xs text-white/40 leading-relaxed">
-                                No instructor feedback is available yet. Complete your courses and wait for your instructor's evaluation to see feedback here.
-                              </p>
-                            </div>
-                          </div>
-                        ) : (
-                          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 items-stretch">
-                            {completedCoursesList.map((course) => {
-                              // Get course feedback based on course title
-                              let recommendation = {
-                                strengths: "Excellent grasp of concurrent rendering paradigms and performance tuning. Demonstrated exceptional engineering in designing custom hooks and memory leak audits.",
-                                weaknesses: "Could spend a bit more focus on documenting decoupled custom architectures and service-to-service state synchronization flows.",
-                                suggestions: "Deepen understanding of React Server Components (RSC) and study HTTP/3 streaming strategies for complex edge delivery.",
-                                comments: `${profileName || firstName || "Student"} has shown stellar performance throughout the core syllabus. Highly capable of leading complex web engineering projects.`
-                              };
-
-                              if (course.title.toLowerCase().includes("design")) {
-                                recommendation = {
-                                  strengths: "Unparalleled eye for pixel-perfection, Swiss typography principles, and WCAG AA contrast compliance in complex dark layouts.",
-                                  weaknesses: "Occasionally spent too much time perfecting micro-interaction timing in early sandbox drafts before establishing baseline wireframes.",
-                                  suggestions: "Perfect standard design token automation using Style Dictionary to scale systems across multiple platforms like Android and iOS.",
-                                  comments: `A masterclass student. ${profileName || firstName || "Student"}'s ability to maintain a dark design theme with aesthetic harmony and high usability is phenomenal.`
-                                };
-                              } else if (course.title.toLowerCase().includes("learning") || course.title.toLowerCase().includes("machine")) {
-                                recommendation = {
-                                  strengths: "Strong theoretical foundations in linear algebra and basic matrix operations.",
-                                  weaknesses: "Lack of active session participation and practical coding lab hand-ins so far.",
-                                  suggestions: "Allocate dedicated hours to step-by-step linear regression foundations and coding gradient descent algorithms from scratch.",
-                                  comments: "Must prioritize syllabus lectures and homework submissions. With consistent attendance, has high potential to grasp advanced deep learning models."
-                                };
-                              }
-
-                              const initials = course.instructor
-                                .split(" ")
-                                .map((n) => n[0])
-                                .join("")
-                                .slice(0, 2)
-                                .toUpperCase();
-
-                              const isVance = course.instructor.includes("Vance");
-                              const isMarcus = course.instructor.includes("Marcus");
-                              const avatarBg = isVance 
-                                ? "bg-indigo-500/10 border-indigo-500/20 text-indigo-400" 
-                                : isMarcus 
-                                ? "bg-amber-500/10 border-amber-500/20 text-amber-400" 
-                                : "bg-purple-500/10 border-purple-500/20 text-purple-400";
-
-                              return (
-                                <motion.div
-                                  key={course.id}
-                                  initial={{ opacity: 0, y: 15 }}
-                                  animate={{ opacity: 1, y: 0 }}
-                                  className="bg-[#08080c] border border-white/[0.06] hover:border-indigo-500/20 rounded-3xl p-6 flex flex-col justify-between gap-5 shadow-[0_4px_30px_rgba(0,0,0,0.5)] hover:-translate-y-1 transition-all duration-300 group h-full relative overflow-hidden text-left font-sans"
-                                >
-                                  {/* Top-Right Decorative Glow */}
-                                  <div className="absolute -right-4 -top-4 w-24 h-24 bg-indigo-500/[0.02] rounded-full blur-xl group-hover:bg-indigo-500/[0.04] transition-all" />
-
-                                  <div className="space-y-4">
-                                    {/* Instructor Info */}
-                                    <div className="flex items-center gap-3">
-                                      <div className={`h-10 w-10 rounded-full flex items-center justify-center font-bold text-xs shrink-0 border ${avatarBg}`}>
-                                        {initials}
-                                      </div>
-                                      <div className="space-y-0.5">
-                                        <h4 className="font-sans text-sm font-bold text-white">{course.instructor}</h4>
-                                        <span className="text-[10px] text-white/40 font-sans block">Instructor</span>
-                                      </div>
-                                    </div>
-
-                                    {/* Course Details Block */}
-                                    <div className="space-y-1">
-                                      <h3 className="font-sans text-sm font-black text-white group-hover:text-indigo-300 transition-colors leading-snug line-clamp-1">
-                                        {course.title}
-                                      </h3>
-                                      <div className="flex items-center gap-1.5 text-white/40 text-[10px] font-mono">
-                                        <CalendarIcon size={11} className="text-white/30" />
-                                        <span>{course.startDate} – {course.endDate}</span>
-                                      </div>
-                                    </div>
-
-                                    {/* Feedback comments section */}
-                                    <div className="bg-white/[0.01] border border-white/[0.04] p-4 rounded-2xl space-y-1.5">
-                                      <span className="text-[9px] text-indigo-400 font-mono font-bold uppercase tracking-wider block">Final Feedback Quote</span>
-                                      <p className="text-xs text-white/70 leading-relaxed font-sans italic line-clamp-4">
-                                        "{recommendation.comments}"
-                                      </p>
-                                    </div>
-                                  </div>
-
-                                  {/* Actions block */}
-                                  <div className="grid grid-cols-2 gap-3 pt-3 border-t border-white/[0.04]">
-                                    {/* Read More button */}
-                                    <button
-                                      onClick={() => setViewingFeedbackCourse(course)}
-                                      className="py-2.5 bg-indigo-600/10 hover:bg-indigo-600/20 border border-indigo-500/20 hover:border-indigo-500/30 text-indigo-400 rounded-xl font-bold text-xs transition-all flex items-center justify-center gap-1.5 cursor-pointer font-sans"
-                                      title="Read full evaluation"
-                                    >
-                                      <ClipboardList size={12} />
-                                      <span>Read More</span>
-                                    </button>
-
-                                    {/* Go to Course button */}
-                                    <button
-                                      onClick={() => {
-                                        setActiveTab("courses");
-                                        setSelectedCourseId(course.id);
-                                        setCourseDetailsTab("Overview");
-                                        showCustomToast(`Navigated to ${course.title} course page`, "success");
-                                      }}
-                                      className="py-2.5 bg-[#0c0c14] hover:bg-white/[0.04] border border-white/10 hover:border-white/15 text-white/90 hover:text-white rounded-xl font-bold text-xs transition-all flex items-center justify-center gap-1.5 cursor-pointer font-sans"
-                                      title="Go to Course details"
-                                    >
-                                      <BookOpen size={12} />
-                                      <span>Go to Course</span>
-                                    </button>
-                                  </div>
-                                </motion.div>
-                              );
-                            })}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })()}
-                </motion.div>
-              </AnimatePresence>
-
-              {/* Certificate Modal Overlay Portal */}
-              {viewingCertificateCourse && (() => {
-                const targetCourse = courses.find(c => c.title === viewingCertificateCourse) || courses[1];
-                return (
-                  <PremiumCertificateViewerModal 
-                    course={targetCourse} 
-                    studentName={profileName}
-                    onClose={() => setViewingCertificateCourse(null)}
-                    showCustomToast={showCustomToast}
-                  />
-                );
-              })()}
-
-              {/* Teacher Feedback Modal Overlay Portal */}
-              {viewingFeedbackCourse && (
-                <AnimatePresence>
-                  <PremiumFeedbackModal
-                    course={viewingFeedbackCourse}
-                    studentName={profileName || firstName || "Student"}
-                    onClose={() => setViewingFeedbackCourse(null)}
-                  />
-                </AnimatePresence>
-              )}
-            </div>
-          )}
-
-          {activeTab === "calendar" && (
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-              {/* Visual mini-calendar grid */}
-              <div className="lg:col-span-1 bg-[#08080c] border border-white/[0.06] rounded-3xl p-5 space-y-4 text-left">
-                <div className="flex items-center justify-between mb-2">
-                  <h3 className="font-sans text-base font-extrabold text-white">July 2026</h3>
-                  <span className="text-[10px] text-white/40 font-bold uppercase tracking-widest">Active Month</span>
-                </div>
-                <div className="grid grid-cols-7 gap-1 text-center text-[10px] font-bold text-white/40 mb-2">
-                  <span>Su</span><span>Mo</span><span>Tu</span><span>We</span><span>Th</span><span>Fr</span><span>Sa</span>
-                </div>
-                <div className="grid grid-cols-7 gap-1 justify-items-center">
-                  {/* Empty cells */}
-                  <div className="h-7 w-7" /><div className="h-7 w-7" />
-                  {Array.from({ length: 30 }).map((_, i) => {
-                    const dayNum = i + 1;
-                    const formattedDay = dayNum < 10 ? `0${dayNum}` : `${dayNum}`;
-                    const isSelected = daysOfWeek[activeDayIndex]?.num === formattedDay;
+                {/* Horizontal Underline Sub-tab Navigation (Aligned with Workspace & Settings Tabs) */}
+                <div className="flex border-b border-white/[0.06] gap-5 text-xs overflow-x-auto scrollbar-none">
+                  {(
+                    [
+                      { id: "Overview", label: "Overview" },
+                      { id: "Certificates", label: `Certificates (${earnedCertificates.length})` },
+                      { id: "Completed Courses", label: `Completed Courses (${completedCoursesList.length})` },
+                      { id: "Academic Records", label: `Academic Records (${gradedAssignmentsList.length + gradedExamsList.length})` }
+                    ] as const
+                  ).map((tab) => {
+                    const isActive = achievementsTab === tab.id;
                     return (
                       <button
-                        key={i}
-                        onClick={() => {
-                          const idx = daysOfWeek.findIndex(d => d.num === formattedDay);
-                          if (idx !== -1) setActiveDayIndex(idx);
-                        }}
-                        disabled={!daysOfWeek.some(d => d.num === formattedDay)}
-                        className={`h-7 w-7 rounded-lg text-[10px] font-bold flex items-center justify-center transition-all ${
-                          isSelected 
-                            ? "bg-indigo-600 text-white shadow-md border border-indigo-400/20" 
-                            : daysOfWeek.some(d => d.num === formattedDay)
-                            ? "bg-white/[0.02] border border-white/5 text-white/80 hover:bg-white/10"
-                            : "text-white/20 pointer-events-none"
+                        key={tab.id}
+                        type="button"
+                        onClick={() => setAchievementsTab(tab.id)}
+                        className={`pb-3 font-bold tracking-wide transition-all relative whitespace-nowrap cursor-pointer shrink-0 ${
+                          isActive ? "text-indigo-400" : "text-white/45 hover:text-white"
                         }`}
                       >
-                        {dayNum}
+                        <span>{tab.label}</span>
+                        {isActive && (
+                          <div className="absolute bottom-0 left-0 right-0 h-[2px] bg-indigo-400" />
+                        )}
                       </button>
                     );
                   })}
                 </div>
 
-                {/* Inline form to add meeting */}
-                <form onSubmit={handleAddMeeting} className="border-t border-white/[0.04] pt-4 space-y-3 text-left">
-                  <span className="text-[9px] font-bold text-white/30 tracking-widest uppercase block">Schedule New Slot</span>
-                  <input
-                    type="text"
-                    required
-                    placeholder="Meeting Title"
-                    value={newMeetingTitle}
-                    onChange={(e) => setNewMeetingTitle(e.target.value)}
-                    className="w-full bg-white/[0.02] border border-white/10 rounded-xl px-3 py-2 text-xs text-white placeholder-white/30 focus:outline-none focus:border-white/20 transition-all"
-                  />
-                  <input
-                    type="text"
-                    required
-                    placeholder="e.g. 1:00 - 2:00 pm"
-                    value={newMeetingTime}
-                    onChange={(e) => setNewMeetingTime(e.target.value)}
-                    className="w-full bg-white/[0.02] border border-white/10 rounded-xl px-3 py-2 text-xs text-white placeholder-white/30 focus:outline-none focus:border-white/20 transition-all"
-                  />
-                  <textarea
-                    placeholder="Brief description..."
-                    value={newMeetingDesc}
-                    onChange={(e) => setNewMeetingDesc(e.target.value)}
-                    className="w-full bg-white/[0.02] border border-white/10 rounded-xl px-3 py-2 text-xs text-white placeholder-white/30 focus:outline-none focus:border-white/20 transition-all min-h-[60px]"
-                  />
-                  <button
-                    type="submit"
-                    className="w-full py-2 bg-indigo-600 hover:bg-indigo-500 rounded-xl font-bold text-xs text-white transition-all text-center"
+                {/* Tab Contents */}
+                <AnimatePresence mode="wait">
+                  <motion.div
+                    key={achievementsTab}
+                    initial={{ opacity: 0, y: 10 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -10 }}
+                    transition={{ duration: 0.2 }}
+                    className="space-y-6 pt-1"
                   >
-                    Add to Schedule
-                  </button>
-                </form>
-              </div>
+                    {/* OVERVIEW TAB — 100% Real Backend Data */}
+                    {achievementsTab === "Overview" && (
+                      <div className="space-y-6">
+                        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                          <div className="bg-[#08080c] border border-white/[0.06] rounded-2xl p-5 flex flex-col justify-between gap-3">
+                            <div className="flex items-center justify-between">
+                              <span className="text-[10px] font-bold text-white/45 uppercase tracking-wider">Verified Certificates</span>
+                              <div className="p-2 rounded-xl bg-amber-500/10 border border-amber-500/20 text-amber-400">
+                                <Award size={15} />
+                              </div>
+                            </div>
+                            <div>
+                              <span className="text-2xl font-black text-white">{earnedCertificates.length}</span>
+                              <span className="block text-[10px] text-white/40 mt-0.5">Issued by academy admin</span>
+                            </div>
+                          </div>
 
-              {/* Day's appointments list */}
-              <div className="lg:col-span-2 bg-[#08080c] border border-white/[0.06] rounded-3xl p-6 space-y-6 text-left">
-                <div className="border-b border-white/[0.05] pb-4 flex items-center justify-between">
-                  <div className="space-y-1">
-                    <span className="text-[10px] text-indigo-400 font-bold uppercase tracking-wider block">July 2026 Agenda</span>
-                    <h2 className="font-sans text-lg font-black text-white">
-                      Selected Day: {daysOfWeek[activeDayIndex]?.day || "Mon"} {daysOfWeek[activeDayIndex]?.num || "07"}
-                    </h2>
-                  </div>
-                  <span className="bg-white/[0.03] border border-white/10 text-white/80 text-xs px-3 py-1 rounded-xl">
-                    {calendarEvents.filter(ev => ev.date === `${daysOfWeek[activeDayIndex]?.day} ${daysOfWeek[activeDayIndex]?.num}`).length} Events
-                  </span>
-                </div>
+                          <div className="bg-[#08080c] border border-white/[0.06] rounded-2xl p-5 flex flex-col justify-between gap-3">
+                            <div className="flex items-center justify-between">
+                              <span className="text-[10px] font-bold text-white/45 uppercase tracking-wider">Completed Courses</span>
+                              <div className="p-2 rounded-xl bg-indigo-500/10 border border-indigo-500/20 text-indigo-400">
+                                <BookOpen size={15} />
+                              </div>
+                            </div>
+                            <div>
+                              <span className="text-2xl font-black text-white">{completedCoursesList.length}</span>
+                              <span className="block text-[10px] text-white/40 mt-0.5">Out of {courses.length} enrolled</span>
+                            </div>
+                          </div>
 
-                <div className="space-y-4">
-                  {(() => {
-                    const activeDayStr = `${daysOfWeek[activeDayIndex]?.day} ${daysOfWeek[activeDayIndex]?.num}`;
-                    const activeEvs = calendarEvents.filter(ev => ev.date === activeDayStr);
-                    if (activeEvs.length === 0) {
-                      return (
-                        <div className="py-12 text-center text-white/30 space-y-2">
-                          <p className="font-sans text-sm">No scheduled events for this day.</p>
-                          <p className="text-[10px]">Use the sidebar form to add an academic slot.</p>
+                          <div className="bg-[#08080c] border border-white/[0.06] rounded-2xl p-5 flex flex-col justify-between gap-3">
+                            <div className="flex items-center justify-between">
+                              <span className="text-[10px] font-bold text-white/45 uppercase tracking-wider">Graded Assignments</span>
+                              <div className="p-2 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-400">
+                                <CheckSquare size={15} />
+                              </div>
+                            </div>
+                            <div>
+                              <span className="text-2xl font-black text-white">{gradedAssignmentsList.length}</span>
+                              <span className="block text-[10px] text-white/40 mt-0.5">Instructor evaluated</span>
+                            </div>
+                          </div>
+
+                          <div className="bg-[#08080c] border border-white/[0.06] rounded-2xl p-5 flex flex-col justify-between gap-3">
+                            <div className="flex items-center justify-between">
+                              <span className="text-[10px] font-bold text-white/45 uppercase tracking-wider">Graded Exams</span>
+                              <div className="p-2 rounded-xl bg-purple-500/10 border border-purple-500/20 text-purple-400">
+                                <ClipboardList size={15} />
+                              </div>
+                            </div>
+                            <div>
+                              <span className="text-2xl font-black text-white">{gradedExamsList.length}</span>
+                              <span className="block text-[10px] text-white/40 mt-0.5">Scored assessments</span>
+                            </div>
+                          </div>
                         </div>
-                      );
-                    }
-                    return activeEvs.map((ev) => (
-                      <div key={ev.id} className="p-5 rounded-2xl bg-white/[0.01] border border-white/[0.03] hover:border-white/[0.06] transition-all flex flex-col md:flex-row md:items-center justify-between gap-4 text-left">
-                        <div className="space-y-1.5 max-w-lg">
-                          <span className="text-[10px] text-emerald-400 font-bold uppercase font-mono tracking-wider">{ev.time}</span>
-                          <h4 className="font-sans text-sm font-black text-white">{ev.title}</h4>
-                          <p className="font-sans text-xs text-white/50 leading-relaxed">{ev.desc}</p>
+
+                        {/* Organized Summary Cards — Strictly Real Records Only */}
+                        <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+                          {/* Latest Earned Certificate */}
+                          <div className="bg-[#08080c] border border-white/[0.06] rounded-3xl p-5 flex flex-col justify-between gap-4">
+                            <div className="flex items-center justify-between border-b border-white/[0.05] pb-3">
+                              <span className="text-xs font-bold text-white flex items-center gap-2">
+                                <Award size={15} className="text-amber-400" />
+                                <span>Latest Certificate</span>
+                              </span>
+                              {earnedCertificates.length > 0 && (
+                                <span className="px-2 py-0.5 rounded-full text-[9px] font-bold uppercase bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+                                  Verified
+                                </span>
+                              )}
+                            </div>
+
+                            {earnedCertificates.length > 0 ? (
+                              <>
+                                <div className="space-y-1.5">
+                                  <h4 dir="auto" className="text-sm font-bold text-white">
+                                    {earnedCertificates[0].courseTitle || earnedCertificates[0].title || "Course Certificate"}
+                                  </h4>
+                                  <p className="text-[11px] text-white/50 font-mono">
+                                    ID: {earnedCertificates[0].certificateNumber || earnedCertificates[0].id}
+                                  </p>
+                                  <p className="text-[11px] text-white/45">
+                                    Issued: {earnedCertificates[0].issueDate ? new Date(earnedCertificates[0].issueDate).toLocaleDateString() : "—"}
+                                  </p>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => openCertificatePreview(earnedCertificates[0])}
+                                  className="w-full py-2.5 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/25 text-amber-300 font-bold text-xs transition-all flex items-center justify-center gap-1.5 cursor-pointer"
+                                >
+                                  <ZoomIn size={13} />
+                                  <span>View Certificate</span>
+                                </button>
+                              </>
+                            ) : (
+                              <div className="py-6 text-center space-y-1.5">
+                                <Award size={22} className="mx-auto text-white/20" />
+                                <p className="text-xs font-bold text-white/70">No certificates issued yet</p>
+                                <p className="text-[11px] text-white/40">
+                                  Certificates appear here once issued by academy administration upon course completion.
+                                </p>
+                              </div>
+                            )}
+                          </div>
+
+                          {/* Latest Completed Course */}
+                          <div className="bg-[#08080c] border border-white/[0.06] rounded-3xl p-5 flex flex-col justify-between gap-4">
+                            <div className="flex items-center justify-between border-b border-white/[0.05] pb-3">
+                              <span className="text-xs font-bold text-white flex items-center gap-2">
+                                <BookOpen size={15} className="text-indigo-400" />
+                                <span>Completed Courses</span>
+                              </span>
+                              <span className="text-[10px] font-mono text-white/45">{completedCoursesList.length} total</span>
+                            </div>
+
+                            {completedCoursesList.length > 0 ? (
+                              <>
+                                <div className="space-y-1.5">
+                                  <h4 dir="auto" className="text-sm font-bold text-white">
+                                    {completedCoursesList[0].title}
+                                  </h4>
+                                  <p className="text-[11px] text-white/50">
+                                    Instructor: <span className="text-white/80 font-semibold">{completedCoursesList[0].instructor}</span>
+                                  </p>
+                                  <p className="text-[11px] text-white/45 font-mono">
+                                    Sessions: {completedCoursesList[0].completedSessions} / {completedCoursesList[0].totalSessions}
+                                  </p>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setActiveTab("courses");
+                                    setSelectedCourseId(completedCoursesList[0].id);
+                                    setCourseDetailsTab("Overview");
+                                  }}
+                                  className="w-full py-2.5 rounded-xl bg-indigo-500/10 hover:bg-indigo-500/20 border border-indigo-500/25 text-indigo-300 font-bold text-xs transition-all flex items-center justify-center gap-1.5 cursor-pointer"
+                                >
+                                  <BookOpen size={13} />
+                                  <span>Open Course</span>
+                                </button>
+                              </>
+                            ) : (
+                              <div className="py-6 text-center space-y-1.5">
+                                <BookOpen size={22} className="mx-auto text-white/20" />
+                                <p className="text-xs font-bold text-white/70">No completed courses yet</p>
+                                <p className="text-[11px] text-white/40">
+                                  Courses marked as completed will be listed here with your final progress.
+                                </p>
+                              </div>
+                            )}
+                          </div>
+
+                          {/* Latest Graded Record */}
+                          <div className="bg-[#08080c] border border-white/[0.06] rounded-3xl p-5 flex flex-col justify-between gap-4">
+                            <div className="flex items-center justify-between border-b border-white/[0.05] pb-3">
+                              <span className="text-xs font-bold text-white flex items-center gap-2">
+                                <CheckCircle2 size={15} className="text-emerald-400" />
+                                <span>Latest Academic Record</span>
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => setAchievementsTab("Academic Records")}
+                                className="text-[10px] font-bold text-indigo-400 hover:text-indigo-300 cursor-pointer"
+                              >
+                                View All →
+                              </button>
+                            </div>
+
+                            {gradedAssignmentsList.length > 0 ? (
+                              <div className="space-y-2">
+                                <span className="text-[10px] font-mono uppercase text-emerald-400 font-bold">Graded Assignment</span>
+                                <h4 dir="auto" className="text-sm font-bold text-white">{gradedAssignmentsList[0].title}</h4>
+                                <p className="text-[11px] text-white/50">{gradedAssignmentsList[0].course}</p>
+                                {gradedAssignmentsList[0].grade && (
+                                  <span className="inline-flex px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-500/10 text-emerald-300 border border-emerald-500/25">
+                                    Grade: {gradedAssignmentsList[0].grade}
+                                  </span>
+                                )}
+                                {gradedAssignmentsList[0].feedback && (
+                                  <p dir="auto" className="text-[11px] text-white/60 bg-white/[0.02] border border-white/[0.05] rounded-xl p-2.5 line-clamp-2">
+                                    {gradedAssignmentsList[0].feedback}
+                                  </p>
+                                )}
+                              </div>
+                            ) : gradedExamsList.length > 0 ? (
+                              <div className="space-y-2">
+                                <span className="text-[10px] font-mono uppercase text-purple-400 font-bold">Graded Exam</span>
+                                <h4 dir="auto" className="text-sm font-bold text-white">{gradedExamsList[0].title}</h4>
+                                <span className="inline-flex px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-purple-500/10 text-purple-300 border border-purple-500/25">
+                                  Score: {gradedExamsList[0].submission.score}%
+                                </span>
+                                {gradedExamsList[0].submission.feedback && (
+                                  <p dir="auto" className="text-[11px] text-white/60 bg-white/[0.02] border border-white/[0.05] rounded-xl p-2.5 line-clamp-2">
+                                    {gradedExamsList[0].submission.feedback}
+                                  </p>
+                                )}
+                              </div>
+                            ) : (
+                              <div className="py-6 text-center space-y-1.5">
+                                <ClipboardList size={22} className="mx-auto text-white/20" />
+                                <p className="text-xs font-bold text-white/70">No graded records yet</p>
+                                <p className="text-[11px] text-white/40">
+                                  Graded assignments, exams, and instructor feedback will appear here once recorded.
+                                </p>
+                              </div>
+                            )}
+                          </div>
                         </div>
-                        <span className="inline-flex self-start md:self-center px-2.5 py-1 rounded-xl text-[10px] font-bold bg-white/[0.03] border border-white/[0.05] text-white/70">
-                          Scheduled
-                        </span>
                       </div>
-                    ));
-                  })()}
-                </div>
+                    )}
+
+                    {/* CERTIFICATES TAB — Strictly Real Certificates from DB */}
+                    {achievementsTab === "Certificates" && (
+                      <div className="space-y-5">
+                        {isLoadingCertificates ? (
+                          <div className="py-16 text-center flex flex-col items-center justify-center space-y-3">
+                            <RefreshCw className="animate-spin text-indigo-400" size={22} />
+                            <p className="text-xs text-white/45">Loading issued certificates...</p>
+                          </div>
+                        ) : earnedCertificates.length === 0 ? (
+                          <div className="py-16 px-6 bg-[#08080c] border border-dashed border-white/10 rounded-3xl text-center flex flex-col items-center justify-center max-w-lg mx-auto space-y-3">
+                            <div className="h-14 w-14 rounded-2xl bg-amber-500/10 border border-amber-500/20 flex items-center justify-center text-amber-400">
+                              <Award size={26} />
+                            </div>
+                            <h4 className="font-sans text-base font-bold text-white">No Verified Certificates Yet</h4>
+                            <p className="font-sans text-xs text-white/45 leading-relaxed">
+                              You do not have any issued certificates yet. Once you complete an enrolled course and academy administration issues your certificate, it will appear here for viewing and verification.
+                            </p>
+                          </div>
+                        ) : (
+                          <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                            {earnedCertificates.map((cert: any) => (
+                              <div
+                                key={cert.id}
+                                className="bg-[#08080c] border border-white/[0.06] hover:border-amber-500/30 rounded-3xl p-5 flex flex-col justify-between gap-4 transition-all"
+                              >
+                                <div className="space-y-3">
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="inline-flex items-center gap-1.5 text-[10px] font-mono uppercase tracking-wider font-bold text-amber-400">
+                                      <Award size={13} />
+                                      <span>Verified Credential</span>
+                                    </span>
+                                    <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase border ${
+                                      cert.status === "Revoked"
+                                        ? "bg-rose-500/10 text-rose-400 border-rose-500/25"
+                                        : "bg-emerald-500/10 text-emerald-400 border-emerald-500/25"
+                                    }`}>
+                                      {cert.status || "Issued"}
+                                    </span>
+                                  </div>
+
+                                  <h4 dir="auto" className="text-base font-bold text-white">
+                                    {cert.courseTitle || cert.title || "Course Certificate"}
+                                  </h4>
+
+                                  <div className="grid grid-cols-2 gap-3 text-xs pt-2 border-t border-white/[0.05]">
+                                    <div>
+                                      <span className="text-[9px] text-white/40 uppercase font-mono block">Instructor</span>
+                                      <span className="font-semibold text-white/85">{cert.instructorName || "Roozzero Faculty"}</span>
+                                    </div>
+                                    <div>
+                                      <span className="text-[9px] text-white/40 uppercase font-mono block">Issue Date</span>
+                                      <span className="font-semibold text-white/85">
+                                        {cert.issueDate ? new Date(cert.issueDate).toLocaleDateString() : "—"}
+                                      </span>
+                                    </div>
+                                    <div>
+                                      <span className="text-[9px] text-white/40 uppercase font-mono block">Certificate #</span>
+                                      <span className="font-mono text-[11px] text-indigo-300">{cert.certificateNumber || cert.id}</span>
+                                    </div>
+                                    <div>
+                                      <span className="text-[9px] text-white/40 uppercase font-mono block">Final Grade</span>
+                                      <span className="font-semibold text-emerald-400">{cert.finalGrade || "Verified"}</span>
+                                    </div>
+                                  </div>
+                                </div>
+
+                                <div className="flex items-center gap-2.5 pt-2 border-t border-white/[0.05]">
+                                  <button
+                                    type="button"
+                                    onClick={() => openCertificatePreview(cert)}
+                                    className="flex-1 py-2.5 bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/25 text-amber-300 rounded-xl font-bold text-xs transition-all flex items-center justify-center gap-1.5 cursor-pointer"
+                                  >
+                                    <ZoomIn size={13} />
+                                    <span>View Certificate</span>
+                                  </button>
+                                  {cert.pdfUrl && (
+                                    <a
+                                      href={cert.pdfUrl}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      className="flex-1 py-2.5 bg-white/[0.03] hover:bg-white/[0.07] border border-white/10 text-white/85 rounded-xl font-bold text-xs transition-all flex items-center justify-center gap-1.5"
+                                    >
+                                      <Download size={13} />
+                                      <span>Download PDF</span>
+                                    </a>
+                                  )}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {/* COMPLETED COURSES TAB — Strictly Real Completed Courses */}
+                    {achievementsTab === "Completed Courses" && (
+                      <div className="space-y-5">
+                        {completedCoursesList.length === 0 ? (
+                          <div className="py-16 px-6 bg-[#08080c] border border-dashed border-white/10 rounded-3xl text-center flex flex-col items-center justify-center max-w-lg mx-auto space-y-3">
+                            <div className="h-14 w-14 rounded-2xl bg-indigo-500/10 border border-indigo-500/20 flex items-center justify-center text-indigo-400">
+                              <BookOpen size={26} />
+                            </div>
+                            <h4 className="font-sans text-base font-bold text-white">No Completed Courses Yet</h4>
+                            <p className="font-sans text-xs text-white/45 leading-relaxed">
+                              You have not completed any courses yet. Finished courses will appear here with your real session and completion records.
+                            </p>
+                          </div>
+                        ) : (
+                          <div className="grid grid-cols-1 md:grid-cols-2 gap-5 items-stretch">
+                            {completedCoursesList.map((course) => {
+                              const matchingCert = earnedCertificates.find(
+                                (c: any) => String(c.courseId) === String(course.id)
+                              );
+                              return (
+                                <div
+                                  key={course.id}
+                                  className="bg-[#08080c] border border-white/[0.06] hover:border-indigo-500/25 rounded-3xl p-5 flex flex-col justify-between gap-4 transition-all"
+                                >
+                                  <div className="space-y-4">
+                                    <CourseCoverImage
+                                      src={course.thumbnail}
+                                      alt={course.title}
+                                      aspectClass="aspect-[16/9]"
+                                      roundedClass="rounded-2xl"
+                                    >
+                                      <div className="absolute top-3 right-3 z-10">
+                                        <span className="inline-flex px-2.5 py-1 rounded-full text-[10px] font-bold uppercase bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                                          Completed
+                                        </span>
+                                      </div>
+                                    </CourseCoverImage>
+
+                                    <div className="space-y-1.5">
+                                      <h3 dir="auto" className="font-sans text-base font-bold text-white leading-snug">
+                                        {course.title}
+                                      </h3>
+                                      <p className="text-xs text-white/50">
+                                        Instructor: <strong className="text-white/80">{course.instructor}</strong>
+                                      </p>
+                                    </div>
+
+                                    <div className="grid grid-cols-2 gap-3 bg-white/[0.02] border border-white/[0.05] p-3 rounded-2xl text-xs">
+                                      <div>
+                                        <span className="text-[9px] text-white/40 uppercase font-mono block">Term Dates</span>
+                                        <span className="font-medium text-white/85">{course.startDate || "—"} – {course.endDate || "—"}</span>
+                                      </div>
+                                      <div className="text-right">
+                                        <span className="text-[9px] text-white/40 uppercase font-mono block">Sessions</span>
+                                        <span className="font-mono font-bold text-white/85">{course.completedSessions} / {course.totalSessions}</span>
+                                      </div>
+                                    </div>
+                                  </div>
+
+                                  <div className="flex items-center gap-2.5 pt-2 border-t border-white/[0.05]">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setActiveTab("courses");
+                                        setSelectedCourseId(course.id);
+                                        setCourseDetailsTab("Overview");
+                                      }}
+                                      className="flex-1 py-2.5 bg-indigo-600/15 hover:bg-indigo-600/25 border border-indigo-500/25 text-indigo-300 rounded-xl font-bold text-xs transition-all flex items-center justify-center gap-1.5 cursor-pointer"
+                                    >
+                                      <BookOpen size={13} />
+                                      <span>Open Course</span>
+                                    </button>
+                                    {matchingCert && (
+                                      <button
+                                        type="button"
+                                        onClick={() => openCertificatePreview(matchingCert)}
+                                        className="flex-1 py-2.5 bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/25 text-amber-300 rounded-xl font-bold text-xs transition-all flex items-center justify-center gap-1.5 cursor-pointer"
+                                      >
+                                        <Award size={13} />
+                                        <span>View Certificate</span>
+                                      </button>
+                                    )}
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {/* ACADEMIC RECORDS TAB — Strictly Real Graded Assignments & Exams */}
+                    {achievementsTab === "Academic Records" && (
+                      <div className="space-y-6">
+                        {gradedAssignmentsList.length === 0 && gradedExamsList.length === 0 ? (
+                          <div className="py-16 px-6 bg-[#08080c] border border-dashed border-white/10 rounded-3xl text-center flex flex-col items-center justify-center max-w-lg mx-auto space-y-3">
+                            <div className="h-14 w-14 rounded-2xl bg-purple-500/10 border border-purple-500/20 flex items-center justify-center text-purple-400">
+                              <ClipboardList size={26} />
+                            </div>
+                            <h4 className="font-sans text-base font-bold text-white">No Graded Records Yet</h4>
+                            <p className="font-sans text-xs text-white/45 leading-relaxed">
+                              Your graded assignments, examination scores, and written instructor feedback will be listed here once published.
+                            </p>
+                          </div>
+                        ) : (
+                          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+                            {/* Graded Assignments Column */}
+                            <div className="bg-[#08080c] border border-white/[0.06] rounded-3xl p-5 space-y-4">
+                              <div className="flex items-center justify-between border-b border-white/[0.05] pb-3">
+                                <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                                  <CheckSquare size={15} className="text-emerald-400" />
+                                  <span>Graded Assignments ({gradedAssignmentsList.length})</span>
+                                </h3>
+                              </div>
+                              {gradedAssignmentsList.length === 0 ? (
+                                <p className="text-xs text-white/45 py-6 text-center">No graded assignments recorded yet.</p>
+                              ) : (
+                                <div className="space-y-3">
+                                  {gradedAssignmentsList.map((asg) => (
+                                    <div key={asg.id} className="p-4 rounded-2xl bg-white/[0.02] border border-white/[0.05] space-y-2">
+                                      <div className="flex items-start justify-between gap-3">
+                                        <div className="min-w-0">
+                                          <h4 dir="auto" className="text-xs font-bold text-white truncate">{asg.title}</h4>
+                                          <p className="text-[11px] text-white/45">{asg.course}</p>
+                                        </div>
+                                        {asg.grade && (
+                                          <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 shrink-0">
+                                            {asg.grade}
+                                          </span>
+                                        )}
+                                      </div>
+                                      {asg.feedback && (
+                                        <p dir="auto" className="text-xs text-white/65 bg-black/25 border border-white/[0.04] rounded-xl p-3 leading-relaxed">
+                                          {asg.feedback}
+                                        </p>
+                                      )}
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+
+                            {/* Graded Exams Column */}
+                            <div className="bg-[#08080c] border border-white/[0.06] rounded-3xl p-5 space-y-4">
+                              <div className="flex items-center justify-between border-b border-white/[0.05] pb-3">
+                                <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                                  <ClipboardList size={15} className="text-purple-400" />
+                                  <span>Graded Examinations ({gradedExamsList.length})</span>
+                                </h3>
+                              </div>
+                              {gradedExamsList.length === 0 ? (
+                                <p className="text-xs text-white/45 py-6 text-center">No graded examinations recorded yet.</p>
+                              ) : (
+                                <div className="space-y-3">
+                                  {gradedExamsList.map((ex: any) => (
+                                    <div key={ex.id} className="p-4 rounded-2xl bg-white/[0.02] border border-white/[0.05] space-y-2">
+                                      <div className="flex items-start justify-between gap-3">
+                                        <div className="min-w-0">
+                                          <h4 dir="auto" className="text-xs font-bold text-white truncate">{ex.title}</h4>
+                                          <p className="text-[11px] text-white/45">{ex.courseTitle || ex.course || "Course Exam"}</p>
+                                        </div>
+                                        <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-purple-500/15 text-purple-300 border border-purple-500/30 shrink-0">
+                                          {ex.submission.score}%
+                                        </span>
+                                      </div>
+                                      {ex.submission.feedback && (
+                                        <p dir="auto" className="text-xs text-white/65 bg-black/25 border border-white/[0.04] rounded-xl p-3 leading-relaxed">
+                                          {ex.submission.feedback}
+                                        </p>
+                                      )}
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </motion.div>
+                </AnimatePresence>
+
+                {/* Certificate Modal Overlay Portal */}
+                {viewingCertificateCourse && (() => {
+                  const targetCert = earnedCertificates.find(
+                    (c: any) => (c.courseTitle || c.title) === viewingCertificateCourse
+                  );
+                  const matchedCourse = courses.find((c) => c.title === viewingCertificateCourse);
+                  const targetCourse = matchedCourse || {
+                    id: String(targetCert?.courseId || targetCert?.id || "cert"),
+                    title: viewingCertificateCourse,
+                    instructor: targetCert?.instructorName || "Roozzero Faculty",
+                    startDate: targetCert?.issueDate ? new Date(targetCert.issueDate).toLocaleDateString() : "",
+                    endDate: targetCert?.issueDate ? new Date(targetCert.issueDate).toLocaleDateString() : "",
+                    totalSessions: 0,
+                    progress: 100
+                  };
+                  return (
+                    <PremiumCertificateViewerModal
+                      course={targetCourse}
+                      studentName={profileName}
+                      onClose={() => setViewingCertificateCourse(null)}
+                      showCustomToast={showCustomToast}
+                    />
+                  );
+                })()}
               </div>
-            </div>
-          )}
+            );
+          })()}
 
           {/* EXAMINATIONS TAB */}
           {activeTab === "exams" && (
@@ -8027,37 +7893,6 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                   <RefreshCw size={13} className={isLoadingExams ? "animate-spin" : ""} />
                   <span>Refresh Exams</span>
                 </button>
-              </div>
-
-              {/* Stats overview */}
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                <div className="p-4 rounded-2xl bg-white/[0.02] border border-white/[0.05]">
-                  <span className="text-[10px] text-white/40 uppercase font-mono block">Total Assigned</span>
-                  <span className="text-xl font-black text-white mt-1 block">{exams.length}</span>
-                </div>
-                <div className="p-4 rounded-2xl bg-white/[0.02] border border-white/[0.05]">
-                  <span className="text-[10px] text-emerald-400 uppercase font-mono block">Completed</span>
-                  <span className="text-xl font-black text-emerald-400 mt-1 block">
-                    {exams.filter(e => e.submission).length}
-                  </span>
-                </div>
-                <div className="p-4 rounded-2xl bg-white/[0.02] border border-white/[0.05]">
-                  <span className="text-[10px] text-amber-400 uppercase font-mono block">Pending</span>
-                  <span className="text-xl font-black text-amber-400 mt-1 block">
-                    {exams.filter(e => !e.submission).length}
-                  </span>
-                </div>
-                <div className="p-4 rounded-2xl bg-white/[0.02] border border-white/[0.05]">
-                  <span className="text-[10px] text-indigo-400 uppercase font-mono block">Average Score</span>
-                  <span className="text-xl font-black text-indigo-400 mt-1 block">
-                    {(() => {
-                      const graded = exams.filter(e => e.submission && typeof e.submission.score === "number");
-                      if (graded.length === 0) return "N/A";
-                      const avg = Math.round(graded.reduce((acc, curr) => acc + curr.submission.score, 0) / graded.length);
-                      return `${avg}%`;
-                    })()}
-                  </span>
-                </div>
               </div>
 
               {/* Exams Listing */}
@@ -8603,15 +8438,32 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
             )}
           </AnimatePresence>
 
-          {/* CREATE DISCUSSION MODAL */}
-          <AnimatePresence>
-            {showCreateDiscussionModal && (
-              <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm">
+          {/* CREATE DISCUSSION / PRIVATE SUPPORT TICKET MODAL */}
+          {typeof document !== "undefined" &&
+            createPortal(
+              <AnimatePresence>
+                {showCreateDiscussionModal && (
+                  <motion.div
+                    key="student-create-ticket-backdrop"
+                    initial={{ opacity: 0 }}
+                    animate={{ opacity: 1 }}
+                    exit={{ opacity: 0 }}
+                    transition={{ duration: 0.14 }}
+                    data-modal-backdrop="student-create-ticket"
+                    onClick={(e) => {
+                      if (e.target === e.currentTarget) {
+                        requestCloseCreateTicketModal();
+                      }
+                    }}
+                    className="fixed inset-0 z-[120] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm"
+                  >
                 <motion.div
                   initial={{ opacity: 0, scale: 0.95 }}
                   animate={{ opacity: 1, scale: 1 }}
                   exit={{ opacity: 0, scale: 0.95 }}
-                  className="w-full max-w-md bg-[#090a0d] border border-white/10 rounded-3xl p-6 space-y-4 shadow-2xl text-left font-sans"
+                  transition={{ duration: 0.16 }}
+                  onClick={(e) => e.stopPropagation()}
+                  className="w-full max-w-md bg-[#090a0d] border border-white/10 rounded-3xl p-6 space-y-4 shadow-2xl text-left font-sans relative"
                 >
                   <div className="flex items-center justify-between border-b border-white/[0.08] pb-3">
                     <h3 className="text-base font-bold text-white flex items-center gap-2">
@@ -8619,12 +8471,47 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                       <span>Open Private Support Ticket</span>
                     </h3>
                     <button
-                      onClick={() => setShowCreateDiscussionModal(false)}
+                      type="button"
+                      onClick={requestCloseCreateTicketModal}
+                      aria-label="Close modal"
                       className="p-1 rounded-lg border border-white/10 text-white/40 hover:text-white cursor-pointer"
                     >
                       <X size={16} />
                     </button>
                   </div>
+
+                  {showCloseTicketConfirm && (
+                    <div
+                      data-unsaved-confirm="true"
+                      className="p-3.5 rounded-2xl bg-amber-500/10 border border-amber-500/30 space-y-2.5 text-xs"
+                    >
+                      <div className="flex items-start gap-2 text-amber-200">
+                        <AlertTriangle size={15} className="shrink-0 mt-0.5 text-amber-400" />
+                        <div>
+                          <p className="font-bold">Discard unsaved ticket draft?</p>
+                          <p className="text-[11px] text-amber-200/75 mt-0.5">
+                            You have entered ticket details that have not been submitted yet.
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex items-center justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setShowCloseTicketConfirm(false)}
+                          className="px-3 py-1.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/10 text-white/85 font-bold text-[11px] cursor-pointer"
+                        >
+                          Keep Editing
+                        </button>
+                        <button
+                          type="button"
+                          onClick={closeCreateTicketModalDirectly}
+                          className="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-[11px] cursor-pointer"
+                        >
+                          Discard &amp; Close
+                        </button>
+                      </div>
+                    </div>
+                  )}
 
                   <form onSubmit={handleCreateNewDiscussion} className="space-y-4 text-xs">
                     <div>
@@ -8645,6 +8532,7 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                       <label className="text-white/70 block mb-1 font-bold">Ticket Subject</label>
                       <input
                         type="text"
+                        dir="auto"
                         value={newDiscTitle}
                         onChange={(e) => setNewDiscTitle(e.target.value)}
                         required
@@ -8657,6 +8545,7 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                       <label className="text-white/70 block mb-1 font-bold">Message</label>
                       <textarea
                         rows={4}
+                        dir="auto"
                         value={newDiscBody}
                         onChange={(e) => setNewDiscBody(e.target.value)}
                         required
@@ -8683,7 +8572,7 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                     <div className="flex items-center justify-end gap-2 pt-2 border-t border-white/[0.05]">
                       <button
                         type="button"
-                        onClick={() => setShowCreateDiscussionModal(false)}
+                        onClick={requestCloseCreateTicketModal}
                         className="px-4 py-2 rounded-xl border border-white/10 text-white/60 hover:text-white text-xs font-bold cursor-pointer"
                       >
                         Cancel
@@ -8708,53 +8597,76 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                     </div>
                   </form>
                 </motion.div>
-              </div>
+                  </motion.div>
+                )}
+              </AnimatePresence>,
+              document.body
             )}
-          </AnimatePresence>
 
+          {/* STUDENT PORTAL SETTINGS — Redesigned to Match Admin & Teacher Settings System */}
           {activeTab === "settings" && (
-            <div className="space-y-6 animate-fade-in pb-10 w-full font-sans">
-              
-              {/* Header */}
-              <div className="space-y-1.5 text-left pb-2">
-                <span className="text-[10px] text-indigo-400 font-bold uppercase tracking-wider block font-mono">Academic Portal Workspace</span>
-                <h2 className="font-sans text-xl sm:text-2xl font-black text-white tracking-tight flex items-center gap-2">
-                  <Settings className="text-indigo-400" size={24} />
-                  <span>Portal Settings</span>
-                </h2>
-                <p className="text-xs text-white/40 max-w-2xl leading-relaxed">
-                  Redesigned dashboard settings hub. Manage your secure student account, edit your academy profile metadata, configure portal aesthetics, and review sign-in activity.
-                </p>
+            <div data-student-settings-redesign="true" className="space-y-6 animate-fade-in pb-10 w-full font-sans text-left">
+              <SaveConfirmationToast
+                toast={studentSaveNotice}
+                onDismiss={() => setStudentSaveNotice(null)}
+              />
+
+              {/* Header — Full-Width Alignment Matching Admin & Teacher Settings */}
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-white/[0.06] pb-5">
+                <div className="space-y-1">
+                  <h2 className="font-sans text-xl sm:text-2xl font-black text-white tracking-tight flex items-center gap-2.5">
+                    <Settings className="text-indigo-400" size={24} />
+                    <span>Portal Settings</span>
+                  </h2>
+                  <p className="text-xs text-white/45 max-w-2xl leading-relaxed">
+                    Manage your student account profile, interface preferences, and login password.
+                  </p>
+                </div>
+
+                {/* Student Identity Pill */}
+                <div className="flex items-center gap-3 px-3.5 py-2 rounded-2xl bg-[#08080c] border border-white/[0.06] self-start sm:self-center shrink-0">
+                  <div className="h-9 w-9 rounded-full overflow-hidden border border-white/10 bg-indigo-500/15 flex items-center justify-center text-indigo-300 font-bold text-xs shrink-0">
+                    {profilePic ? (
+                      <img src={profilePic} alt={profileName || "Student"} referrerPolicy="no-referrer" className="h-full w-full object-cover" />
+                    ) : (
+                      <span>{(firstName || profileName || "S").slice(0, 1).toUpperCase()}{(lastName || "").slice(0, 1).toUpperCase()}</span>
+                    )}
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span dir="auto" className="text-xs font-bold text-white truncate max-w-[160px]">{profileName || `${firstName} ${lastName}`.trim() || "Student"}</span>
+                      <span className="px-2 py-0.5 rounded-full text-[9px] font-bold uppercase bg-indigo-500/15 text-indigo-300 border border-indigo-500/25">
+                        Student
+                      </span>
+                    </div>
+                    <span className="text-[10px] font-mono text-white/45 block truncate max-w-[200px]">{emailAddress || "—"}</span>
+                  </div>
+                </div>
               </div>
 
-              {/* Sub-tab Navigation */}
-              <div className="sticky top-0 z-20 backdrop-blur-md bg-[#040407]/80 py-3 border-b border-white/[0.04] overflow-x-auto scrollbar-none flex items-center gap-1.5 transition-all">
+              {/* Horizontal Underline Tab Navigation (Matched with Admin & Teacher Settings) */}
+              <div className="flex border-b border-white/[0.06] gap-5 text-xs overflow-x-auto scrollbar-none">
                 {[
-                  { id: "Account", label: "Account", icon: User },
-                  { id: "Profile", label: "Profile", icon: ClipboardList },
-                  { id: "Appearance", label: "Appearance", icon: Palette },
-                  { id: "Security", label: "Security", icon: Shield }
+                  { id: "Account", label: "Account & Profile", icon: User },
+                  { id: "Appearance", label: "Appearance & Interface", icon: Palette },
+                  { id: "Security", label: "Security & Password", icon: Shield }
                 ].map((tab) => {
                   const isActive = settingsActiveTab === tab.id;
                   const TabIcon = tab.icon;
                   return (
                     <button
                       key={tab.id}
+                      type="button"
                       onClick={() => setSettingsActiveTab(tab.id as any)}
-                      className="relative px-4 py-2.5 rounded-xl text-xs font-bold tracking-wide transition-all shrink-0 cursor-pointer flex items-center gap-2"
-                      style={{ WebkitTapHighlightColor: "transparent" }}
+                      className={`pb-3 font-bold tracking-wide transition-all relative flex items-center gap-2 whitespace-nowrap cursor-pointer shrink-0 ${
+                        isActive ? "text-indigo-400" : "text-white/45 hover:text-white"
+                      }`}
                     >
+                      <TabIcon size={14} />
+                      <span>{tab.label}</span>
                       {isActive && (
-                        <motion.div
-                          layoutId="activeSettingsTabIndicator"
-                          className="absolute inset-0 bg-indigo-600 rounded-xl shadow-lg shadow-indigo-600/20"
-                          transition={{ type: "spring", stiffness: 380, damping: 30 }}
-                        />
+                        <div className="absolute bottom-0 left-0 right-0 h-[2px] bg-indigo-400" />
                       )}
-                      <TabIcon size={14} className={`relative z-10 ${isActive ? "text-white" : "text-white/40"}`} />
-                      <span className={`relative z-10 transition-colors duration-200 ${isActive ? "text-white" : "text-white/40 hover:text-white/80"}`}>
-                        {tab.label}
-                      </span>
                     </button>
                   );
                 })}
@@ -8770,210 +8682,35 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                   transition={{ duration: 0.2 }}
                   className="space-y-6"
                 >
-                  
-                  {/* ACCOUNT TAB */}
+                  {/* TAB 1: ACCOUNT & PROFILE (12-Column Responsive Layout Matching Admin & Teacher Settings) */}
                   {settingsActiveTab === "Account" && (
-                    <div className="max-w-3xl mx-auto bg-[#08080c] border border-white/[0.06] rounded-3xl p-6 md:p-8 space-y-6 shadow-2xl relative overflow-hidden text-left font-sans">
-                      <div className="absolute -right-20 -top-20 w-44 h-44 bg-indigo-500/[0.02] rounded-full blur-3xl" />
-                      
-                      <div className="border-b border-white/[0.05] pb-4 flex items-center justify-between">
-                        <div className="space-y-1">
-                          <h3 className="font-sans text-base font-black text-white">Student Account Information</h3>
-                          <p className="text-xs text-white/40">Update your primary registration profile identifiers</p>
-                        </div>
-                        <span className="text-[9px] font-bold uppercase tracking-wider text-indigo-400 bg-indigo-500/5 px-2.5 py-1 rounded-full border border-indigo-500/10 font-mono">
-                          Verifiable Profile
-                        </span>
-                      </div>
-
-                      <form onSubmit={handleSaveAccount} className="space-y-5">
-                        
-                        {/* Name Group */}
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                          {/* First Name */}
-                          <div className="space-y-1.5">
-                            <label className="text-[10px] text-white/50 font-bold uppercase tracking-wider block font-sans">First Name</label>
-                            <input
-                              type="text"
-                              required
-                              value={firstName}
-                              onChange={(e) => setFirstName(e.target.value)}
-                              className={`w-full bg-white/[0.01] hover:bg-white/[0.02] border rounded-2xl px-4 py-3 text-xs text-white placeholder-white/30 focus:outline-none transition-all ${
-                                accountSubmittedErrors.firstName 
-                                  ? "border-rose-500/40 focus:border-rose-500" 
-                                  : "border-white/10 focus:border-indigo-500/50"
-                              }`}
-                              placeholder="Courtney"
-                            />
-                            {accountSubmittedErrors.firstName && (
-                              <p className="text-[10px] text-rose-400 font-sans mt-1 animate-fade-in">⚠️ {accountSubmittedErrors.firstName}</p>
-                            )}
-                          </div>
-
-                          {/* Last Name */}
-                          <div className="space-y-1.5">
-                            <label className="text-[10px] text-white/50 font-bold uppercase tracking-wider block font-sans">Last Name</label>
-                            <input
-                              type="text"
-                              required
-                              value={lastName}
-                              onChange={(e) => setLastName(e.target.value)}
-                              className={`w-full bg-white/[0.01] hover:bg-white/[0.02] border rounded-2xl px-4 py-3 text-xs text-white placeholder-white/30 focus:outline-none transition-all ${
-                                accountSubmittedErrors.lastName 
-                                  ? "border-rose-500/40 focus:border-rose-500" 
-                                  : "border-white/10 focus:border-indigo-500/50"
-                              }`}
-                              placeholder="Henry"
-                            />
-                            {accountSubmittedErrors.lastName && (
-                              <p className="text-[10px] text-rose-400 font-sans mt-1 animate-fade-in">⚠️ {accountSubmittedErrors.lastName}</p>
-                            )}
-                          </div>
+                    <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+                      {/* Left 4 Columns: Profile Photo & Bio Card */}
+                      <div className="lg:col-span-4 bg-[#08080c] border border-white/[0.06] rounded-3xl p-6 space-y-5">
+                        <div className="border-b border-white/[0.05] pb-3.5">
+                          <h3 className="text-sm font-bold text-white">Profile Photo &amp; Bio</h3>
+                          <p className="text-[11px] text-white/45 mt-0.5">Shown to instructors and in course records</p>
                         </div>
 
-                        {/* Username Field with Change Policy Logic */}
-                        {(() => {
-                          const policy = getUsernameChangePolicyDetails();
-                          const isLocked = policy.isWithin30Days && !adminApproved;
-                          
-                          return (
-                            <div className="space-y-2 bg-[#0c0c14]/50 border border-white/[0.03] p-4 rounded-2xl">
-                              <div className="flex items-center justify-between">
-                                <label className="text-[10px] text-white/50 font-bold uppercase tracking-wider block font-sans">Username handle</label>
-                                <div className="flex items-center gap-1.5">
-                                  {isLocked ? (
-                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9px] font-bold bg-amber-500/5 text-amber-400 border border-amber-500/10">
-                                      <Lock size={10} /> Read-Only
-                                    </span>
-                                  ) : (
-                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9px] font-bold bg-emerald-500/5 text-emerald-400 border border-emerald-500/10">
-                                      Editable
-                                    </span>
-                                  )}
-                                </div>
-                              </div>
-
-                              <input
-                                type="text"
-                                disabled={isLocked}
-                                value={username}
-                                onChange={(e) => setUsername(e.target.value.replace(/\s/g, ""))}
-                                className={`w-full bg-white/[0.01] hover:bg-white/[0.02] disabled:hover:bg-transparent border rounded-2xl px-4 py-3 text-xs text-white disabled:text-white/40 placeholder-white/30 focus:outline-none transition-all ${
-                                  isLocked 
-                                    ? "border-white/[0.03] bg-transparent cursor-not-allowed" 
-                                    : accountSubmittedErrors.username
-                                    ? "border-rose-500/40 focus:border-rose-500"
-                                    : "border-white/10 focus:border-indigo-500/50"
-                                }`}
-                                placeholder="courtney_h"
-                              />
-
-                              {isLocked && (
-                                <p className="text-[10px] text-rose-400/90 leading-relaxed font-sans mt-1">
-                                  Your username can only be changed once every 30 days (Next eligible: {policy.eligibleDate}).
-                                </p>
-                              )}
-
-                              {accountSubmittedErrors.username && (
-                                <p className="text-[10px] text-rose-400 font-sans mt-1 animate-fade-in">⚠️ {accountSubmittedErrors.username}</p>
-                              )}
-                            </div>
-                          );
-                        })()}
-
-                        {/* Email Address */}
-                        <div className="space-y-1.5">
-                          <label className="text-[10px] text-white/50 font-bold uppercase tracking-wider block font-sans">Email Address</label>
-                          <input
-                            type="email"
-                            required
-                            value={emailAddress}
-                            onChange={(e) => setEmailAddress(e.target.value)}
-                            className={`w-full bg-white/[0.01] hover:bg-white/[0.02] border rounded-2xl px-4 py-3 text-xs text-white placeholder-white/30 focus:outline-none transition-all ${
-                              accountSubmittedErrors.email
-                                ? "border-rose-500/40 focus:border-rose-500" 
-                                : "border-white/10 focus:border-indigo-500/50"
-                            }`}
-                            placeholder="schoepplake@gmail.com"
-                          />
-                          {accountSubmittedErrors.email && (
-                            <p className="text-[10px] text-rose-400 font-sans mt-1 animate-fade-in">⚠️ {accountSubmittedErrors.email}</p>
-                          )}
-                        </div>
-
-                        {/* Phone Number Group (Iran fixed) */}
-                        <div className="space-y-1.5">
-                          <label className="text-[10px] text-white/50 font-bold uppercase tracking-wider block font-sans">Phone Number</label>
-                          <div className="flex gap-3">
-                            <div className="flex items-center justify-center bg-[#0c0c14] border border-white/10 rounded-2xl px-4 py-3 text-xs text-white/80 font-sans h-11 shrink-0 select-none">
-                              🇮🇷 +98 (Iran)
-                            </div>
-                            <input
-                              type="text"
-                              required
-                              value={phoneNumber}
-                              onChange={(e) => setPhoneNumber(e.target.value.replace(/\D/g, ""))}
-                              className={`w-full bg-white/[0.01] hover:bg-white/[0.02] border rounded-2xl px-4 py-3 text-xs text-white placeholder-white/30 focus:outline-none transition-all h-11 ${
-                                accountSubmittedErrors.phoneNumber 
-                                  ? "border-rose-500/40 focus:border-rose-500" 
-                                  : "border-white/10 focus:border-indigo-500/50"
-                              }`}
-                              placeholder="9123456789"
-                            />
-                          </div>
-                          {accountSubmittedErrors.phoneNumber && (
-                            <p className="text-[10px] text-rose-400 font-sans mt-1 animate-fade-in">⚠️ {accountSubmittedErrors.phoneNumber}</p>
-                          )}
-                        </div>
-
-                        {/* Form Save Information */}
-                        <div className="pt-4 border-t border-white/[0.04] text-left">
-                          <p className="text-[11px] text-white/30">Changes can be saved using the global save action button below.</p>
-                        </div>
-                      </form>
-                    </div>
-                  )}
-
-                  {/* PROFILE TAB */}
-                  {settingsActiveTab === "Profile" && (
-                    <div className="grid grid-cols-1 xl:grid-cols-3 gap-6 text-left items-start animate-fade-in font-sans">
-                      {/* Profile Photo Card */}
-                      <div className="xl:col-span-1 bg-[#08080c] border border-white/[0.06] rounded-3xl p-6 space-y-6 shadow-2xl relative overflow-hidden">
-                        <div className="absolute -right-20 -top-20 w-44 h-44 bg-indigo-500/[0.02] rounded-full blur-3xl" />
-                        
-                        <div className="border-b border-white/[0.05] pb-4">
-                          <h3 className="font-sans text-sm font-black text-white">Profile Photo</h3>
-                          <p className="text-[10px] text-white/40 mt-0.5">Customize your student card display image</p>
-                        </div>
-
-                        {/* Avatar Display & Canvas Crop Tools */}
-                        <div className="flex flex-col items-center justify-center space-y-5">
-                          <div className="relative group">
-                            {/* Circular Preview Container */}
-                            <div className="h-32 w-32 rounded-full border-2 border-white/10 overflow-hidden bg-zinc-950 flex items-center justify-center relative shadow-inner">
+                        <div className="flex flex-col items-center space-y-4">
+                          <div className="relative">
+                            <div className="h-28 w-28 rounded-full border-2 border-white/10 overflow-hidden bg-zinc-950 flex items-center justify-center relative">
                               {draftProfilePic ? (
                                 <img
                                   src={draftProfilePic}
                                   alt="Profile Preview"
                                   referrerPolicy="no-referrer"
-                                  className="h-full w-full object-cover transition-transform duration-300"
+                                  className="h-full w-full object-cover"
                                 />
                               ) : (
-                                <div className="h-full w-full bg-indigo-500/10 flex items-center justify-center text-indigo-400 text-3xl font-black font-sans">
-                                  {firstName.slice(0, 1).toUpperCase()}{lastName.slice(0, 1).toUpperCase()}
+                                <div className="h-full w-full bg-indigo-500/10 flex items-center justify-center text-indigo-400 text-2xl font-black">
+                                  {(firstName || "S").slice(0, 1).toUpperCase()}{(lastName || "").slice(0, 1).toUpperCase()}
                                 </div>
                               )}
-
                               {isPhotoUploading && (
-                                <div className="absolute inset-0 bg-black/85 backdrop-blur-sm flex flex-col items-center justify-center p-3 text-center space-y-2 z-10">
-                                  <RefreshCw size={20} className="animate-spin text-indigo-400" />
-                                  <div className="w-full bg-white/10 rounded-full h-1 overflow-hidden">
-                                    <div 
-                                      className="bg-indigo-500 h-1 rounded-full transition-all duration-300"
-                                      style={{ width: `${photoUploadProgress}%` }}
-                                    />
-                                  </div>
-                                  <span className="text-[9px] font-bold text-white/80 uppercase">Uploading {photoUploadProgress}%</span>
+                                <div className="absolute inset-0 bg-black/80 backdrop-blur-sm flex flex-col items-center justify-center p-2 text-center space-y-1.5 z-10">
+                                  <RefreshCw size={18} className="animate-spin text-indigo-400" />
+                                  <span className="text-[9px] font-bold text-white/80 uppercase">{photoUploadProgress}%</span>
                                 </div>
                               )}
                             </div>
@@ -8989,7 +8726,7 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                                   studentApi.removeAvatar().catch(() => {});
                                   showCustomToast("Profile photo removed.", "info");
                                 }}
-                                className="absolute -bottom-1 -right-1 p-2 bg-rose-500 hover:bg-rose-600 text-white rounded-full border border-rose-600/30 hover:scale-105 active:scale-95 transition-all shadow-lg cursor-pointer"
+                                className="absolute -bottom-1 -right-1 p-2 bg-rose-500 hover:bg-rose-600 text-white rounded-full shadow-lg cursor-pointer"
                                 title="Remove Photo"
                               >
                                 <Trash2 size={12} />
@@ -8997,7 +8734,6 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                             )}
                           </div>
 
-                          {/* Drag & Drop Upload Zone */}
                           <div
                             onDragOver={(e) => {
                               e.preventDefault();
@@ -9008,9 +8744,7 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                               e.preventDefault();
                               setDragOver(false);
                               const file = e.dataTransfer.files?.[0];
-                              if (file) {
-                                processProfileImageWithCrop(file, 1, 0);
-                              }
+                              if (file) processProfileImageWithCrop(file, 1, 0);
                             }}
                             onClick={() => {
                               const input = document.createElement("input");
@@ -9018,132 +8752,217 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                               input.accept = ".jpg,.jpeg,.png,.webp";
                               input.onchange = (e: any) => {
                                 const file = e.target.files?.[0];
-                                if (file) {
-                                  processProfileImageWithCrop(file, 1, 0);
-                                }
+                                if (file) processProfileImageWithCrop(file, 1, 0);
                               };
                               input.click();
                             }}
-                            className={`w-full border-2 border-dashed rounded-2xl p-4 transition-all cursor-pointer text-center space-y-1.5 select-none ${
+                            className={`w-full border border-dashed rounded-2xl p-3.5 transition-all cursor-pointer text-center space-y-1 select-none ${
                               dragOver
-                                ? "border-indigo-500 bg-indigo-500/[0.04]"
-                                : "border-white/10 hover:border-white/20 hover:bg-white/[0.01]"
+                                ? "border-indigo-500 bg-indigo-500/[0.05]"
+                                : "border-white/10 hover:border-indigo-500/40 hover:bg-white/[0.02]"
                             }`}
                           >
-                            <div className="h-8 w-8 rounded-full bg-white/[0.03] border border-white/10 flex items-center justify-center mx-auto text-white/60">
-                              <Camera size={14} />
-                            </div>
-                            <div className="space-y-0.5">
-                              <p className="font-sans text-[11px] font-bold text-white/80">Drag and drop photo here</p>
-                              <p className="font-sans text-[9px] text-white/40">JPG, PNG, WEBP • Max 2 MB</p>
-                            </div>
+                            <Camera size={15} className="mx-auto text-indigo-400" />
+                            <p className="text-[11px] font-bold text-white/80">Upload Profile Photo</p>
+                            <p className="text-[10px] text-white/40">JPG, PNG, WEBP • Max 2 MB</p>
                           </div>
 
                           {photoError && (
-                            <p className="text-[10px] text-rose-400 text-center font-sans font-bold leading-normal bg-rose-500/[0.04] border border-rose-500/10 px-3 py-1.5 rounded-xl w-full">
-                              ⚠️ {photoError}
+                            <p className="text-[11px] text-rose-400 text-center bg-rose-500/10 border border-rose-500/20 px-3 py-1.5 rounded-xl w-full">
+                              {photoError}
                             </p>
                           )}
                         </div>
+
+                        <div className="space-y-2 pt-3 border-t border-white/[0.05]">
+                          <div className="flex justify-between items-center">
+                            <label className="text-[10px] text-white/50 font-bold uppercase tracking-wider">Biography</label>
+                            <span className={`text-[10px] font-mono ${draftBio.length >= 300 ? "text-rose-400" : "text-white/40"}`}>
+                              {draftBio.length} / 300
+                            </span>
+                          </div>
+                          <textarea
+                            ref={bioTextareaRef}
+                            rows={3}
+                            maxLength={300}
+                            dir="auto"
+                            value={draftBio}
+                            onChange={(e) => setDraftBio(e.target.value)}
+                            placeholder="Write a brief academic bio..."
+                            className="w-full bg-white/[0.02] border border-white/10 rounded-xl px-3.5 py-2.5 text-xs text-white placeholder-white/30 focus:outline-none focus:border-indigo-500/60 resize-none"
+                          />
+                        </div>
                       </div>
 
-                      {/* Bio Card */}
-                      <div className="xl:col-span-2 bg-[#08080c] border border-white/[0.06] rounded-3xl p-6 md:p-8 space-y-6 shadow-2xl relative overflow-hidden">
-                        <div className="absolute -right-20 -top-20 w-44 h-44 bg-indigo-500/[0.02] rounded-full blur-3xl" />
-                        
-                        <div className="border-b border-white/[0.05] pb-4">
-                          <h3 className="font-sans text-base font-black text-white">Public Profile Settings</h3>
-                          <p className="text-xs text-white/40">Customize how your public bio is rendered in the academy directory</p>
+                      {/* Right 8 Columns: Student Account Information Form */}
+                      <div className="lg:col-span-8 bg-[#08080c] border border-white/[0.06] rounded-3xl p-6 space-y-5">
+                        <div className="border-b border-white/[0.05] pb-3.5 flex items-center justify-between">
+                          <div>
+                            <h3 className="text-sm font-bold text-white">Student Account Information</h3>
+                            <p className="text-[11px] text-white/45 mt-0.5">Update your name, contact email, username, and phone number</p>
+                          </div>
                         </div>
 
-                        <div className="space-y-5">
-                          <div className="space-y-2">
-                            <div className="flex justify-between items-center">
-                              <label className="text-[10px] text-white/50 font-bold uppercase tracking-wider block font-sans">
-                                Biography
-                              </label>
-                              <span className={`text-[10px] font-mono font-bold ${draftBio.length >= 300 ? "text-rose-400" : "text-white/40"}`}>
-                                {draftBio.length} / 300
-                              </span>
+                        <form onSubmit={handleSaveAccount} className="space-y-4">
+                          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                            <div className="space-y-1.5">
+                              <label className="text-[10px] text-white/50 font-bold uppercase tracking-wider block">First Name</label>
+                              <input
+                                type="text"
+                                dir="auto"
+                                required
+                                value={firstName}
+                                onChange={(e) => setFirstName(e.target.value)}
+                                className={`w-full bg-white/[0.02] border rounded-xl px-3.5 py-2.5 text-xs text-white placeholder-white/30 focus:outline-none transition-all ${
+                                  accountSubmittedErrors.firstName
+                                    ? "border-rose-500/50 focus:border-rose-500"
+                                    : "border-white/10 focus:border-indigo-500/60"
+                                }`}
+                              />
+                              {accountSubmittedErrors.firstName && (
+                                <p className="text-[10px] text-rose-400">{accountSubmittedErrors.firstName}</p>
+                              )}
                             </div>
-                            
-                            <textarea
-                              ref={bioTextareaRef}
-                              rows={4}
-                              maxLength={300}
-                              value={draftBio}
-                              onChange={(e) => {
-                                setDraftBio(e.target.value);
-                                if (bioTextareaRef.current) {
-                                  bioTextareaRef.current.style.height = "auto";
-                                  bioTextareaRef.current.style.height = bioTextareaRef.current.scrollHeight + "px";
-                                }
-                              }}
-                              placeholder="Brief academic biography..."
-                              className="w-full bg-white/[0.01] hover:bg-white/[0.02] focus:bg-white/[0.02] border border-white/10 rounded-2xl px-4 py-3.5 text-xs text-white placeholder-white/20 focus:outline-none focus:border-indigo-500/50 transition-all font-sans resize-none overflow-hidden"
-                            />
-                            <p className="text-[10px] text-white/30 leading-normal">
-                              Keep your public biography short and readable. Character counts are enforced in real-time.
-                            </p>
+
+                            <div className="space-y-1.5">
+                              <label className="text-[10px] text-white/50 font-bold uppercase tracking-wider block">Last Name</label>
+                              <input
+                                type="text"
+                                dir="auto"
+                                required
+                                value={lastName}
+                                onChange={(e) => setLastName(e.target.value)}
+                                className={`w-full bg-white/[0.02] border rounded-xl px-3.5 py-2.5 text-xs text-white placeholder-white/30 focus:outline-none transition-all ${
+                                  accountSubmittedErrors.lastName
+                                    ? "border-rose-500/50 focus:border-rose-500"
+                                    : "border-white/10 focus:border-indigo-500/60"
+                                }`}
+                              />
+                              {accountSubmittedErrors.lastName && (
+                                <p className="text-[10px] text-rose-400">{accountSubmittedErrors.lastName}</p>
+                              )}
+                            </div>
                           </div>
 
-                          <div className="pt-2 border-t border-white/[0.04]">
-                            <span className="text-[9px] font-bold text-white/30 tracking-widest uppercase block mb-2">DIRECTORY PREVIEW CARD</span>
-                            <div className="p-4 rounded-2xl bg-white/[0.01] border border-white/[0.04] flex items-start gap-4">
-                              <div className="h-12 w-12 rounded-full border border-white/10 bg-indigo-500/10 flex items-center justify-center overflow-hidden shrink-0 relative">
-                                {draftProfilePic ? (
-                                  <img 
-                                    src={draftProfilePic} 
-                                    alt="Avatar" 
-                                    className="h-full w-full object-cover"
-                                    style={{
-                                      transform: `scale(${cropZoom}) rotate(${cropRotate}deg)`
-                                    }}
-                                  />
-                                ) : (
-                                  <span className="text-xs font-bold text-indigo-400">
-                                    {firstName.slice(0, 1).toUpperCase()}{lastName.slice(0, 1).toUpperCase()}
+                          {/* Username Handle */}
+                          {(() => {
+                            const policy = getUsernameChangePolicyDetails();
+                            const isLocked = policy.isWithin30Days && !adminApproved;
+                            return (
+                              <div className="space-y-1.5">
+                                <div className="flex items-center justify-between">
+                                  <label className="text-[10px] text-white/50 font-bold uppercase tracking-wider">Username</label>
+                                  <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9px] font-bold border ${
+                                    isLocked
+                                      ? "bg-amber-500/10 text-amber-400 border-amber-500/20"
+                                      : "bg-emerald-500/10 text-emerald-400 border-emerald-500/20"
+                                  }`}>
+                                    {isLocked ? <><Lock size={10} /> Locked until {policy.eligibleDate}</> : "Editable"}
                                   </span>
+                                </div>
+                                <input
+                                  type="text"
+                                  disabled={isLocked}
+                                  value={username}
+                                  onChange={(e) => setUsername(e.target.value.replace(/\s/g, ""))}
+                                  className={`w-full bg-white/[0.02] border rounded-xl px-3.5 py-2.5 text-xs text-white disabled:text-white/40 placeholder-white/30 focus:outline-none transition-all ${
+                                    isLocked
+                                      ? "border-white/[0.05] cursor-not-allowed"
+                                      : accountSubmittedErrors.username
+                                      ? "border-rose-500/50 focus:border-rose-500"
+                                      : "border-white/10 focus:border-indigo-500/60"
+                                  }`}
+                                />
+                                {accountSubmittedErrors.username && (
+                                  <p className="text-[10px] text-rose-400">{accountSubmittedErrors.username}</p>
                                 )}
                               </div>
-                              <div className="space-y-1">
-                                <span className="font-sans text-xs font-black text-white block">{firstName} {lastName}</span>
-                                <span className="text-[9px] font-mono text-indigo-400 block uppercase font-bold">@{(username || "courtney").toLowerCase()}</span>
-                                <p className="text-[10px] text-white/50 leading-relaxed italic">
-                                  "{draftBio || "No biography provided yet."}"
-                                </p>
+                            );
+                          })()}
+
+                          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                            <div className="space-y-1.5">
+                              <label className="text-[10px] text-white/50 font-bold uppercase tracking-wider block">Email Address</label>
+                              <input
+                                type="email"
+                                required
+                                value={emailAddress}
+                                onChange={(e) => setEmailAddress(e.target.value)}
+                                className={`w-full bg-white/[0.02] border rounded-xl px-3.5 py-2.5 text-xs text-white placeholder-white/30 focus:outline-none transition-all ${
+                                  accountSubmittedErrors.email
+                                    ? "border-rose-500/50 focus:border-rose-500"
+                                    : "border-white/10 focus:border-indigo-500/60"
+                                }`}
+                              />
+                              {accountSubmittedErrors.email && (
+                                <p className="text-[10px] text-rose-400">{accountSubmittedErrors.email}</p>
+                              )}
+                            </div>
+
+                            <div className="space-y-1.5">
+                              <label className="text-[10px] text-white/50 font-bold uppercase tracking-wider block">Phone Number</label>
+                              <div className="flex gap-2">
+                                <div className="flex items-center justify-center bg-white/[0.03] border border-white/10 rounded-xl px-3 text-xs text-white/75 shrink-0 select-none">
+                                  +98
+                                </div>
+                                <input
+                                  type="text"
+                                  required
+                                  value={phoneNumber}
+                                  onChange={(e) => setPhoneNumber(e.target.value.replace(/\D/g, ""))}
+                                  placeholder="9123456789"
+                                  className={`w-full bg-white/[0.02] border rounded-xl px-3.5 py-2.5 text-xs text-white placeholder-white/30 focus:outline-none transition-all ${
+                                    accountSubmittedErrors.phoneNumber
+                                      ? "border-rose-500/50 focus:border-rose-500"
+                                      : "border-white/10 focus:border-indigo-500/60"
+                                  }`}
+                                />
                               </div>
+                              {accountSubmittedErrors.phoneNumber && (
+                                <p className="text-[10px] text-rose-400">{accountSubmittedErrors.phoneNumber}</p>
+                              )}
                             </div>
                           </div>
-                        </div>
+
+                          <div className="flex items-center justify-end gap-3 pt-4 border-t border-white/[0.05]">
+                            <button
+                              type="button"
+                              onClick={clickCancel}
+                              className="px-4 py-2.5 rounded-xl border border-white/10 hover:border-white/20 bg-white/[0.02] text-white/75 hover:text-white font-bold text-xs transition-all cursor-pointer"
+                            >
+                              Cancel
+                            </button>
+                            <button
+                              type="submit"
+                              disabled={isSavingAccount}
+                              className="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white font-bold text-xs transition-all shadow-lg shadow-indigo-600/20 flex items-center gap-2 cursor-pointer"
+                            >
+                              {isSavingAccount ? (
+                                <><RefreshCw size={13} className="animate-spin" /><span>Saving...</span></>
+                              ) : (
+                                <><Check size={14} /><span>Save Account &amp; Profile</span></>
+                              )}
+                            </button>
+                          </div>
+                        </form>
                       </div>
                     </div>
                   )}
 
-                  {/* APPEARANCE TAB */}
+                  {/* TAB 2: APPEARANCE & INTERFACE */}
                   {settingsActiveTab === "Appearance" && (
-                    <div className="bg-[#08080c] border border-white/[0.06] rounded-3xl p-6 md:p-8 max-w-3xl mx-auto space-y-6 text-left shadow-2xl relative overflow-hidden font-sans animate-fade-in">
-                      <div className="absolute -right-20 -top-20 w-44 h-44 bg-indigo-500/[0.02] rounded-full blur-3xl" />
-                      
-                      <div className="border-b border-white/[0.05] pb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                        <div className="space-y-1">
-                          <span className="text-[9px] text-indigo-400 font-bold uppercase tracking-wider block font-mono">Portal Theme Engine</span>
-                          <h3 className="font-sans text-base font-black text-white">Interface Look and Feel</h3>
-                          <p className="text-xs text-white/40">Adjust background color accents and light/dark density modes</p>
+                    <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+                      <div className="lg:col-span-8 bg-[#08080c] border border-white/[0.06] rounded-3xl p-6 space-y-5">
+                        <div className="border-b border-white/[0.05] pb-3.5">
+                          <h3 className="text-sm font-bold text-white">Theme Mode</h3>
+                          <p className="text-[11px] text-white/45 mt-0.5">Choose how your Student Portal appears across sessions</p>
                         </div>
-                        <span className="text-[10px] self-start sm:self-center font-bold uppercase text-white/40 bg-white/[0.03] px-3 py-1 rounded-full border border-white/[0.05]">
-                          Theme Settings
-                        </span>
-                      </div>
 
-                      {/* Theme Selection - Modern Horizontal Row */}
-                      <div className="space-y-4 pt-2">
-                        <span className="text-[10px] text-white/50 font-bold uppercase tracking-wider block">Visual Theme Selector</span>
-                        <div className="grid grid-cols-3 gap-3">
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                           {[
-                            { id: "dark", label: "Dark Mode", icon: Moon },
-                            { id: "light", label: "Light Mode", icon: Sun },
-                            { id: "system", label: "System Sync", icon: Monitor }
+                            { id: "dark", label: "Dark Mode", desc: "Default Roozzero dark workspace", icon: Moon },
+                            { id: "light", label: "Light Mode", desc: "High-contrast daytime workspace", icon: Sun },
+                            { id: "system", label: "System Sync", desc: "Follow OS appearance setting", icon: Monitor }
                           ].map((item) => {
                             const isSel = draftTheme === item.id;
                             const Icon = item.icon;
@@ -9152,191 +8971,184 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                                 type="button"
                                 key={item.id}
                                 onClick={() => setDraftTheme(item.id as any)}
-                                className={`flex flex-col sm:flex-row items-center justify-center gap-2.5 p-4 rounded-2xl border text-center sm:text-left transition-all cursor-pointer ${
+                                className={`p-4 rounded-2xl border text-left transition-all cursor-pointer space-y-2 ${
                                   isSel
-                                    ? "bg-indigo-600 border-indigo-500 shadow-lg shadow-indigo-600/10 text-white"
-                                    : "bg-white/[0.01] hover:bg-white/[0.02] border-white/[0.06] text-white/50 hover:text-white/80"
+                                    ? "bg-indigo-600/15 border-indigo-500/50 text-white"
+                                    : "bg-white/[0.02] hover:bg-white/[0.04] border-white/[0.06] text-white/70"
                                 }`}
                               >
-                                <Icon size={16} className={isSel ? "text-white" : "text-white/60"} />
-                                <span className="text-xs font-bold font-sans">{item.label}</span>
+                                <div className="flex items-center justify-between">
+                                  <Icon size={16} className={isSel ? "text-indigo-400" : "text-white/50"} />
+                                  {isSel && <CheckCircle2 size={14} className="text-indigo-400" />}
+                                </div>
+                                <div>
+                                  <span className="text-xs font-bold block text-white">{item.label}</span>
+                                  <span className="text-[10px] text-white/45 block mt-0.5">{item.desc}</span>
+                                </div>
                               </button>
                             );
                           })}
                         </div>
+
+                        <div className="flex items-center justify-between p-4 rounded-2xl bg-white/[0.02] border border-white/[0.05]">
+                          <div>
+                            <span className="text-xs font-bold text-white block">Ambient Background Glow</span>
+                            <span className="text-[11px] text-white/45">Subtle accent lighting behind dashboard surfaces</span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setAmbientGlow((v) => !v)}
+                            className={`w-11 h-6 rounded-full transition-colors relative cursor-pointer ${
+                              ambientGlow ? "bg-indigo-600" : "bg-white/10"
+                            }`}
+                          >
+                            <span className={`absolute top-0.5 h-5 w-5 rounded-full bg-white transition-all ${
+                              ambientGlow ? "left-[22px]" : "left-0.5"
+                            }`} />
+                          </button>
+                        </div>
+
+                        <div className="flex items-center justify-end gap-3 pt-4 border-t border-white/[0.05]">
+                          <button
+                            type="button"
+                            onClick={clickCancel}
+                            className="px-4 py-2.5 rounded-xl border border-white/10 hover:border-white/20 bg-white/[0.02] text-white/75 hover:text-white font-bold text-xs transition-all cursor-pointer"
+                          >
+                            Reset
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleSaveAppearance}
+                            disabled={isSavingAppearance}
+                            className="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white font-bold text-xs transition-all shadow-lg shadow-indigo-600/20 flex items-center gap-2 cursor-pointer"
+                          >
+                            <Check size={14} />
+                            <span>{isSavingAppearance ? "Saving..." : "Save Appearance"}</span>
+                          </button>
+                        </div>
                       </div>
                     </div>
                   )}
 
-                  {/* SECURITY TAB */}
+                  {/* TAB 3: SECURITY & PASSWORD (Student-Only, Clean & Real) */}
                   {settingsActiveTab === "Security" && (
-                    <div className="max-w-3xl mx-auto bg-[#08080c] border border-white/[0.06] rounded-3xl p-6 md:p-8 space-y-6 shadow-2xl relative overflow-hidden text-left font-sans animate-fade-in">
-                      <div className="absolute -right-20 -top-20 w-44 h-44 bg-indigo-500/[0.02] rounded-full blur-3xl" />
-                      
-                      <div className="border-b border-white/[0.05] pb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                        <div className="space-y-1">
-                          <h3 className="font-sans text-base font-black text-white">Credential Change</h3>
-                          <p className="text-xs text-white/40">Secure your academy profile with a complex master password</p>
+                    <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+                      <div className="lg:col-span-8 bg-[#08080c] border border-white/[0.06] rounded-3xl p-6 space-y-5">
+                        <div className="border-b border-white/[0.05] pb-3.5">
+                          <h3 className="text-sm font-bold text-white">Change Account Password</h3>
+                          <p className="text-[11px] text-white/45 mt-0.5">Use a strong password with at least 8 characters, uppercase, lowercase, and a number</p>
                         </div>
-                        
-                        {/* Simulated Authentication Switcher */}
-                        <div className="flex bg-white/[0.02] border border-white/[0.05] p-1 rounded-xl items-center shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setIsGoogleAccount(false);
-                              setSecCurrentPassword("");
-                              setSecNewPassword("");
-                              setSecConfirmPassword("");
-                            }}
-                            className={`px-3 py-1.5 rounded-lg text-[10px] font-bold tracking-wide transition-all ${
-                              !isGoogleAccount ? "bg-indigo-600 text-white shadow" : "text-white/40 hover:text-white/70"
-                            }`}
-                          >
-                            Standard
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setIsGoogleAccount(true);
-                              setSecCurrentPassword("");
-                              setSecNewPassword("");
-                              setSecConfirmPassword("");
-                            }}
-                            className={`px-3 py-1.5 rounded-lg text-[10px] font-bold tracking-wide transition-all ${
-                              isGoogleAccount ? "bg-indigo-600 text-white shadow" : "text-white/40 hover:text-white/70"
-                            }`}
-                          >
-                            Google Auth
-                          </button>
-                        </div>
-                      </div>
 
-                      <div className="space-y-4">
-                        {!isGoogleAccount && (
+                        <div className="space-y-4">
                           <div className="space-y-1.5">
-                            <label className="text-[10px] text-white/50 font-bold uppercase tracking-wider block font-sans">
-                              Current Password
-                            </label>
+                            <label className="text-[10px] text-white/50 font-bold uppercase tracking-wider block">Current Password</label>
                             <input
                               type="password"
                               value={secCurrentPassword}
                               onChange={(e) => setSecCurrentPassword(e.target.value)}
-                              placeholder="Enter current master password"
-                              className={`w-full bg-white/[0.01] hover:bg-white/[0.02] focus:bg-white/[0.02] border rounded-2xl px-4 py-3 text-xs text-white placeholder-white/20 focus:outline-none transition-all font-sans ${
-                                securitySubmittedErrors.currentPassword 
-                                  ? "border-rose-500/40 focus:border-rose-500" 
-                                  : "border-white/10 focus:border-indigo-500/50"
+                              placeholder="Enter your current password"
+                              className={`w-full bg-white/[0.02] border rounded-xl px-3.5 py-2.5 text-xs text-white placeholder-white/30 focus:outline-none transition-all ${
+                                securitySubmittedErrors.currentPassword
+                                  ? "border-rose-500/50 focus:border-rose-500"
+                                  : "border-white/10 focus:border-indigo-500/60"
                               }`}
                             />
                             {securitySubmittedErrors.currentPassword && (
-                              <p className="text-[10px] text-rose-400 font-sans mt-1 animate-fade-in">⚠️ {securitySubmittedErrors.currentPassword}</p>
-                            )}
-                          </div>
-                        )}
-
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                          <div className="space-y-1.5">
-                            <label className="text-[10px] text-white/50 font-bold uppercase tracking-wider block font-sans">
-                              New Password
-                            </label>
-                            <input
-                              type="password"
-                              value={secNewPassword}
-                              onChange={(e) => setSecNewPassword(e.target.value)}
-                              placeholder="Minimum 8 characters"
-                              className={`w-full bg-white/[0.01] hover:bg-white/[0.02] focus:bg-white/[0.02] border rounded-2xl px-4 py-3 text-xs text-white placeholder-white/20 focus:outline-none transition-all font-sans ${
-                                securitySubmittedErrors.newPassword 
-                                  ? "border-rose-500/40 focus:border-rose-500" 
-                                  : "border-white/10 focus:border-indigo-500/50"
-                              }`}
-                            />
-                            {securitySubmittedErrors.newPassword && (
-                              <p className="text-[10px] text-rose-400 font-sans mt-1 animate-fade-in">⚠️ {securitySubmittedErrors.newPassword}</p>
+                              <p className="text-[10px] text-rose-400">{securitySubmittedErrors.currentPassword}</p>
                             )}
                           </div>
 
-                          <div className="space-y-1.5">
-                            <label className="text-[10px] text-white/50 font-bold uppercase tracking-wider block font-sans">
-                              Confirm New Password
-                            </label>
-                            <input
-                              type="password"
-                              value={secConfirmPassword}
-                              onChange={(e) => setSecConfirmPassword(e.target.value)}
-                              placeholder="Re-enter new password"
-                              className={`w-full bg-white/[0.01] hover:bg-white/[0.02] focus:bg-white/[0.02] border rounded-2xl px-4 py-3 text-xs text-white placeholder-white/20 focus:outline-none transition-all font-sans ${
-                                securitySubmittedErrors.confirmPassword 
-                                  ? "border-rose-500/40 focus:border-rose-500" 
-                                  : "border-white/10 focus:border-indigo-500/50"
-                              }`}
-                            />
-                            {securitySubmittedErrors.confirmPassword && (
-                              <p className="text-[10px] text-rose-400 font-sans mt-1 animate-fade-in">⚠️ {securitySubmittedErrors.confirmPassword}</p>
-                            )}
+                          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                            <div className="space-y-1.5">
+                              <label className="text-[10px] text-white/50 font-bold uppercase tracking-wider block">New Password</label>
+                              <input
+                                type="password"
+                                value={secNewPassword}
+                                onChange={(e) => setSecNewPassword(e.target.value)}
+                                placeholder="Minimum 8 characters"
+                                className={`w-full bg-white/[0.02] border rounded-xl px-3.5 py-2.5 text-xs text-white placeholder-white/30 focus:outline-none transition-all ${
+                                  securitySubmittedErrors.newPassword
+                                    ? "border-rose-500/50 focus:border-rose-500"
+                                    : "border-white/10 focus:border-indigo-500/60"
+                                }`}
+                              />
+                              {securitySubmittedErrors.newPassword && (
+                                <p className="text-[10px] text-rose-400">{securitySubmittedErrors.newPassword}</p>
+                              )}
+                            </div>
+
+                            <div className="space-y-1.5">
+                              <label className="text-[10px] text-white/50 font-bold uppercase tracking-wider block">Confirm New Password</label>
+                              <input
+                                type="password"
+                                value={secConfirmPassword}
+                                onChange={(e) => setSecConfirmPassword(e.target.value)}
+                                placeholder="Re-enter new password"
+                                className={`w-full bg-white/[0.02] border rounded-xl px-3.5 py-2.5 text-xs text-white placeholder-white/30 focus:outline-none transition-all ${
+                                  securitySubmittedErrors.confirmPassword
+                                    ? "border-rose-500/50 focus:border-rose-500"
+                                    : "border-white/10 focus:border-indigo-500/60"
+                                }`}
+                              />
+                              {securitySubmittedErrors.confirmPassword && (
+                                <p className="text-[10px] text-rose-400">{securitySubmittedErrors.confirmPassword}</p>
+                              )}
+                            </div>
                           </div>
+                        </div>
+
+                        <div className="flex items-center justify-end gap-3 pt-4 border-t border-white/[0.05]">
+                          <button
+                            type="button"
+                            onClick={clickCancel}
+                            className="px-4 py-2.5 rounded-xl border border-white/10 hover:border-white/20 bg-white/[0.02] text-white/75 hover:text-white font-bold text-xs transition-all cursor-pointer"
+                          >
+                            Clear
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleSaveSecurity}
+                            disabled={isSavingSecurity}
+                            className="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white font-bold text-xs transition-all shadow-lg shadow-indigo-600/20 flex items-center gap-2 cursor-pointer"
+                          >
+                            {isSavingSecurity ? (
+                              <><RefreshCw size={13} className="animate-spin" /><span>Updating...</span></>
+                            ) : (
+                              <><Shield size={14} /><span>Update Password</span></>
+                            )}
+                          </button>
                         </div>
                       </div>
                     </div>
                   )}
-
                 </motion.div>
               </AnimatePresence>
-
-              {/* Unified Global Settings Actions */}
-              <div className="pt-6 border-t border-white/[0.05] flex flex-col sm:flex-row items-center justify-end gap-3 font-sans">
-                <button
-                  type="button"
-                  onClick={clickCancel}
-                  className="w-full sm:w-auto px-5 py-3 border border-white/10 hover:border-white/20 bg-white/[0.01] hover:bg-white/[0.03] text-white/80 rounded-2xl font-bold text-xs transition-all tracking-wide flex items-center justify-center gap-2 cursor-pointer"
-                >
-                  <X size={14} />
-                  <span>Cancel</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleGlobalSave()}
-                  disabled={
-                    isSavingAccount || isSavingProfile || isSavingAppearance || isSavingSecurity
-                  }
-                  className={`w-full sm:w-auto px-6 py-3 rounded-2xl font-bold text-xs transition-all tracking-wide flex items-center justify-center gap-2 cursor-pointer ${
-                    isSavingAccount || isSavingProfile || isSavingAppearance || isSavingSecurity
-                      ? "bg-indigo-600/20 text-white/40 cursor-not-allowed border border-indigo-500/10"
-                      : "bg-indigo-600 hover:bg-indigo-500 hover:shadow-lg hover:shadow-indigo-600/20 text-white border border-indigo-500"
-                  }`}
-                >
-                  {isSavingAccount || isSavingProfile || isSavingAppearance || isSavingSecurity ? (
-                    <>
-                      <RefreshCw size={14} className="animate-spin animate-infinite" />
-                      <span>Saving Changes...</span>
-                    </>
-                  ) : (
-                    <>
-                      <Check size={14} />
-                      <span>Save Changes</span>
-                    </>
-                  )}
-                </button>
-              </div>
 
               {/* Discard Confirmation Modal */}
               <AnimatePresence>
                 {showCancelConfirm && (
-                  <div className="fixed inset-0 bg-black/60 backdrop-blur-md z-[100] flex items-center justify-center p-4">
+                  <motion.div
+                    initial={{ opacity: 0 }}
+                    animate={{ opacity: 1 }}
+                    exit={{ opacity: 0 }}
+                    onClick={() => setShowCancelConfirm(false)}
+                    className="fixed inset-0 bg-black/60 backdrop-blur-md z-[100] flex items-center justify-center p-4"
+                  >
                     <motion.div
                       initial={{ scale: 0.95, opacity: 0 }}
                       animate={{ scale: 1, opacity: 1 }}
                       exit={{ scale: 0.95, opacity: 0 }}
-                      className="bg-[#08080c] border border-white/[0.06] p-6 rounded-3xl max-w-sm w-full space-y-4 shadow-2xl text-left"
+                      onClick={(e) => e.stopPropagation()}
+                      className="bg-[#08080c] border border-white/[0.08] p-6 rounded-3xl max-w-sm w-full space-y-4 shadow-2xl text-left"
                     >
                       <div className="flex gap-3 items-start">
                         <div className="p-2.5 bg-rose-500/10 text-rose-400 border border-rose-500/20 rounded-2xl shrink-0">
                           <AlertCircle size={20} />
                         </div>
                         <div className="space-y-1">
-                          <h4 className="font-sans text-sm font-black text-white">Unsaved Changes Exist</h4>
-                          <p className="text-xs text-white/40 leading-relaxed">
-                            You have modified configurations in the <span className="text-indigo-400 font-bold">{settingsActiveTab}</span> panel. Discarding will revert to original states permanently.
+                          <h4 className="font-sans text-sm font-black text-white">Discard Unsaved Changes?</h4>
+                          <p className="text-xs text-white/45 leading-relaxed">
+                            Your unsaved edits in the <span className="text-indigo-400 font-bold">{settingsActiveTab}</span> section will be reverted.
                           </p>
                         </div>
                       </div>
@@ -9345,7 +9157,7 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                         <button
                           type="button"
                           onClick={() => setShowCancelConfirm(false)}
-                          className="px-4 py-2 border border-white/10 bg-white/[0.01] hover:bg-white/[0.03] text-white/80 rounded-xl font-bold text-[11px] transition-all cursor-pointer"
+                          className="px-4 py-2 border border-white/10 bg-white/[0.02] hover:bg-white/[0.05] text-white/80 rounded-xl font-bold text-[11px] transition-all cursor-pointer"
                         >
                           Keep Editing
                         </button>
@@ -9358,10 +9170,9 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                         </button>
                       </div>
                     </motion.div>
-                  </div>
+                  </motion.div>
                 )}
               </AnimatePresence>
-
             </div>
           )}
 

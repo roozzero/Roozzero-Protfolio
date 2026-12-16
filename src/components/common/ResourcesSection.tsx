@@ -82,7 +82,7 @@ export default function ResourcesSection({
   headerAction,
   topSlot,
   onCreateClick,
-  createLabel = "Upload Resource",
+  createLabel = "Add Resource",
   onDownload,
   onEdit,
   onDelete,
@@ -161,10 +161,11 @@ export default function ResourcesSection({
           {onCreateClick && (
             <button
               type="button"
+              data-add-resource-button="true"
               onClick={onCreateClick}
-              className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold flex items-center gap-1.5 shadow-lg shadow-indigo-600/20 transition-all cursor-pointer shrink-0"
+              className="h-9 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 shadow-lg shadow-indigo-600/20 transition-all cursor-pointer whitespace-nowrap shrink-0"
             >
-              <Plus size={14} />
+              <Plus size={14} className="shrink-0" />
               <span>{createLabel}</span>
             </button>
           )}

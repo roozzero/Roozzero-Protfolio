@@ -26,6 +26,13 @@ import AcademyFeedTab from "./AdminDashboard/AcademyFeedTab";
 import { AdminUser, CourseRequest, Enrollment, Exam, ActivityLog, RolePermission, DashboardStats } from "./AdminDashboard/types";
 import { Course, Student, Session, Assignment, DiscussionThread, Resource, Announcement, GradeRecord, Certificate, CalendarEvent, CourseSeason } from "../types/teacher";
 import { adminApi, coursesApi, teacherApi } from "../lib/api";
+import {
+  ADMIN_DENSITY_KEY,
+  applyAdminTheme,
+  getStoredAdminTheme,
+  resetDocumentThemeToDark,
+  ThemePreference
+} from "../lib/theme";
 
 interface AdminDashboardProps {
   onLogout: () => void;
@@ -91,11 +98,51 @@ export default function AdminDashboard({ onLogout, onGoHome }: AdminDashboardPro
       });
   }, []);
 
+  // Hydrate persisted Admin theme & layout density immediately on mount and listen for OS preference changes
+  const [adminThemePref, setAdminThemePref] = useState<ThemePreference>(() => getStoredAdminTheme());
+
+  useEffect(() => {
+    const initialPref = getStoredAdminTheme();
+    setAdminThemePref(initialPref);
+    applyAdminTheme(initialPref);
+
+    try {
+      const savedDensity = localStorage.getItem(ADMIN_DENSITY_KEY);
+      if (savedDensity === "comfortable" || savedDensity === "compact") {
+        document.documentElement.dataset.adminDensity = savedDensity;
+      }
+    } catch {
+      // ignore
+    }
+
+    const handleThemeEvent = (e: Event) => {
+      const detail = (e as CustomEvent)?.detail;
+      if (detail?.preference) {
+        setAdminThemePref(detail.preference);
+      }
+    };
+    window.addEventListener("admin_theme_changed", handleThemeEvent);
+
+    const mediaQuery =
+      typeof window !== "undefined" && window.matchMedia
+        ? window.matchMedia("(prefers-color-scheme: light)")
+        : null;
+    const handleSystemChange = () => {
+      if (getStoredAdminTheme() === "system") {
+        applyAdminTheme("system");
+      }
+    };
+    mediaQuery?.addEventListener?.("change", handleSystemChange);
+
+    return () => {
+      window.removeEventListener("admin_theme_changed", handleThemeEvent);
+      mediaQuery?.removeEventListener?.("change", handleSystemChange);
+      resetDocumentThemeToDark();
+    };
+  }, []);
+
   const handleSaveProfile = (newProfile: any) => {
     setProfile(newProfile);
-    adminApi.updateProfile(newProfile).catch((err) => {
-      console.error("Failed to update admin profile in backend:", err);
-    });
   };
 
   // Global search query
@@ -583,7 +630,10 @@ export default function AdminDashboard({ onLogout, onGoHome }: AdminDashboardPro
   };
 
   return (
-    <div className="min-h-screen w-full bg-[#030304] text-white font-sans flex overflow-hidden">
+    <div
+      data-admin-theme={adminThemePref}
+      className="min-h-screen w-full bg-[#030304] text-white font-sans flex overflow-hidden transition-colors duration-200"
+    >
       
       {/* 1. Left Sidebar Navigation Panel */}
       <aside 
@@ -657,8 +707,8 @@ export default function AdminDashboard({ onLogout, onGoHome }: AdminDashboardPro
                   className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-xs font-sans font-bold tracking-wide transition-all border cursor-pointer ${
                     active
                       ? isSec 
-                        ? "bg-emerald-500/10 text-emerald-400 border-emerald-500/25 shadow-inner"
-                        : "bg-white/[0.04] text-white border-white/5 shadow-inner"
+                        ? "sidebar-active bg-emerald-500/10 text-emerald-400 border-emerald-500/25 shadow-inner"
+                        : "sidebar-active bg-white/[0.04] text-white border-white/5 shadow-inner"
                       : isInboxWithUnread
                         ? "text-rose-300 bg-rose-500/10 border-rose-500/30 hover:bg-rose-500/15"
                         : "text-white/45 hover:text-white/80 hover:bg-white/[0.01] border-transparent"

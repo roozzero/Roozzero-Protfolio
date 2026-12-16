@@ -1127,8 +1127,40 @@ router.get("/announcements", async (req: Request, res: Response) => {
 router.get("/certificates", async (req: Request, res: Response) => {
   try {
     const studentId = req.user!.id;
-    const [rows]: [any[], any] = await query("SELECT * FROM certificates WHERE student_id = ?", [studentId]);
-    return res.json({ success: true, data: rows });
+    const [rows]: [any[], any] = await query(
+      `SELECT cert.*,
+              COALESCE(cert.course_title, c.title) AS resolved_course_title,
+              c.code AS course_code,
+              u.name AS instructor_name
+       FROM certificates cert
+       LEFT JOIN courses c ON cert.course_id = c.id
+       LEFT JOIN users u ON c.teacher_id = u.id
+       WHERE cert.student_id = ?
+       ORDER BY COALESCE(cert.issue_date, cert.created_at) DESC`,
+      [studentId]
+    );
+
+    const formatted = rows.map((r: any) => ({
+      ...r,
+      id: String(r.id),
+      studentId: String(r.student_id),
+      studentName: r.student_name,
+      courseId: String(r.course_id),
+      courseTitle: r.resolved_course_title || r.course_title || "",
+      courseCode: r.course_code || "",
+      instructorName: r.instructor_name || "",
+      certificateNumber: r.certificate_number || "",
+      verificationToken: r.verification_token || "",
+      finalGrade: r.final_grade != null ? Number(r.final_grade) : null,
+      gpa: r.gpa != null ? Number(r.gpa) : null,
+      status: r.status || "Draft",
+      issueDate: r.issue_date
+        ? (r.issue_date instanceof Date ? r.issue_date.toISOString().split("T")[0] : String(r.issue_date).slice(0, 10))
+        : null,
+      pdfUrl: r.pdf_url || null
+    }));
+
+    return res.json({ success: true, data: formatted });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: { code: "SERVER_ERROR", message: err.message } });
   }

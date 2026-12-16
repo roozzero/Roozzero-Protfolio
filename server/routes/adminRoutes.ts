@@ -2572,6 +2572,135 @@ router.post("/profile/change-password", async (req: Request, res: Response) => {
 });
 
 // -------------------------------------------------------------
+// GET /api/admin/security-policies
+// Authoritative persisted security policies + real audit metrics
+// -------------------------------------------------------------
+const DEFAULT_SECURITY_POLICIES = {
+  twoFactorEnabled: false,
+  sessionTimeout: "30",
+  enforcePasswordPolicy: false,
+  updatedAt: null as string | null,
+  updatedBy: null as string | null
+};
+
+router.get("/security-policies", async (req: Request, res: Response) => {
+  try {
+    const [policyRows]: [any[], any] = await query(
+      "SELECT state_value, updated_at FROM dynamic_states WHERE state_key = ?",
+      ["admin_security_policies"]
+    );
+
+    let policies = { ...DEFAULT_SECURITY_POLICIES };
+    if (policyRows.length > 0 && policyRows[0].state_value) {
+      try {
+        const parsed = JSON.parse(policyRows[0].state_value);
+        policies = {
+          twoFactorEnabled: Boolean(parsed.twoFactorEnabled),
+          sessionTimeout: ["15", "30", "60", "120"].includes(String(parsed.sessionTimeout))
+            ? String(parsed.sessionTimeout)
+            : "30",
+          enforcePasswordPolicy: Boolean(parsed.enforcePasswordPolicy),
+          updatedAt: parsed.updatedAt || policyRows[0].updated_at || null,
+          updatedBy: parsed.updatedBy || null
+        };
+      } catch {
+        // fallback to defaults if malformed JSON
+      }
+    }
+
+    const [activeSessionsRows]: [any[], any] = await query(
+      "SELECT COUNT(*) as total FROM sessions_tokens WHERE revoked = 0"
+    ).catch(() => [[{ total: 0 }], null]);
+
+    const [failedLoginRows]: [any[], any] = await query(
+      "SELECT COUNT(*) as total FROM login_history WHERE LOWER(COALESCE(status, '')) = 'failed'"
+    ).catch(() => [[{ total: 0 }], null]);
+
+    const [recentHistoryRows]: [any[], any] = await query(
+      "SELECT id, ip_address, user_agent, status, created_at FROM login_history ORDER BY created_at DESC LIMIT 8"
+    ).catch(() => [[], null]);
+
+    return res.json({
+      success: true,
+      data: {
+        policies,
+        metrics: {
+          activeSessions: Number(activeSessionsRows?.[0]?.total || 0),
+          failedLoginAttempts: Number(failedLoginRows?.[0]?.total || 0),
+          recentEvents: Array.isArray(recentHistoryRows) ? recentHistoryRows : []
+        }
+      }
+    });
+  } catch (err: any) {
+    console.error("[Get Security Policies Error]:", err);
+    return res.status(500).json({ success: false, error: { code: "SERVER_ERROR", message: err.message } });
+  }
+});
+
+// -------------------------------------------------------------
+// PUT /api/admin/security-policies
+// Persist Admin security policies in dynamic_states
+// -------------------------------------------------------------
+router.put("/security-policies", async (req: Request, res: Response) => {
+  try {
+    const adminId = req.user!.id;
+    const { twoFactorEnabled, sessionTimeout, enforcePasswordPolicy } = req.body || {};
+
+    const allowedTimeouts = ["15", "30", "60", "120"];
+    const normalizedTimeout = String(sessionTimeout ?? "30");
+    if (!allowedTimeouts.includes(normalizedTimeout)) {
+      return res.status(400).json({
+        success: false,
+        error: { code: "INVALID_TIMEOUT", message: "Session timeout must be 15, 30, 60, or 120 minutes." }
+      });
+    }
+
+    const nextPolicies = {
+      twoFactorEnabled: Boolean(twoFactorEnabled),
+      sessionTimeout: normalizedTimeout,
+      enforcePasswordPolicy: Boolean(enforcePasswordPolicy),
+      updatedAt: new Date().toISOString(),
+      updatedBy: adminId
+    };
+
+    const serialized = JSON.stringify(nextPolicies);
+    const [existing]: [any[], any] = await query(
+      "SELECT state_key FROM dynamic_states WHERE state_key = ?",
+      ["admin_security_policies"]
+    );
+
+    if (existing.length > 0) {
+      await query(
+        "UPDATE dynamic_states SET state_value = ?, updated_at = CURRENT_TIMESTAMP WHERE state_key = ?",
+        [serialized, "admin_security_policies"]
+      );
+    } else {
+      await query(
+        "INSERT INTO dynamic_states (state_key, state_value) VALUES (?, ?)",
+        ["admin_security_policies", serialized]
+      );
+    }
+
+    await query(
+      "INSERT INTO activity_logs (user_id, action, details) VALUES (?, 'SecurityPolicyUpdate', ?)",
+      [
+        adminId,
+        `Updated security policies (2FA=${nextPolicies.twoFactorEnabled}, timeout=${nextPolicies.sessionTimeout}m, strictPassword=${nextPolicies.enforcePasswordPolicy})`
+      ]
+    ).catch(() => {});
+
+    return res.json({
+      success: true,
+      message: "Security policies updated successfully.",
+      data: nextPolicies
+    });
+  } catch (err: any) {
+    console.error("[Update Security Policies Error]:", err);
+    return res.status(500).json({ success: false, error: { code: "SERVER_ERROR", message: err.message } });
+  }
+});
+
+// -------------------------------------------------------------
 // COURSE MANAGEMENT FOR ADMINISTRATOR
 // -------------------------------------------------------------
 

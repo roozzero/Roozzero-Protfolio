@@ -910,6 +910,37 @@ export const adminApi = {
     });
   },
 
+  async getSecurityPolicies() {
+    return request<{
+      success: boolean;
+      data: {
+        policies: {
+          twoFactorEnabled: boolean;
+          sessionTimeout: string;
+          enforcePasswordPolicy: boolean;
+          updatedAt: string | null;
+          updatedBy: string | null;
+        };
+        metrics: {
+          activeSessions: number;
+          failedLoginAttempts: number;
+          recentEvents: any[];
+        };
+      };
+    }>("/admin/security-policies");
+  },
+
+  async updateSecurityPolicies(payload: {
+    twoFactorEnabled: boolean;
+    sessionTimeout: string;
+    enforcePasswordPolicy: boolean;
+  }) {
+    return request<{ success: boolean; message?: string; data: any }>("/admin/security-policies", {
+      method: "PUT",
+      body: JSON.stringify(payload)
+    });
+  },
+
   async getAnnouncements() {
     return request<{ success: boolean; data: any[] }>("/admin/announcements");
   },

@@ -24,6 +24,7 @@ import {
 } from "lucide-react";
 import { adminApi } from "../../lib/api";
 import SaveConfirmationToast, { SaveToastPayload } from "../common/SaveConfirmationToast";
+import { ADMIN_DENSITY_KEY, ADMIN_THEME_KEY, applyAdminTheme, getStoredAdminTheme } from "../../lib/theme";
 
 interface AdminSettingsTabProps {
   profile: {
@@ -46,9 +47,6 @@ interface AdminSettingsTabProps {
 }
 
 type SettingsSection = "Account" | "Appearance" | "Security";
-
-const ADMIN_THEME_KEY = "roozzero_admin_theme";
-const ADMIN_DENSITY_KEY = "roozzero_admin_density";
 
 export default function SettingsTab({
   profile,
@@ -91,15 +89,7 @@ export default function SettingsTab({
   };
 
   // Appearance State (persisted in localStorage and applied consistently)
-  const [theme, setTheme] = useState<"dark" | "light" | "system">(() => {
-    try {
-      const saved = localStorage.getItem(ADMIN_THEME_KEY);
-      if (saved === "dark" || saved === "light" || saved === "system") return saved;
-    } catch {
-      // ignore
-    }
-    return (profile.theme as any) || "dark";
-  });
+  const [theme, setTheme] = useState<"dark" | "light" | "system">(() => getStoredAdminTheme());
 
   const [density, setDensity] = useState<"comfortable" | "compact">(() => {
     try {
@@ -140,20 +130,14 @@ export default function SettingsTab({
     }
   }, [profile]);
 
-  // Apply persisted theme choice
+  // Apply persisted theme choice via centralized theme controller
   const applyThemePreference = (nextTheme: "dark" | "light" | "system") => {
     try {
-      localStorage.setItem(ADMIN_THEME_KEY, nextTheme);
+      applyAdminTheme(nextTheme);
       setTheme(nextTheme);
-      const prefersLight =
-        nextTheme === "light" ||
-        (nextTheme === "system" &&
-          typeof window !== "undefined" &&
-          window.matchMedia?.("(prefers-color-scheme: light)").matches);
-      document.documentElement.classList.toggle("theme-light", Boolean(prefersLight));
-      showSaveResult("success", "تنظیمات با موفقیت ذخیره شد.");
+      showSaveResult("success", "Settings saved successfully.");
     } catch {
-      showSaveResult("error", "ذخیره تنظیمات نمایش با خطا مواجه شد. لطفاً دوباره تلاش کنید.");
+      showSaveResult("error", "Failed to save theme preference. Please try again.");
     }
   };
 
@@ -162,9 +146,9 @@ export default function SettingsTab({
       localStorage.setItem(ADMIN_DENSITY_KEY, nextDensity);
       setDensity(nextDensity);
       document.documentElement.dataset.adminDensity = nextDensity;
-      showSaveResult("success", "تنظیمات با موفقیت ذخیره شد.");
+      showSaveResult("success", "Settings saved successfully.");
     } catch {
-      showSaveResult("error", "ذخیره تراکم چیدمان با خطا مواجه شد. لطفاً دوباره تلاش کنید.");
+      showSaveResult("error", "Failed to save layout density preference. Please try again.");
     }
   };
 
@@ -214,7 +198,7 @@ export default function SettingsTab({
           photo: uploadedUrl,
           avatarUrl: uploadedUrl
         });
-        showSaveResult("success", "تنظیمات با موفقیت ذخیره شد.");
+        showSaveResult("success", "Settings saved successfully.");
       } else {
         const errMsg = (res as any)?.error?.message || "Failed to upload photo. Please try again.";
         setPhotoError(errMsg);
@@ -283,7 +267,7 @@ export default function SettingsTab({
           email: email.trim().toLowerCase(),
           phone: formattedPhone
         });
-        showSaveResult("success", "تنظیمات با موفقیت ذخیره شد.");
+        showSaveResult("success", "Settings saved successfully.");
       } else {
         const msg = (res as any)?.error?.message || "Failed to update account information.";
         setAccountSaveError(msg);
@@ -320,7 +304,7 @@ export default function SettingsTab({
           specialization: specialization.trim(),
           titlePrefix: titlePrefix.trim()
         });
-        showSaveResult("success", "تنظیمات با موفقیت ذخیره شد.");
+        showSaveResult("success", "Settings saved successfully.");
       } else {
         const msg = (res as any)?.error?.message || "Failed to update profile details.";
         setProfileSaveError(msg);
@@ -360,7 +344,7 @@ export default function SettingsTab({
         setCurrentPassword("");
         setNewPassword("");
         setConfirmPassword("");
-        showSaveResult("success", "تنظیمات با موفقیت ذخیره شد.");
+        showSaveResult("success", "Settings saved successfully.");
       } else {
         const msg = (res as any)?.error?.message || "Failed to update password. Please verify your current password.";
         setPasswordError(msg);
