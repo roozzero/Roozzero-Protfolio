@@ -29,6 +29,7 @@ import AssignmentsSection from "./common/AssignmentsSection";
 import AssignmentSubmissionsModal from "./common/AssignmentSubmissionsModal";
 import SaveConfirmationToast, { SaveToastPayload } from "./common/SaveConfirmationToast";
 import CourseWorkspaceTitle from "./common/CourseWorkspaceTitle";
+import ExamsManagementSection from "./common/ExamsManagementSection";
 
 interface TeacherDashboardProps {
   currentUser?: any;
@@ -37,9 +38,9 @@ interface TeacherDashboardProps {
 }
 
 export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: TeacherDashboardProps) {
-  // Navigation tabs - exact existing tabs preserved
+  // Navigation tabs - exact existing tabs preserved + Exams
   const [activeTab, setActiveTab] = useState<
-    "overview" | "courses" | "students" | "sessions" | "assignments" | "discussions" | "messages" | "resources" | "settings"
+    "overview" | "courses" | "students" | "sessions" | "assignments" | "exams" | "discussions" | "messages" | "resources" | "settings"
   >("overview");
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
 
@@ -168,6 +169,7 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
   const [students, setStudents] = useState<Student[]>([]);
   const [sessions, setSessions] = useState<Session[]>([]);
   const [assignments, setAssignments] = useState<Assignment[]>([]);
+  const [exams, setExams] = useState<any[]>([]);
   const [messages, setMessages] = useState<any[]>([]);
   const [selectedMessageId, setSelectedMessageId] = useState<string | null>(null);
   const [threadMessages, setThreadMessages] = useState<any[]>([]);
@@ -408,12 +410,13 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
     setIsLoadingData(true);
     setResourcesLoadError(null);
     try {
-      const [dashRes, cRes, sRes, sessRes, aRes, globalTktRes, courseTktRes, rRes, msgRes] = await Promise.all([
+      const [dashRes, cRes, sRes, sessRes, aRes, exRes, globalTktRes, courseTktRes, rRes, msgRes] = await Promise.all([
         teacherApi.getDashboard().catch(() => ({ success: false, data: null })),
         teacherApi.getCourses().catch(() => ({ success: false, data: [] })),
         teacherApi.getStudents().catch(() => ({ success: false, data: [] })),
         teacherApi.getSessions().catch(() => ({ success: false, data: [] })),
         teacherApi.getAssignments().catch(() => ({ success: false, data: [] })),
+        teacherApi.getExams().catch(() => ({ success: false, data: [] })),
         teacherApi.getTickets({ ticketType: "teacher_support" }).catch(() => ({ success: false, data: [] })),
         teacherApi.getTickets({ ticketType: "student_course" }).catch(() => ({ success: false, data: [] })),
         teacherApi.getResources().catch((err: any) => ({
@@ -452,6 +455,7 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
       if (sRes.success && Array.isArray(sRes.data)) setStudents(sRes.data);
       if (sessRes.success && Array.isArray(sessRes.data)) setSessions(sessRes.data);
       if (aRes.success && Array.isArray(aRes.data)) setAssignments(aRes.data);
+      if (exRes.success && Array.isArray(exRes.data)) setExams(exRes.data);
       if (globalTktRes.success && Array.isArray(globalTktRes.data)) {
         setGlobalSupportTickets(globalTktRes.data.filter((t: any) => t.ticketType === "teacher_support"));
       }
@@ -1782,6 +1786,7 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
     { id: "students", label: "Students", icon: Users },
     { id: "sessions", label: "Live Sessions", icon: Calendar },
     { id: "assignments", label: "Assignments", icon: FileText },
+    { id: "exams", label: "Exams", icon: ClipboardList },
     { id: "discussions", label: "Support Tickets", icon: Ticket },
     { id: "messages", label: "Messages & Inbox", icon: Mail },
     { id: "resources", label: "Resources", icon: FolderOpen },
@@ -4139,6 +4144,17 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
               onDeleteAssignment={(ass) => handleWsDeleteAssignment(ass.id, ass.courseId)}
               onDownloadAttachment={(url, fileName) => handleDownloadProtected(url, fileName)}
               emptyMessage="No assignments created yet."
+            />
+          )}
+
+          {/* TAB: EXAMS BUILDER, APPROVAL SUBMISSION & GRADING (SHARED COMPONENT MATCHING ADMIN DESIGN) */}
+          {activeTab === "exams" && (
+            <ExamsManagementSection
+              role="teacher"
+              exams={exams}
+              courses={courses.map((c: any) => ({ id: String(c.id), title: c.title, code: c.code }))}
+              onReload={loadTeacherData}
+              onNotify={(msg, type) => showToast(msg, type === "error" ? "error" : "success")}
             />
           )}
 

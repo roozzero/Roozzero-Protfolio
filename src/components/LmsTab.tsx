@@ -11,6 +11,7 @@ import { adminApi, downloadProtectedFile } from "../lib/api";
 import AssignmentsSection from "./common/AssignmentsSection";
 import ResourcesSection from "./common/ResourcesSection";
 import AssignmentSubmissionsModal from "./common/AssignmentSubmissionsModal";
+import ExamsManagementSection from "./common/ExamsManagementSection";
 
 interface LmsTabProps {
   assignments: Assignment[];
@@ -32,6 +33,7 @@ interface LmsTabProps {
   onDeleteResource: (id: string, courseId?: string) => void;
   onReloadResources?: () => Promise<void> | void;
   onReloadAssignments?: () => Promise<void> | void;
+  onReloadExams?: () => Promise<void> | void;
   onNotify?: (msg: string) => void;
 }
 
@@ -55,6 +57,7 @@ export default function LmsTab({
   onDeleteResource,
   onReloadResources,
   onReloadAssignments,
+  onReloadExams,
   onNotify,
 }: LmsTabProps) {
   const [currentSection, setCurrentSection] = useState<"certificates" | "exams" | "assignments" | "discussions" | "resources">(
@@ -428,54 +431,15 @@ export default function LmsTab({
         </div>
       )}
 
-      {/* Exams Section */}
+      {/* Exams Section (Shared Exam Builder & Management) */}
       {currentSection === "exams" && (
-        <div className="space-y-4">
-          <div className="flex justify-between items-center">
-            <h3 className="text-sm font-bold text-white uppercase tracking-wider">
-              Examination Schedules &amp; Scores
-            </h3>
-            <button
-              onClick={() => setShowAddExamModal(true)}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-black font-sans text-xs font-bold transition-all shadow-md shadow-emerald-500/20 cursor-pointer"
-            >
-              <Plus size={14} />
-              <span>Create Exam</span>
-            </button>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {exams.map((exam) => (
-              <div
-                key={exam.id}
-                className="p-5 rounded-2xl bg-white/[0.02] border border-white/[0.06] backdrop-blur-md space-y-3"
-              >
-                <div className="flex items-start justify-between">
-                  <span className="px-2 py-0.5 rounded-full text-[9px] font-mono font-bold bg-white/5 text-white/60">
-                    Due: {exam.dueDate}
-                  </span>
-                  <span className="text-[10px] font-mono text-emerald-400">{exam.status}</span>
-                </div>
-                <h4 className="text-sm font-bold text-white">{exam.title}</h4>
-                <p className="text-xs text-white/50 font-mono">{exam.courseTitle}</p>
-
-                <div className="pt-3 border-t border-white/[0.04] flex items-center justify-between text-xs font-mono text-white/60">
-                  <span>Pass Rate: {exam.passRate || 0}%</span>
-                  <span>Avg: {exam.avgScore || 0} pts</span>
-                </div>
-
-                {exam.status !== "Published" && (
-                  <button
-                    onClick={() => onPublishExamResults(exam.id)}
-                    className="w-full py-1.5 rounded-xl bg-emerald-500/10 hover:bg-emerald-500 text-emerald-400 hover:text-black text-xs font-bold font-sans transition-all cursor-pointer"
-                  >
-                    Publish Results
-                  </button>
-                )}
-              </div>
-            ))}
-          </div>
-        </div>
+        <ExamsManagementSection
+          role="admin"
+          exams={exams}
+          courses={courses}
+          onReload={onReloadExams || (() => {})}
+          onNotify={(msg) => onNotify?.(msg)}
+        />
       )}
 
       {/* Assignments Section (Unified Shared Component Matching Teacher Design) */}

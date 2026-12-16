@@ -75,16 +75,76 @@ export interface Enrollment {
   courseStatus: "Enrolled" | "Completed" | "Dropped" | string;
 }
 
+export type ExamQuestionType =
+  | "multiple_choice"
+  | "multiple_select"
+  | "true_false"
+  | "short_answer"
+  | "descriptive";
+
+export interface ExamOption {
+  id?: string;
+  optionText: string;
+  isCorrect: boolean;
+  sortOrder?: number;
+}
+
+export interface ExamQuestion {
+  id?: string;
+  questionType: ExamQuestionType;
+  prompt: string;
+  points: number;
+  sortOrder?: number;
+  isRequired?: boolean;
+  correctBoolean?: boolean | null;
+  acceptedAnswers?: string[];
+  shortAnswerCaseSensitive?: boolean;
+  shortAnswerAutoGrade?: boolean;
+  partialCredit?: boolean;
+  gradingRubric?: string;
+  explanation?: string;
+  options: ExamOption[];
+}
+
 export interface Exam {
   id: string;
   title: string;
+  description?: string;
+  instructions?: string;
+  examType?: string;
   courseId: string;
   courseTitle: string;
+  teacherId?: string | null;
+  teacherName?: string;
+  durationMinutes?: number;
   dueDate: string;
+  startAt?: string | null;
+  endAt?: string | null;
   maxPoints: number;
+  passingScore?: number;
+  passPercentage?: number;
+  maxAttempts?: number;
+  randomizeQuestions?: boolean;
+  randomizeOptions?: boolean;
+  allowBackNavigation?: boolean;
+  showCorrectAnswers?: boolean;
+  showImmediateResults?: boolean;
+  requireTeacherGrading?: boolean;
+  allowLateSubmissions?: boolean;
+  partialCreditMultiSelect?: boolean;
+  questionsCount?: number;
+  totalQuestionPoints?: number;
+  attemptsCount?: number;
+  inProgressCount?: number;
+  pendingGradingCount?: number;
+  gradedCount?: number;
   passRate?: number;
   avgScore?: number;
-  status: "Published" | "Draft" | "Graded" | string;
+  status: "Published" | "Draft" | "Pending Approval" | "Closed" | "Graded" | string;
+  approvalStatus?: "Approved" | "Pending Approval" | "Rejected" | "Draft" | string;
+  approvalNotes?: string;
+  resultsPublished?: boolean;
+  questions?: ExamQuestion[];
 }
 
 export interface ActivityLog {

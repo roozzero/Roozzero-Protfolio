@@ -6,6 +6,18 @@ import { requireAuth, requireRole } from "../middleware/auth";
 import { uploadSubmission, uploadProfile, uploadTicketAttachment, handleUpload, cleanupUploadedFiles, formatBytesLabel } from "../middleware/upload";
 import { evaluateSessionAvailability } from "../utils/sessionWindow";
 import { repairMojibakeFilename, classifyResourceFileType } from "../utils/filenameUtils";
+import {
+  buildAttemptOrder,
+  dbDateTimeToIso,
+  evaluateAttemptSubmission,
+  expireAttemptIfTimedOut,
+  formatExamRowBase,
+  getAttemptDetail,
+  getExamWithQuestions,
+  parseJsonSafe,
+  sanitizeExamForStudent,
+  toSqlDateTime,
+} from "../utils/examEngine";
 
 const router = Router();
 
@@ -2231,46 +2243,175 @@ router.post("/messages/send", async (req: Request, res: Response) => {
   }
 });
 
+function computeStudentExamAvailability(exam: any, attempts: any[], nowMs: number) {
+  const inProgress = attempts.find((a) => a.status === "In Progress");
+  const submitted = attempts.filter((a) => a.status !== "In Progress");
+  const maxAttempts = Math.max(1, Number(exam.maxAttempts || 1));
+  const usedAttempts = submitted.length;
+  const remainingAttempts = Math.max(0, maxAttempts - usedAttempts);
+
+  if (inProgress) {
+    return { availability: "in_progress" as const, usedAttempts, remainingAttempts, activeAttemptId: inProgress.id };
+  }
+  if (exam.status === "Closed" || exam.status === "Graded") {
+    return { availability: "closed" as const, usedAttempts, remainingAttempts, activeAttemptId: null };
+  }
+  if (exam.startAt && nowMs < new Date(exam.startAt).getTime()) {
+    return { availability: "upcoming" as const, usedAttempts, remainingAttempts, activeAttemptId: null };
+  }
+  if (exam.endAt && nowMs > new Date(exam.endAt).getTime() && !exam.allowLateSubmissions) {
+    return { availability: "closed" as const, usedAttempts, remainingAttempts, activeAttemptId: null };
+  }
+  if (usedAttempts >= maxAttempts) {
+    return { availability: "limit_reached" as const, usedAttempts, remainingAttempts, activeAttemptId: null };
+  }
+  return { availability: "open" as const, usedAttempts, remainingAttempts, activeAttemptId: null };
+}
+
+function formatStudentAttemptSummary(a: any) {
+  const released = Boolean(Number(a.results_released || 0));
+  return {
+    id: String(a.id),
+    attemptNumber: Number(a.attempt_number || 1),
+    status: a.status,
+    startedAt: dbDateTimeToIso(a.started_at),
+    expiresAt: dbDateTimeToIso(a.expires_at),
+    submittedAt: dbDateTimeToIso(a.submitted_at),
+    isLate: Boolean(Number(a.is_late || 0)),
+    autoSubmitted: Boolean(Number(a.auto_submitted || 0)),
+    requiresManualGrading: Boolean(Number(a.requires_manual_grading || 0)),
+    resultsReleased: released,
+    maxPoints: Number(a.max_points ?? 100),
+    score: released ? Number(a.total_score ?? 0) : null,
+    autoScore: released ? Number(a.auto_score ?? 0) : null,
+    manualScore: released ? Number(a.manual_score ?? 0) : null,
+    passed: released && a.passed !== null && a.passed !== undefined ? Boolean(Number(a.passed)) : null,
+    feedback: released ? (a.teacher_feedback || "") : "",
+    gradedAt: released ? dbDateTimeToIso(a.graded_at) : null,
+  };
+}
+
 // -------------------------------------------------------------
-// GET /api/student/exams (Student's exams from enrolled courses)
+// GET /api/student/exams (Published & approved exams for enrolled courses)
 // -------------------------------------------------------------
 router.get("/exams", async (req: Request, res: Response) => {
   try {
     const studentId = req.user!.id;
+
+    // Auto-expire any timed-out active attempts before building list
+    const [activeAttempts]: [any[], any] = await query(
+      "SELECT id, exam_id, status, expires_at FROM exam_attempts WHERE student_id = ? AND status = 'In Progress'",
+      [studentId]
+    ).catch(() => [[], null]);
+
+    for (const att of activeAttempts || []) {
+      await expireAttemptIfTimedOut(String(att.exam_id), att).catch(() => {});
+    }
+
     const [rows]: [any[], any] = await query(`
-      SELECT e.*, c.title as course_title, u.name as teacher_name,
+      SELECT e.*, c.title as course_title, c.teacher_id as course_teacher_id, u.name as teacher_name,
              es.id as submission_id, es.score as student_score, es.passed as student_passed,
-             es.status as submission_status, es.submitted_at as student_submitted_at, es.feedback as student_feedback
+             es.status as submission_status, es.results_released as submission_released,
+             es.submitted_at as student_submitted_at, es.feedback as student_feedback
       FROM exams e
       INNER JOIN enrollments en ON e.course_id = en.course_id AND en.student_id = ? AND en.status IN ('Active', 'Completed')
       INNER JOIN courses c ON e.course_id = c.id AND c.deleted_at IS NULL
-      LEFT JOIN users u ON e.teacher_id = u.id
+      LEFT JOIN users u ON COALESCE(e.teacher_id, c.teacher_id) = u.id
       LEFT JOIN exam_submissions es ON e.id = es.exam_id AND es.student_id = ?
-      WHERE e.deleted_at IS NULL AND e.status IN ('Published', 'Graded')
-      ORDER BY e.due_date ASC, e.created_at DESC
+      WHERE e.deleted_at IS NULL
+        AND e.status IN ('Published', 'Closed', 'Graded')
+        AND (e.approval_status = 'Approved' OR e.approval_status IS NULL)
+      ORDER BY CASE WHEN e.end_at IS NULL THEN 1 ELSE 0 END, e.end_at ASC, e.due_date ASC, e.created_at DESC
     `, [studentId, studentId]);
 
-    const formatted = rows.map((r: any) => ({
-      id: r.id,
-      title: r.title,
-      courseId: r.course_id,
-      courseTitle: r.course_title,
-      teacherName: r.teacher_name || "Instructor",
-      description: r.description || "",
-      durationMinutes: r.duration_minutes || 60,
-      dueDate: r.due_date ? (r.due_date instanceof Date ? r.due_date.toISOString().split("T")[0] : String(r.due_date)) : "",
-      maxPoints: r.max_points || 100,
-      passPercentage: r.pass_percentage || 60,
-      status: r.status,
-      submission: r.submission_id ? {
-        id: r.submission_id,
-        score: r.student_score,
-        passed: Boolean(r.student_passed),
-        status: r.submission_status,
-        submittedAt: r.student_submitted_at,
-        feedback: r.student_feedback
-      } : null
-    }));
+    const examIds = (rows || []).map((r: any) => String(r.id));
+    const qCountMap = new Map<string, number>();
+    const attemptsByExam = new Map<string, any[]>();
+
+    if (examIds.length > 0) {
+      const ph = examIds.map(() => "?").join(",");
+      const [qCounts]: [any[], any] = await query(
+        `SELECT exam_id, COUNT(*) as cnt FROM exam_questions WHERE exam_id IN (${ph}) GROUP BY exam_id`,
+        examIds
+      ).catch(() => [[], null]);
+      for (const q of qCounts || []) {
+        qCountMap.set(String(q.exam_id), Number(q.cnt || 0));
+      }
+
+      const [attRows]: [any[], any] = await query(
+        `SELECT * FROM exam_attempts WHERE student_id = ? AND exam_id IN (${ph}) ORDER BY attempt_number DESC`,
+        [studentId, ...examIds]
+      ).catch(() => [[], null]);
+      for (const a of attRows || []) {
+        const eid = String(a.exam_id);
+        if (!attemptsByExam.has(eid)) attemptsByExam.set(eid, []);
+        attemptsByExam.get(eid)!.push(formatStudentAttemptSummary(a));
+      }
+    }
+
+    const nowMs = Date.now();
+    const formatted = (rows || []).map((r: any) => {
+      const base = formatExamRowBase(r);
+      const attempts = attemptsByExam.get(base.id) || [];
+      const avail = computeStudentExamAvailability(base, attempts, nowMs);
+
+      const submittedAttempts = attempts.filter((a) => a.status !== "In Progress");
+      const releasedAttempts = submittedAttempts.filter((a) => a.resultsReleased);
+      const bestReleased = releasedAttempts.length > 0
+        ? [...releasedAttempts].sort((a, b) => Number(b.score || 0) - Number(a.score || 0))[0]
+        : null;
+      const latestSubmitted = submittedAttempts[0] || null;
+
+      let submission: any = null;
+      if (bestReleased) {
+        submission = {
+          id: bestReleased.id,
+          attemptId: bestReleased.id,
+          score: bestReleased.score,
+          passed: bestReleased.passed,
+          status: "Graded",
+          resultsReleased: true,
+          submittedAt: bestReleased.submittedAt,
+          feedback: bestReleased.feedback,
+        };
+      } else if (latestSubmitted) {
+        submission = {
+          id: latestSubmitted.id,
+          attemptId: latestSubmitted.id,
+          score: null,
+          passed: null,
+          status: "Pending Evaluation",
+          resultsReleased: false,
+          submittedAt: latestSubmitted.submittedAt,
+          feedback: "",
+        };
+      } else if (r.submission_id) {
+        const legacyReleased =
+          r.submission_status === "Graded" &&
+          (r.submission_released === undefined || r.submission_released === null || Number(r.submission_released) === 1);
+        submission = {
+          id: r.submission_id,
+          score: legacyReleased ? r.student_score : null,
+          passed: legacyReleased ? Boolean(r.student_passed) : null,
+          status: legacyReleased ? "Graded" : (r.submission_status || "Pending Evaluation"),
+          resultsReleased: legacyReleased,
+          submittedAt: r.student_submitted_at,
+          feedback: legacyReleased ? r.student_feedback : "",
+        };
+      }
+
+      return {
+        ...base,
+        questionsCount: qCountMap.get(base.id) ?? 0,
+        availability: avail.availability,
+        usedAttempts: avail.usedAttempts,
+        remainingAttempts: avail.remainingAttempts,
+        activeAttemptId: avail.activeAttemptId,
+        attempts,
+        submission,
+        serverNow: new Date(nowMs).toISOString(),
+      };
+    });
 
     return res.json({ success: true, data: formatted });
   } catch (err: any) {
@@ -2279,68 +2420,579 @@ router.get("/exams", async (req: Request, res: Response) => {
   }
 });
 
-// POST /api/student/exams/:id/submit
-router.post("/exams/:id/submit", async (req: Request, res: Response) => {
+// -------------------------------------------------------------
+// GET /api/student/exams/:id (Pre-exam summary & attempt history; NO questions or keys)
+// -------------------------------------------------------------
+router.get("/exams/:id", async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const studentId = req.user!.id;
-    const { notes } = req.body;
 
-    const [exams]: [any[], any] = await query(
-      "SELECT * FROM exams WHERE id = ? AND deleted_at IS NULL AND status IN ('Published', 'Graded')",
-      [id]
-    );
-    if (exams.length === 0) {
-      return res.status(404).json({
-        success: false,
-        error: { code: "NOT_FOUND", message: "Exam not found or not published." }
-      });
+    const fullExam = await getExamWithQuestions(id);
+    if (
+      !fullExam ||
+      !["Published", "Closed", "Graded"].includes(fullExam.status) ||
+      (fullExam.approvalStatus && fullExam.approvalStatus !== "Approved")
+    ) {
+      return res.status(404).json({ success: false, error: { code: "NOT_FOUND", message: "Exam not found or not available." } });
     }
 
-    const exam = exams[0];
-
-    // Verify that the student is enrolled in the course this exam belongs to
-    const [enrollmentRows]: [any[], any] = await query(
+    const [enrollRows]: [any[], any] = await query(
       "SELECT id FROM enrollments WHERE student_id = ? AND course_id = ? AND status IN ('Active', 'Completed') LIMIT 1",
-      [studentId, exam.course_id]
+      [studentId, fullExam.courseId]
     );
-    if (enrollmentRows.length === 0) {
+    if (enrollRows.length === 0) {
       return res.status(403).json({
         success: false,
-        error: { code: "FORBIDDEN", message: "You are not enrolled in the course for this examination." }
+        error: { code: "FORBIDDEN", message: "You are not enrolled in the course for this examination." },
       });
     }
 
-    // Check for duplicate submission
-    const [existingSub]: [any[], any] = await query(
-      "SELECT id FROM exam_submissions WHERE exam_id = ? AND student_id = ? LIMIT 1",
+    const [activeAtts]: [any[], any] = await query(
+      "SELECT * FROM exam_attempts WHERE exam_id = ? AND student_id = ? AND status = 'In Progress'",
       [id, studentId]
     );
-    if (existingSub.length > 0) {
-      return res.status(409).json({
-        success: false,
-        error: { code: "DUPLICATE_SUBMISSION", message: "You have already submitted this examination." }
-      });
+    for (const a of activeAtts || []) {
+      await expireAttemptIfTimedOut(id, a).catch(() => {});
     }
 
-    const subId = `exsub-${Date.now()}-${crypto.randomBytes(3).toString("hex")}`;
+    const [attRows]: [any[], any] = await query(
+      "SELECT * FROM exam_attempts WHERE exam_id = ? AND student_id = ? ORDER BY attempt_number DESC",
+      [id, studentId]
+    );
+    const attempts = (attRows || []).map(formatStudentAttemptSummary);
+    const avail = computeStudentExamAvailability(fullExam, attempts, Date.now());
 
-    const score = Math.floor(75 + Math.random() * 20);
-    const passed = score >= (exam.max_points * (exam.pass_percentage / 100));
-
-    await query(`
-      INSERT INTO exam_submissions (id, exam_id, student_id, score, passed, feedback, status)
-      VALUES (?, ?, ?, ?, ?, ?, 'Graded')
-    `, [subId, id, studentId, score, passed ? 1 : 0, notes || "Exam completed and scored successfully."]);
+    // Never expose questions or answer keys in GET /exams/:id
+    const { questions: _omit, ...examSummary } = fullExam as any;
 
     return res.json({
       success: true,
       data: {
-        submissionId: subId,
-        score,
-        passed,
-        message: "Exam submitted successfully."
+        ...examSummary,
+        questionsCount: Array.isArray(fullExam.questions) ? fullExam.questions.length : 0,
+        availability: avail.availability,
+        usedAttempts: avail.usedAttempts,
+        remainingAttempts: avail.remainingAttempts,
+        activeAttemptId: avail.activeAttemptId,
+        attempts,
+        serverNow: new Date().toISOString(),
+      },
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: { code: "SERVER_ERROR", message: err.message } });
+  }
+});
+
+// -------------------------------------------------------------
+// POST /api/student/exams/:id/start (Start new attempt or resume In Progress attempt)
+// -------------------------------------------------------------
+router.post("/exams/:id/start", async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const studentId = req.user!.id;
+
+    const fullExam = await getExamWithQuestions(id);
+    if (
+      !fullExam ||
+      !["Published", "Closed"].includes(fullExam.status) ||
+      (fullExam.approvalStatus && fullExam.approvalStatus !== "Approved")
+    ) {
+      return res.status(404).json({
+        success: false,
+        error: { code: "NOT_FOUND", message: "Examination not found or not currently published." },
+      });
+    }
+
+    const [enrollRows]: [any[], any] = await query(
+      "SELECT id FROM enrollments WHERE student_id = ? AND course_id = ? AND status IN ('Active', 'Completed') LIMIT 1",
+      [studentId, fullExam.courseId]
+    );
+    if (enrollRows.length === 0) {
+      return res.status(403).json({
+        success: false,
+        error: { code: "FORBIDDEN", message: "You are not enrolled in the course for this examination." },
+      });
+    }
+
+    // Expire any stale In Progress attempt first
+    const [inProgRows]: [any[], any] = await query(
+      "SELECT * FROM exam_attempts WHERE exam_id = ? AND student_id = ? AND status = 'In Progress' ORDER BY attempt_number DESC",
+      [id, studentId]
+    );
+    for (const row of inProgRows || []) {
+      await expireAttemptIfTimedOut(id, row);
+    }
+
+    const [stillInProg]: [any[], any] = await query(
+      "SELECT * FROM exam_attempts WHERE exam_id = ? AND student_id = ? AND status = 'In Progress' ORDER BY attempt_number DESC LIMIT 1",
+      [id, studentId]
+    );
+
+    if (stillInProg.length > 0) {
+      const existing = stillInProg[0];
+      const questionOrder = parseJsonSafe<string[]>(existing.question_order_json, []);
+      const optionOrder = parseJsonSafe<Record<string, string[]>>(existing.option_order_json, {});
+      const detail = await getAttemptDetail(String(existing.id), { includeAnswerKeys: false, forStudent: true });
+      return res.json({
+        success: true,
+        resumed: true,
+        data: {
+          attempt: detail,
+          exam: sanitizeExamForStudent(fullExam, { questionOrder, optionOrder }),
+        },
+      });
+    }
+
+    if (fullExam.status !== "Published") {
+      return res.status(400).json({
+        success: false,
+        error: { code: "EXAM_CLOSED", message: "This examination is closed and no longer accepts new attempts." },
+      });
+    }
+
+    if (!Array.isArray(fullExam.questions) || fullExam.questions.length === 0) {
+      return res.status(400).json({
+        success: false,
+        error: { code: "NO_QUESTIONS", message: "This examination does not have any questions configured yet." },
+      });
+    }
+
+    const nowMs = Date.now();
+    if (fullExam.startAt && nowMs < new Date(fullExam.startAt).getTime()) {
+      return res.status(400).json({
+        success: false,
+        error: { code: "EXAM_NOT_STARTED", message: "This examination has not opened yet." },
+      });
+    }
+
+    let isLate = false;
+    if (fullExam.endAt && nowMs > new Date(fullExam.endAt).getTime()) {
+      if (!fullExam.allowLateSubmissions) {
+        return res.status(400).json({
+          success: false,
+          error: { code: "EXAM_WINDOW_CLOSED", message: "The availability window for this examination has closed." },
+        });
       }
+      isLate = true;
+    }
+
+    const [attemptCountRows]: [any[], any] = await query(
+      "SELECT COUNT(*) as total, COALESCE(MAX(attempt_number), 0) as max_num FROM exam_attempts WHERE exam_id = ? AND student_id = ?",
+      [id, studentId]
+    );
+    const totalPrev = Number(attemptCountRows[0]?.total || 0);
+    const maxNum = Number(attemptCountRows[0]?.max_num || 0);
+    const maxAttempts = Math.max(1, Number(fullExam.maxAttempts || 1));
+
+    if (totalPrev >= maxAttempts) {
+      return res.status(409).json({
+        success: false,
+        error: { code: "ATTEMPT_LIMIT_REACHED", message: `You have reached the maximum allowed attempts (${maxAttempts}) for this examination.` },
+      });
+    }
+
+    const durationMs = Math.max(1, Number(fullExam.durationMinutes || 60)) * 60 * 1000;
+    let expiresAtMs = nowMs + durationMs;
+    if (fullExam.endAt && !fullExam.allowLateSubmissions) {
+      const endMs = new Date(fullExam.endAt).getTime();
+      if (endMs > nowMs) {
+        expiresAtMs = Math.min(expiresAtMs, endMs);
+      }
+    }
+
+    const startedAtSql = toSqlDateTime(new Date(nowMs))!;
+    const expiresAtSql = toSqlDateTime(new Date(expiresAtMs))!;
+    const order = buildAttemptOrder(fullExam);
+    const attemptId = `eatt-${Date.now()}-${crypto.randomBytes(4).toString("hex")}`;
+
+    const pool = getDbPool();
+    const conn = await pool.getConnection();
+    try {
+      await conn.beginTransaction();
+      await conn.query(
+        `INSERT INTO exam_attempts (
+          id, exam_id, student_id, attempt_number, status, started_at, expires_at,
+          is_late, max_points, question_order_json, option_order_json, current_question_index
+        ) VALUES (?, ?, ?, ?, 'In Progress', ?, ?, ?, ?, ?, ?, 0)`,
+        [
+          attemptId,
+          id,
+          studentId,
+          maxNum + 1,
+          startedAtSql,
+          expiresAtSql,
+          isLate ? 1 : 0,
+          Number(fullExam.maxPoints || 100),
+          JSON.stringify(order.questionOrder),
+          JSON.stringify(order.optionOrder),
+        ]
+      );
+      await conn.commit();
+    } catch (txErr) {
+      await conn.rollback().catch(() => {});
+      throw txErr;
+    } finally {
+      conn.release();
+    }
+
+    const detail = await getAttemptDetail(attemptId, { includeAnswerKeys: false, forStudent: true });
+    return res.status(201).json({
+      success: true,
+      resumed: false,
+      data: {
+        attempt: detail,
+        exam: sanitizeExamForStudent(fullExam, order),
+      },
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: { code: "SERVER_ERROR", message: err.message } });
+  }
+});
+
+// -------------------------------------------------------------
+// PUT /api/student/exams/:id/attempts/:attemptId/answer (Save/auto-save single answer)
+// -------------------------------------------------------------
+router.put("/exams/:id/attempts/:attemptId/answer", async (req: Request, res: Response) => {
+  try {
+    const { id, attemptId } = req.params;
+    const studentId = req.user!.id;
+    const { questionId, selectedOptionIds, booleanAnswer, textAnswer, currentQuestionIndex } = req.body || {};
+
+    const fullExam = await getExamWithQuestions(id);
+    if (!fullExam) {
+      return res.status(404).json({ success: false, error: { code: "NOT_FOUND", message: "Exam not found." } });
+    }
+
+    const [enrollRows]: [any[], any] = await query(
+      "SELECT id FROM enrollments WHERE student_id = ? AND course_id = ? AND status IN ('Active', 'Completed') LIMIT 1",
+      [studentId, fullExam.courseId]
+    );
+    if (enrollRows.length === 0) {
+      return res.status(403).json({ success: false, error: { code: "FORBIDDEN", message: "Not enrolled in this course." } });
+    }
+
+    const [attRows]: [any[], any] = await query(
+      "SELECT * FROM exam_attempts WHERE id = ? AND exam_id = ? AND student_id = ? LIMIT 1",
+      [attemptId, id, studentId]
+    );
+    if (attRows.length === 0) {
+      return res.status(404).json({ success: false, error: { code: "NOT_FOUND", message: "Attempt not found." } });
+    }
+    const attempt = attRows[0];
+
+    if (attempt.status !== "In Progress") {
+      return res.status(409).json({
+        success: false,
+        error: { code: "ATTEMPT_ALREADY_SUBMITTED", message: "This attempt has already been submitted and cannot be modified." },
+      });
+    }
+
+    const expiredRes = await expireAttemptIfTimedOut(id, attempt);
+    if (expiredRes) {
+      return res.status(409).json({
+        success: false,
+        error: { code: "ATTEMPT_EXPIRED", message: "Exam time expired. Your saved answers were automatically submitted." },
+        data: expiredRes,
+      });
+    }
+
+    const q = (fullExam.questions || []).find((item: any) => String(item.id) === String(questionId));
+    if (!q) {
+      return res.status(400).json({
+        success: false,
+        error: { code: "INVALID_QUESTION", message: "Question does not belong to this examination." },
+      });
+    }
+
+    const questionOrder = parseJsonSafe<string[]>(attempt.question_order_json, []);
+    const qPos = questionOrder.length > 0
+      ? questionOrder.findIndex((qid) => String(qid) === String(q.id))
+      : (fullExam.questions || []).findIndex((item: any) => String(item.id) === String(q.id));
+
+    if (!fullExam.allowBackNavigation && qPos >= 0 && qPos < Number(attempt.current_question_index || 0)) {
+      return res.status(403).json({
+        success: false,
+        error: { code: "BACK_NAVIGATION_LOCKED", message: "Returning to previous questions is disabled for this exam." },
+      });
+    }
+
+    // Sanitize & validate answer values against question type
+    let sanitizedOptionIds: string[] = [];
+    let sanitizedBool: number | null = null;
+    let sanitizedText: string | null = null;
+
+    if (q.questionType === "multiple_choice" || q.questionType === "multiple_select") {
+      const validOptIds = new Set((q.options || []).map((o: any) => String(o.id)));
+      const rawIds = Array.isArray(selectedOptionIds) ? selectedOptionIds.map((x: any) => String(x)) : [];
+      sanitizedOptionIds = rawIds.filter((oid) => validOptIds.has(oid));
+      if (q.questionType === "multiple_choice" && sanitizedOptionIds.length > 1) {
+        sanitizedOptionIds = [sanitizedOptionIds[0]];
+      }
+    } else if (q.questionType === "true_false") {
+      if (booleanAnswer === true || booleanAnswer === false) {
+        sanitizedBool = booleanAnswer ? 1 : 0;
+      }
+    } else if (q.questionType === "short_answer" || q.questionType === "descriptive") {
+      sanitizedText = textAnswer !== undefined && textAnswer !== null ? String(textAnswer) : "";
+    }
+
+    const nowSql = toSqlDateTime(new Date())!;
+    const [existingAns]: [any[], any] = await query(
+      "SELECT id FROM exam_attempt_answers WHERE attempt_id = ? AND question_id = ? LIMIT 1",
+      [attemptId, q.id]
+    );
+
+    if (existingAns.length > 0) {
+      await query(
+        `UPDATE exam_attempt_answers
+         SET selected_option_ids_json = ?,
+             boolean_answer = ?,
+             text_answer = ?,
+             answered_at = ?
+         WHERE id = ?`,
+        [
+          sanitizedOptionIds.length > 0 ? JSON.stringify(sanitizedOptionIds) : null,
+          sanitizedBool,
+          sanitizedText,
+          nowSql,
+          existingAns[0].id,
+        ]
+      );
+    } else {
+      const ansId = `eaa-${Date.now()}-${crypto.randomBytes(3).toString("hex")}`;
+      await query(
+        `INSERT INTO exam_attempt_answers (
+          id, attempt_id, exam_id, question_id, selected_option_ids_json, boolean_answer, text_answer, max_points, answered_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          ansId,
+          attemptId,
+          id,
+          q.id,
+          sanitizedOptionIds.length > 0 ? JSON.stringify(sanitizedOptionIds) : null,
+          sanitizedBool,
+          sanitizedText,
+          Number(q.points || 0),
+          nowSql,
+        ]
+      );
+    }
+
+    let nextIdx = Number(attempt.current_question_index || 0);
+    if (currentQuestionIndex !== undefined && currentQuestionIndex !== null) {
+      const reqIdx = Math.max(0, Math.min(Math.max(0, fullExam.questions.length - 1), Number(currentQuestionIndex) || 0));
+      nextIdx = fullExam.allowBackNavigation ? reqIdx : Math.max(nextIdx, reqIdx);
+      await query("UPDATE exam_attempts SET current_question_index = ? WHERE id = ?", [nextIdx, attemptId]);
+    }
+
+    return res.json({
+      success: true,
+      data: {
+        questionId: q.id,
+        currentQuestionIndex: nextIdx,
+        savedAt: dbDateTimeToIso(nowSql),
+      },
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: { code: "SERVER_ERROR", message: err.message } });
+  }
+});
+
+// -------------------------------------------------------------
+// POST /api/student/exams/:id/attempts/:attemptId/submit (Finalize & evaluate attempt)
+// -------------------------------------------------------------
+router.post("/exams/:id/attempts/:attemptId/submit", async (req: Request, res: Response) => {
+  try {
+    const { id, attemptId } = req.params;
+    const studentId = req.user!.id;
+    const { answers, autoSubmitted } = req.body || {};
+
+    const fullExam = await getExamWithQuestions(id);
+    if (!fullExam) {
+      return res.status(404).json({ success: false, error: { code: "NOT_FOUND", message: "Exam not found." } });
+    }
+
+    const [enrollRows]: [any[], any] = await query(
+      "SELECT id FROM enrollments WHERE student_id = ? AND course_id = ? AND status IN ('Active', 'Completed') LIMIT 1",
+      [studentId, fullExam.courseId]
+    );
+    if (enrollRows.length === 0) {
+      return res.status(403).json({ success: false, error: { code: "FORBIDDEN", message: "Not enrolled in this course." } });
+    }
+
+    const [attRows]: [any[], any] = await query(
+      "SELECT * FROM exam_attempts WHERE id = ? AND exam_id = ? AND student_id = ? LIMIT 1",
+      [attemptId, id, studentId]
+    );
+    if (attRows.length === 0) {
+      return res.status(404).json({ success: false, error: { code: "NOT_FOUND", message: "Exam attempt not found." } });
+    }
+    const attempt = attRows[0];
+
+    if (attempt.status !== "In Progress") {
+      return res.status(409).json({
+        success: false,
+        error: { code: "ATTEMPT_ALREADY_SUBMITTED", message: "This attempt has already been submitted." },
+      });
+    }
+
+    const expiresIso = dbDateTimeToIso(attempt.expires_at);
+    const isExpired = expiresIso ? Date.now() > new Date(expiresIso).getTime() + 2000 : false;
+    const isLateWindow = Boolean(fullExam.endAt && Date.now() > new Date(fullExam.endAt).getTime());
+
+    const pool = getDbPool();
+    const conn = await pool.getConnection();
+    try {
+      await conn.beginTransaction();
+
+      // Flush final answer batch ONLY if submission occurred before timer expiration
+      if (!isExpired && answers && typeof answers === "object") {
+        const entries: Array<[string, any]> = Array.isArray(answers)
+          ? answers.map((item: any) => [String(item?.questionId || ""), item])
+          : Object.entries(answers);
+
+        const qMap = new Map<string, any>();
+        for (const q of fullExam.questions || []) qMap.set(String(q.id), q);
+
+        const nowSql = toSqlDateTime(new Date())!;
+        for (const [qId, ansVal] of entries) {
+          const q = qMap.get(String(qId));
+          if (!q || !ansVal) continue;
+
+          let sanitizedOptionIds: string[] = [];
+          let sanitizedBool: number | null = null;
+          let sanitizedText: string | null = null;
+
+          if (q.questionType === "multiple_choice" || q.questionType === "multiple_select") {
+            const validOptIds = new Set((q.options || []).map((o: any) => String(o.id)));
+            const rawIds = Array.isArray(ansVal.selectedOptionIds) ? ansVal.selectedOptionIds.map((x: any) => String(x)) : [];
+            sanitizedOptionIds = rawIds.filter((oid) => validOptIds.has(oid));
+            if (q.questionType === "multiple_choice" && sanitizedOptionIds.length > 1) {
+              sanitizedOptionIds = [sanitizedOptionIds[0]];
+            }
+          } else if (q.questionType === "true_false") {
+            if (ansVal.booleanAnswer === true || ansVal.booleanAnswer === false) {
+              sanitizedBool = ansVal.booleanAnswer ? 1 : 0;
+            }
+          } else if (q.questionType === "short_answer" || q.questionType === "descriptive") {
+            sanitizedText = ansVal.textAnswer !== undefined && ansVal.textAnswer !== null ? String(ansVal.textAnswer) : "";
+          }
+
+          const [existingAns]: [any[], any] = await conn.query(
+            "SELECT id FROM exam_attempt_answers WHERE attempt_id = ? AND question_id = ? LIMIT 1",
+            [attemptId, q.id]
+          );
+          if (existingAns.length > 0) {
+            await conn.query(
+              `UPDATE exam_attempt_answers
+               SET selected_option_ids_json = ?, boolean_answer = ?, text_answer = ?, answered_at = ?
+               WHERE id = ?`,
+              [
+                sanitizedOptionIds.length > 0 ? JSON.stringify(sanitizedOptionIds) : null,
+                sanitizedBool,
+                sanitizedText,
+                nowSql,
+                existingAns[0].id,
+              ]
+            );
+          } else {
+            const ansId = `eaa-${Date.now()}-${crypto.randomBytes(3).toString("hex")}`;
+            await conn.query(
+              `INSERT INTO exam_attempt_answers (
+                id, attempt_id, exam_id, question_id, selected_option_ids_json, boolean_answer, text_answer, max_points, answered_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              [
+                ansId,
+                attemptId,
+                id,
+                q.id,
+                sanitizedOptionIds.length > 0 ? JSON.stringify(sanitizedOptionIds) : null,
+                sanitizedBool,
+                sanitizedText,
+                Number(q.points || 0),
+                nowSql,
+              ]
+            );
+          }
+        }
+      }
+
+      await evaluateAttemptSubmission(conn, fullExam, attemptId, {
+        isLate: isLateWindow,
+        autoSubmitted: isExpired || Boolean(autoSubmitted),
+        submittedAtSql: isExpired && expiresIso ? toSqlDateTime(expiresIso) || undefined : undefined,
+      });
+
+      await conn.commit();
+    } catch (txErr) {
+      await conn.rollback().catch(() => {});
+      throw txErr;
+    } finally {
+      conn.release();
+    }
+
+    const detail = await getAttemptDetail(attemptId, { includeAnswerKeys: false, forStudent: true });
+    return res.json({
+      success: true,
+      data: detail,
+      message: detail?.resultsReleased
+        ? "Exam submitted and graded."
+        : "Exam submitted successfully and is awaiting instructor evaluation.",
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: { code: "SERVER_ERROR", message: err.message } });
+  }
+});
+
+// -------------------------------------------------------------
+// GET /api/student/exams/:id/attempts/:attemptId (Review submitted attempt or resume)
+// -------------------------------------------------------------
+router.get("/exams/:id/attempts/:attemptId", async (req: Request, res: Response) => {
+  try {
+    const { id, attemptId } = req.params;
+    const studentId = req.user!.id;
+
+    const fullExam = await getExamWithQuestions(id);
+    if (!fullExam) {
+      return res.status(404).json({ success: false, error: { code: "NOT_FOUND", message: "Exam not found." } });
+    }
+
+    const [attRows]: [any[], any] = await query(
+      "SELECT * FROM exam_attempts WHERE id = ? AND exam_id = ? AND student_id = ? LIMIT 1",
+      [attemptId, id, studentId]
+    );
+    if (attRows.length === 0) {
+      return res.status(404).json({ success: false, error: { code: "NOT_FOUND", message: "Attempt not found." } });
+    }
+
+    await expireAttemptIfTimedOut(id, attRows[0]).catch(() => {});
+    const detail = await getAttemptDetail(attemptId, { includeAnswerKeys: false, forStudent: true });
+
+    // Never expose correct keys while In Progress even on GET
+    return res.json({ success: true, data: detail });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: { code: "SERVER_ERROR", message: err.message } });
+  }
+});
+
+// Legacy safeguard: reject shortcut POST /exams/:id/submit for question-based exams
+router.post("/exams/:id/submit", async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const fullExam = await getExamWithQuestions(id);
+    if (!fullExam || !["Published", "Closed"].includes(fullExam.status)) {
+      return res.status(404).json({
+        success: false,
+        error: { code: "NOT_FOUND", message: "Exam not found or not published." },
+      });
+    }
+    return res.status(400).json({
+      success: false,
+      error: {
+        code: "USE_ATTEMPT_FLOW",
+        message: "Please start an exam attempt and submit your answers through the examination workspace.",
+      },
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: { code: "SERVER_ERROR", message: err.message } });

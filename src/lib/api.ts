@@ -510,6 +510,52 @@ export const studentApi = {
     return request<{ success: boolean; data: any[] }>("/student/exams");
   },
 
+  async getExamDetail(id: string) {
+    return request<{ success: boolean; data: any }>(`/student/exams/${encodeURIComponent(id)}`);
+  },
+
+  async startExamAttempt(id: string) {
+    return request<{ success: boolean; resumed?: boolean; data: { attempt: any; exam: any } }>(`/student/exams/${encodeURIComponent(id)}/start`, {
+      method: "POST"
+    });
+  },
+
+  async saveExamAnswer(
+    examId: string,
+    attemptId: string,
+    payload: {
+      questionId: string;
+      selectedOptionIds?: string[];
+      booleanAnswer?: boolean | null;
+      textAnswer?: string;
+      currentQuestionIndex?: number;
+    }
+  ) {
+    return request<{ success: boolean; data: { questionId: string; currentQuestionIndex: number; savedAt: string } }>(
+      `/student/exams/${encodeURIComponent(examId)}/attempts/${encodeURIComponent(attemptId)}/answer`,
+      {
+        method: "PUT",
+        body: JSON.stringify(payload)
+      }
+    );
+  },
+
+  async submitExamAttempt(examId: string, attemptId: string, payload?: { answers?: Record<string, any>; autoSubmitted?: boolean }) {
+    return request<{ success: boolean; data: any; message?: string }>(
+      `/student/exams/${encodeURIComponent(examId)}/attempts/${encodeURIComponent(attemptId)}/submit`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload || {})
+      }
+    );
+  },
+
+  async getExamAttempt(examId: string, attemptId: string) {
+    return request<{ success: boolean; data: any }>(
+      `/student/exams/${encodeURIComponent(examId)}/attempts/${encodeURIComponent(attemptId)}`
+    );
+  },
+
   async submitExam(id: string, notes?: string) {
     return request<{ success: boolean; data: any }>(`/student/exams/${id}/submit`, {
       method: "POST",
@@ -798,6 +844,68 @@ export const teacherApi = {
     return request<{ success: boolean; message: string }>("/teacher/profile/change-password", {
       method: "POST",
       body: JSON.stringify({ currentPassword, newPassword })
+    });
+  },
+
+  async getExams() {
+    return request<{ success: boolean; data: any[] }>("/teacher/exams");
+  },
+
+  async getExamById(id: string) {
+    return request<{ success: boolean; data: any }>(`/teacher/exams/${encodeURIComponent(id)}`);
+  },
+
+  async createExam(data: any) {
+    return request<{ success: boolean; data: any; message?: string }>("/teacher/exams", {
+      method: "POST",
+      body: JSON.stringify(data)
+    });
+  },
+
+  async updateExam(id: string, data: any) {
+    return request<{ success: boolean; data: any; message?: string }>(`/teacher/exams/${encodeURIComponent(id)}`, {
+      method: "PUT",
+      body: JSON.stringify(data)
+    });
+  },
+
+  async submitExamForApproval(id: string) {
+    return request<{ success: boolean; data: any; message?: string }>(`/teacher/exams/${encodeURIComponent(id)}/submit-approval`, {
+      method: "POST"
+    });
+  },
+
+  async deleteExam(id: string) {
+    return request<{ success: boolean; message?: string }>(`/teacher/exams/${encodeURIComponent(id)}`, {
+      method: "DELETE"
+    });
+  },
+
+  async getExamAttempts(id: string) {
+    return request<{ success: boolean; data: { exam: any; attempts: any[] } }>(`/teacher/exams/${encodeURIComponent(id)}/attempts`);
+  },
+
+  async getExamAttemptDetail(examId: string, attemptId: string) {
+    return request<{ success: boolean; data: any }>(`/teacher/exams/${encodeURIComponent(examId)}/attempts/${encodeURIComponent(attemptId)}`);
+  },
+
+  async gradeExamAttempt(
+    examId: string,
+    attemptId: string,
+    payload: { questionGrades?: Array<{ questionId: string; score: number; feedback?: string }>; teacherFeedback?: string; publishResults?: boolean }
+  ) {
+    return request<{ success: boolean; data: any; message?: string }>(
+      `/teacher/exams/${encodeURIComponent(examId)}/attempts/${encodeURIComponent(attemptId)}/grade`,
+      {
+        method: "PUT",
+        body: JSON.stringify(payload)
+      }
+    );
+  },
+
+  async publishExamResults(examId: string) {
+    return request<{ success: boolean; data: any; message?: string }>(`/teacher/exams/${encodeURIComponent(examId)}/publish-results`, {
+      method: "POST"
     });
   }
 };
@@ -1349,21 +1457,67 @@ export const adminApi = {
     return request<{ success: boolean; data: any[] }>("/admin/exams");
   },
 
+  async getExamById(id: string) {
+    return request<{ success: boolean; data: any }>(`/admin/exams/${encodeURIComponent(id)}`);
+  },
+
   async createExam(data: any) {
-    return request<{ success: boolean; data: any }>("/admin/exams", {
+    return request<{ success: boolean; data: any; message?: string }>("/admin/exams", {
       method: "POST",
       body: JSON.stringify(data)
     });
   },
 
+  async updateExam(id: string, data: any) {
+    return request<{ success: boolean; data: any; message?: string }>(`/admin/exams/${encodeURIComponent(id)}`, {
+      method: "PUT",
+      body: JSON.stringify(data)
+    });
+  },
+
+  async publishExamToStudents(id: string) {
+    return request<{ success: boolean; data: any; message?: string }>(`/admin/exams/${encodeURIComponent(id)}/publish-exam`, {
+      method: "POST"
+    });
+  },
+
+  async approveOrRejectExam(id: string, action: "approve" | "reject", notes?: string) {
+    return request<{ success: boolean; data: any; message?: string }>(`/admin/exams/${encodeURIComponent(id)}/approval`, {
+      method: "PATCH",
+      body: JSON.stringify({ action, notes })
+    });
+  },
+
   async publishExamResults(id: string) {
-    return request<{ success: boolean; message: string }>(`/admin/exams/${id}/publish`, {
+    return request<{ success: boolean; data?: any; message: string }>(`/admin/exams/${encodeURIComponent(id)}/publish`, {
       method: "PATCH"
     });
   },
 
+  async getExamAttempts(id: string) {
+    return request<{ success: boolean; data: { exam: any; attempts: any[] } }>(`/admin/exams/${encodeURIComponent(id)}/attempts`);
+  },
+
+  async getExamAttemptDetail(examId: string, attemptId: string) {
+    return request<{ success: boolean; data: any }>(`/admin/exams/${encodeURIComponent(examId)}/attempts/${encodeURIComponent(attemptId)}`);
+  },
+
+  async gradeExamAttempt(
+    examId: string,
+    attemptId: string,
+    payload: { questionGrades?: Array<{ questionId: string; score: number; feedback?: string }>; teacherFeedback?: string; publishResults?: boolean }
+  ) {
+    return request<{ success: boolean; data: any; message?: string }>(
+      `/admin/exams/${encodeURIComponent(examId)}/attempts/${encodeURIComponent(attemptId)}/grade`,
+      {
+        method: "PUT",
+        body: JSON.stringify(payload)
+      }
+    );
+  },
+
   async deleteExam(id: string) {
-    return request<{ success: boolean; message: string }>(`/admin/exams/${id}`, {
+    return request<{ success: boolean; message: string }>(`/admin/exams/${encodeURIComponent(id)}`, {
       method: "DELETE"
     });
   },

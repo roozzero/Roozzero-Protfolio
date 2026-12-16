@@ -7,6 +7,18 @@ import path from "path";
 import { uploadProfile, uploadMedia, uploadResourceFile, uploadAssignmentFile, uploadTicketAttachment, handleUpload, cleanupUploadedFiles, formatBytesLabel } from "../middleware/upload";
 import { evaluateSessionAvailability } from "../utils/sessionWindow";
 import { repairMojibakeFilename, classifyResourceFileType } from "../utils/filenameUtils";
+import {
+  formatExamRowBase,
+  getExamStatsMap,
+  getExamWithQuestions,
+  validateExamPayload,
+  replaceExamQuestions,
+  getAttemptDetail,
+  gradeAttemptManualAndSync,
+  releaseResultsForExam,
+  dbDateTimeToIso,
+  toSqlDateTime
+} from "../utils/examEngine";
 
 const router = Router();
 
@@ -5220,40 +5232,40 @@ router.delete("/courses/:id/feedback/:feedbackId", async (req: Request, res: Res
 });
 
 // -------------------------------------------------------------
-// EXAMS MANAGEMENT FOR ADMINISTRATOR
+// EXAMS MANAGEMENT, BUILDER & GRADING FOR ADMINISTRATOR
 // -------------------------------------------------------------
 
-// GET /api/admin/exams (List of all exams)
+// GET /api/admin/exams (List all exams with real derived statistics)
 router.get("/exams", async (req: Request, res: Response) => {
   try {
     const [rows]: [any[], any] = await query(`
-      SELECT e.*, c.title as course_title, u.name as teacher_name,
-             (SELECT COUNT(*) FROM exam_submissions es WHERE es.exam_id = e.id) as submissions_count,
-             (SELECT AVG(es.score) FROM exam_submissions es WHERE es.exam_id = e.id) as avg_score,
-             (SELECT COUNT(*) FROM exam_submissions es WHERE es.exam_id = e.id AND es.passed = 1) as passed_count
+      SELECT e.*, c.title as course_title, c.teacher_id as course_teacher_id, u.name as teacher_name
       FROM exams e
       LEFT JOIN courses c ON e.course_id = c.id
-      LEFT JOIN users u ON e.teacher_id = u.id
+      LEFT JOIN users u ON COALESCE(e.teacher_id, c.teacher_id) = u.id
       WHERE e.deleted_at IS NULL
       ORDER BY e.created_at DESC
     `);
 
-    const formatted = rows.map((r: any) => ({
-      id: r.id,
-      title: r.title,
-      courseId: r.course_id,
-      courseTitle: r.course_title || "General",
-      teacherName: r.teacher_name || "Instructor",
-      description: r.description || "",
-      durationMinutes: r.duration_minutes || 60,
-      dueDate: r.due_date ? (r.due_date instanceof Date ? r.due_date.toISOString().split("T")[0] : String(r.due_date)) : "",
-      maxPoints: r.max_points || 100,
-      passPercentage: r.pass_percentage || 60,
-      status: r.status || "Published",
-      submissionsCount: Number(r.submissions_count || 0),
-      avgScore: Math.round(Number(r.avg_score || 0)),
-      passRate: r.submissions_count > 0 ? Math.round((Number(r.passed_count || 0) / Number(r.submissions_count)) * 100) : 0
-    }));
+    const examIds = rows.map((r: any) => String(r.id));
+    const statsMap = await getExamStatsMap(examIds);
+
+    const formatted = rows.map((r: any) => {
+      const base = formatExamRowBase(r);
+      const st = statsMap.get(base.id)!;
+      return {
+        ...base,
+        questionsCount: st.questionsCount,
+        totalQuestionPoints: st.totalQuestionPoints,
+        submissionsCount: st.attemptsCount,
+        attemptsCount: st.attemptsCount,
+        inProgressCount: st.inProgressCount,
+        pendingGradingCount: st.pendingGradingCount,
+        gradedCount: st.gradedCount,
+        avgScore: st.avgScore ?? 0,
+        passRate: st.passRate ?? 0
+      };
+    });
 
     return res.json({ success: true, data: formatted });
   } catch (err: any) {
@@ -5261,57 +5273,436 @@ router.get("/exams", async (req: Request, res: Response) => {
   }
 });
 
-// POST /api/admin/exams (Create exam)
+// GET /api/admin/exams/:id (Full exam builder payload including questions & options)
+router.get("/exams/:id", async (req: Request, res: Response) => {
+  try {
+    const exam = await getExamWithQuestions(req.params.id);
+    if (!exam) {
+      return res.status(404).json({ success: false, error: { code: "NOT_FOUND", message: "Exam not found." } });
+    }
+    return res.json({ success: true, data: exam });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: { code: "SERVER_ERROR", message: err.message } });
+  }
+});
+
+// POST /api/admin/exams (Create Draft or Published exam with questions & settings)
 router.post("/exams", async (req: Request, res: Response) => {
   try {
-    const { title, courseId, teacherId, description, durationMinutes, dueDate, maxPoints, passPercentage } = req.body;
-
-    if (!title || !title.trim() || !courseId) {
-      return res.status(400).json({ success: false, error: { code: "MISSING_FIELDS", message: "Title and Course are required." } });
+    const intent =
+      req.body?.status === "Draft" || req.body?.intent === "draft" || req.body?.publishNow === false
+        ? "draft"
+        : "publish";
+    const validation = validateExamPayload(req.body, { requireComplete: intent === "publish" });
+    if (!validation.valid || !validation.normalized) {
+      return res.status(400).json({
+        success: false,
+        error: { code: "VALIDATION_ERROR", message: validation.message || "Invalid exam payload." }
+      });
     }
 
-    const examId = `ex-${Date.now()}-${crypto.randomBytes(3).toString("hex")}`;
-    await query(`
-      INSERT INTO exams (id, course_id, teacher_id, title, description, duration_minutes, due_date, max_points, pass_percentage, status)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Published')
-    `, [
-      examId,
-      courseId,
-      teacherId || null,
-      title.trim(),
-      description || "",
-      durationMinutes ? Number(durationMinutes) : 60,
-      dueDate || null,
-      maxPoints ? Number(maxPoints) : 100,
-      passPercentage ? Number(passPercentage) : 60
-    ]);
+    const n = validation.normalized;
+    const [courseRows]: [any[], any] = await query(
+      "SELECT id, teacher_id FROM courses WHERE id = ? AND deleted_at IS NULL LIMIT 1",
+      [n.courseId]
+    );
+    if (courseRows.length === 0) {
+      return res.status(404).json({
+        success: false,
+        error: { code: "COURSE_NOT_FOUND", message: "Selected course does not exist." }
+      });
+    }
 
+    const resolvedTeacherId = n.teacherId || courseRows[0].teacher_id || null;
+    const examId = `ex-${Date.now()}-${crypto.randomBytes(3).toString("hex")}`;
+    const finalStatus = intent === "draft" ? "Draft" : "Published";
+    const publishedAt = finalStatus === "Published" ? toSqlDateTime(new Date()) : null;
+
+    const pool = getDbPool();
+    const conn = await pool.getConnection();
+    try {
+      await conn.beginTransaction();
+      await conn.query(
+        `INSERT INTO exams (
+          id, course_id, teacher_id, title, description, instructions, exam_type,
+          duration_minutes, due_date, start_at, end_at, max_points, passing_score, pass_percentage,
+          max_attempts, randomize_questions, randomize_options, allow_back_navigation,
+          show_correct_answers, show_immediate_results, require_teacher_grading, allow_late_submissions,
+          partial_credit_multi_select, status, approval_status, results_published,
+          created_by, created_by_role, published_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Approved', 0, ?, 'Administrator', ?)`,
+        [
+          examId, n.courseId, resolvedTeacherId, n.title, n.description, n.instructions, n.examType,
+          n.durationMinutes, n.dueDate, n.startAtSql, n.endAtSql, n.maxPoints, n.passingScore, n.passPercentage,
+          n.maxAttempts, n.randomizeQuestions, n.randomizeOptions, n.allowBackNavigation,
+          n.showCorrectAnswers, n.showImmediateResults, n.requireTeacherGrading, n.allowLateSubmissions,
+          n.partialCreditMultiSelect, finalStatus, req.user!.id, publishedAt
+        ]
+      );
+
+      if (n.questions.length > 0) {
+        await replaceExamQuestions(conn, examId, n.questions);
+      }
+
+      await conn.commit();
+    } catch (txErr) {
+      await conn.rollback().catch(() => {});
+      throw txErr;
+    } finally {
+      conn.release();
+    }
+
+    const created = await getExamWithQuestions(examId);
     return res.status(201).json({
       success: true,
-      data: {
-        id: examId,
-        title: title.trim(),
-        courseId,
-        message: "Exam created and published."
-      }
+      data: created,
+      message: finalStatus === "Published" ? "Exam created and published to enrolled students." : "Exam saved as draft."
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: { code: "SERVER_ERROR", message: err.message } });
   }
 });
 
-// PATCH /api/admin/exams/:id/publish (Publish exam results)
-router.patch("/exams/:id/publish", async (req: Request, res: Response) => {
+// PUT /api/admin/exams/:id (Edit exam details, questions, or settings while preserving attempts)
+router.put("/exams/:id", async (req: Request, res: Response) => {
   try {
-    const { id } = req.params;
-    await query("UPDATE exams SET status = 'Graded' WHERE id = ?", [id]);
-    return res.json({ success: true, message: "Exam results published." });
+    const examId = req.params.id;
+    const existing = await getExamWithQuestions(examId);
+    if (!existing) {
+      return res.status(404).json({ success: false, error: { code: "NOT_FOUND", message: "Exam not found." } });
+    }
+
+    const requestedStatus = req.body?.status;
+    const intent =
+      requestedStatus === "Draft" || req.body?.intent === "draft" || req.body?.publishNow === false
+        ? "draft"
+        : requestedStatus === "Closed"
+          ? "closed"
+          : requestedStatus === "Published" || existing.status === "Published" || existing.status === "Graded"
+            ? "publish"
+            : "draft";
+
+    const validation = validateExamPayload(req.body, { requireComplete: intent === "publish" });
+    if (!validation.valid || !validation.normalized) {
+      return res.status(400).json({
+        success: false,
+        error: { code: "VALIDATION_ERROR", message: validation.message || "Invalid exam payload." }
+      });
+    }
+
+    const n = validation.normalized;
+    const [courseRows]: [any[], any] = await query(
+      "SELECT id, teacher_id FROM courses WHERE id = ? AND deleted_at IS NULL LIMIT 1",
+      [n.courseId]
+    );
+    if (courseRows.length === 0) {
+      return res.status(404).json({
+        success: false,
+        error: { code: "COURSE_NOT_FOUND", message: "Selected course does not exist." }
+      });
+    }
+
+    const [attemptCountRows]: [any[], any] = await query(
+      "SELECT COUNT(*) as cnt FROM exam_attempts WHERE exam_id = ?",
+      [examId]
+    );
+    const hasAttempts = Number(attemptCountRows[0]?.cnt || 0) > 0;
+
+    if (hasAttempts && Array.isArray(req.body?.questions)) {
+      const oldIds = new Set((existing.questions || []).map((q: any) => String(q.id)));
+      const newIds = new Set(n.questions.map((q: any) => String(q.id || "")));
+      const missingOld = Array.from(oldIds).some((id) => !newIds.has(id));
+      const changedCount = n.questions.length !== (existing.questions || []).length;
+      if (missingOld || changedCount) {
+        return res.status(409).json({
+          success: false,
+          error: {
+            code: "ATTEMPTS_EXIST",
+            message: "Students have already started attempts on this exam. Structural question changes (adding/deleting questions) are locked to protect existing responses; you can still update exam settings, dates, or status."
+          }
+        });
+      }
+    }
+
+    const nextStatus =
+      requestedStatus === "Closed"
+        ? "Closed"
+        : intent === "publish"
+          ? (existing.status === "Graded" ? "Graded" : "Published")
+          : "Draft";
+    const publishedAt =
+      nextStatus === "Published" && !existing.publishedAt ? toSqlDateTime(new Date()) : existing.publishedAt ? toSqlDateTime(existing.publishedAt) : null;
+
+    const pool = getDbPool();
+    const conn = await pool.getConnection();
+    try {
+      await conn.beginTransaction();
+      await conn.query(
+        `UPDATE exams
+         SET course_id = ?,
+             teacher_id = COALESCE(?, teacher_id),
+             title = ?,
+             description = ?,
+             instructions = ?,
+             exam_type = ?,
+             duration_minutes = ?,
+             due_date = ?,
+             start_at = ?,
+             end_at = ?,
+             max_points = ?,
+             passing_score = ?,
+             pass_percentage = ?,
+             max_attempts = ?,
+             randomize_questions = ?,
+             randomize_options = ?,
+             allow_back_navigation = ?,
+             show_correct_answers = ?,
+             show_immediate_results = ?,
+             require_teacher_grading = ?,
+             allow_late_submissions = ?,
+             partial_credit_multi_select = ?,
+             status = ?,
+             approval_status = CASE WHEN ? = 'Published' THEN 'Approved' ELSE approval_status END,
+             published_at = COALESCE(published_at, ?)
+         WHERE id = ?`,
+        [
+          n.courseId,
+          n.teacherId || courseRows[0].teacher_id || null,
+          n.title,
+          n.description,
+          n.instructions,
+          n.examType,
+          n.durationMinutes,
+          n.dueDate,
+          n.startAtSql,
+          n.endAtSql,
+          n.maxPoints,
+          n.passingScore,
+          n.passPercentage,
+          n.maxAttempts,
+          n.randomizeQuestions,
+          n.randomizeOptions,
+          n.allowBackNavigation,
+          n.showCorrectAnswers,
+          n.showImmediateResults,
+          n.requireTeacherGrading,
+          n.allowLateSubmissions,
+          n.partialCreditMultiSelect,
+          nextStatus,
+          nextStatus,
+          publishedAt,
+          examId
+        ]
+      );
+
+      if (!hasAttempts && Array.isArray(req.body?.questions)) {
+        await replaceExamQuestions(conn, examId, n.questions);
+      }
+
+      await conn.commit();
+    } catch (txErr) {
+      await conn.rollback().catch(() => {});
+      throw txErr;
+    } finally {
+      conn.release();
+    }
+
+    const updated = await getExamWithQuestions(examId);
+    return res.json({
+      success: true,
+      data: updated,
+      message: nextStatus === "Published" ? "Exam updated and published." : "Exam updated successfully."
+    });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: { code: "SERVER_ERROR", message: err.message } });
   }
 });
 
-// DELETE /api/admin/exams/:id (Delete exam)
+// POST /api/admin/exams/:id/publish-exam (Validate & publish Draft/Pending exam to students)
+router.post("/exams/:id/publish-exam", async (req: Request, res: Response) => {
+  try {
+    const existing = await getExamWithQuestions(req.params.id);
+    if (!existing) {
+      return res.status(404).json({ success: false, error: { code: "NOT_FOUND", message: "Exam not found." } });
+    }
+    const validation = validateExamPayload(existing, { requireComplete: true });
+    if (!validation.valid) {
+      return res.status(400).json({
+        success: false,
+        error: { code: "INCOMPLETE_EXAM", message: validation.message || "Exam is incomplete and cannot be published." }
+      });
+    }
+
+    await query(
+      "UPDATE exams SET status = 'Published', approval_status = 'Approved', published_at = COALESCE(published_at, NOW()) WHERE id = ?",
+      [existing.id]
+    );
+
+    const updated = await getExamWithQuestions(existing.id);
+    return res.json({ success: true, data: updated, message: "Exam published to enrolled students." });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: { code: "SERVER_ERROR", message: err.message } });
+  }
+});
+
+// PATCH /api/admin/exams/:id/approval (Approve or reject teacher-submitted exam)
+router.patch("/exams/:id/approval", async (req: Request, res: Response) => {
+  try {
+    const examId = req.params.id;
+    const { action, notes } = req.body;
+    const existing = await getExamWithQuestions(examId);
+    if (!existing) {
+      return res.status(404).json({ success: false, error: { code: "NOT_FOUND", message: "Exam not found." } });
+    }
+
+    if (action === "approve") {
+      const validation = validateExamPayload(existing, { requireComplete: true });
+      if (!validation.valid) {
+        return res.status(400).json({
+          success: false,
+          error: { code: "INCOMPLETE_EXAM", message: validation.message || "Exam is incomplete and cannot be approved for publishing." }
+        });
+      }
+      await query(
+        "UPDATE exams SET approval_status = 'Approved', status = 'Published', approval_notes = ?, published_at = COALESCE(published_at, NOW()) WHERE id = ?",
+        [notes ? String(notes).trim() : null, examId]
+      );
+      if (existing.teacherId) {
+        await query(
+          `INSERT INTO notifications (user_id, recipient_id, type, title, message, link, is_read, read_status)
+           VALUES (?, ?, 'ExamApproval', ?, ?, '#teacher', 0, 0)`,
+          [
+            existing.teacherId,
+            existing.teacherId,
+            `Exam Approved & Published: ${existing.title}`,
+            `Your exam "${existing.title}" for ${existing.courseTitle} has been approved and published.`
+          ]
+        ).catch(() => {});
+      }
+      const updated = await getExamWithQuestions(examId);
+      return res.json({ success: true, data: updated, message: "Exam approved and published." });
+    }
+
+    if (action === "reject") {
+      const reason = notes ? String(notes).trim() : "Revision requested by administrator.";
+      await query(
+        "UPDATE exams SET approval_status = 'Rejected', status = 'Draft', approval_notes = ? WHERE id = ?",
+        [reason, examId]
+      );
+      if (existing.teacherId) {
+        await query(
+          `INSERT INTO notifications (user_id, recipient_id, type, title, message, link, is_read, read_status)
+           VALUES (?, ?, 'ExamApproval', ?, ?, '#teacher', 0, 0)`,
+          [
+            existing.teacherId,
+            existing.teacherId,
+            `Exam Needs Revision: ${existing.title}`,
+            `Administrator feedback on "${existing.title}": ${reason}`
+          ]
+        ).catch(() => {});
+      }
+      const updated = await getExamWithQuestions(examId);
+      return res.json({ success: true, data: updated, message: "Exam returned to instructor for revision." });
+    }
+
+    return res.status(400).json({ success: false, error: { code: "INVALID_ACTION", message: "Action must be 'approve' or 'reject'." } });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: { code: "SERVER_ERROR", message: err.message } });
+  }
+});
+
+// PATCH /api/admin/exams/:id/publish (Publish final exam results after grading)
+router.patch("/exams/:id/publish", async (req: Request, res: Response) => {
+  try {
+    const result = await releaseResultsForExam(req.params.id, req.user!.id);
+    if (!result.ok) {
+      return res.status(result.status || 400).json({
+        success: false,
+        error: { code: result.code, message: result.message }
+      });
+    }
+    return res.json({ success: true, data: result, message: result.message });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: { code: "SERVER_ERROR", message: err.message } });
+  }
+});
+
+// GET /api/admin/exams/:id/attempts (List all student attempts for exam)
+router.get("/exams/:id/attempts", async (req: Request, res: Response) => {
+  try {
+    const exam = await getExamWithQuestions(req.params.id);
+    if (!exam) {
+      return res.status(404).json({ success: false, error: { code: "NOT_FOUND", message: "Exam not found." } });
+    }
+
+    const [rows]: [any[], any] = await query(
+      `SELECT a.*, u.name as student_name, u.email as student_email
+       FROM exam_attempts a
+       INNER JOIN users u ON a.student_id = u.id
+       WHERE a.exam_id = ?
+       ORDER BY a.submitted_at DESC, a.started_at DESC`,
+      [req.params.id]
+    );
+
+    const attempts = (rows || []).map((a: any) => ({
+      id: String(a.id),
+      examId: String(a.exam_id),
+      studentId: String(a.student_id),
+      studentName: a.student_name || "Student",
+      studentEmail: a.student_email || "",
+      attemptNumber: Number(a.attempt_number || 1),
+      status: a.status,
+      startedAt: dbDateTimeToIso(a.started_at),
+      submittedAt: dbDateTimeToIso(a.submitted_at),
+      isLate: Boolean(Number(a.is_late || 0)),
+      autoSubmitted: Boolean(Number(a.auto_submitted || 0)),
+      autoScore: Number(a.auto_score || 0),
+      manualScore: Number(a.manual_score || 0),
+      totalScore: Number(a.total_score || 0),
+      maxPoints: Number(a.max_points ?? exam.maxPoints),
+      passed: a.passed === null || a.passed === undefined ? null : Boolean(Number(a.passed)),
+      requiresManualGrading: Boolean(Number(a.requires_manual_grading || 0)),
+      resultsReleased: Boolean(Number(a.results_released || 0)),
+      teacherFeedback: a.teacher_feedback || "",
+      gradedAt: dbDateTimeToIso(a.graded_at)
+    }));
+
+    return res.json({ success: true, data: { exam, attempts } });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: { code: "SERVER_ERROR", message: err.message } });
+  }
+});
+
+// GET /api/admin/exams/:id/attempts/:attemptId (Inspect & grade an attempt)
+router.get("/exams/:id/attempts/:attemptId", async (req: Request, res: Response) => {
+  try {
+    const detail = await getAttemptDetail(req.params.attemptId, { includeAnswerKeys: true });
+    if (!detail || detail.examId !== req.params.id) {
+      return res.status(404).json({ success: false, error: { code: "NOT_FOUND", message: "Exam attempt not found." } });
+    }
+    return res.json({ success: true, data: detail });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: { code: "SERVER_ERROR", message: err.message } });
+  }
+});
+
+// PUT /api/admin/exams/:id/attempts/:attemptId/grade (Manual grading + optional publish)
+router.put("/exams/:id/attempts/:attemptId/grade", async (req: Request, res: Response) => {
+  try {
+    const result = await gradeAttemptManualAndSync(req.params.id, req.params.attemptId, req.user!.id, req.body || {});
+    if (!result.ok) {
+      return res.status(result.status || 400).json({
+        success: false,
+        error: { code: result.code, message: result.message }
+      });
+    }
+    return res.json({ success: true, data: result.data, message: result.message });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: { code: "SERVER_ERROR", message: err.message } });
+  }
+});
+
+// DELETE /api/admin/exams/:id (Soft-delete exam while preserving attempts/submissions)
 router.delete("/exams/:id", async (req: Request, res: Response) => {
   try {
     const { id } = req.params;

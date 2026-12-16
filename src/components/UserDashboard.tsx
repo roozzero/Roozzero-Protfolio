@@ -6,6 +6,7 @@ import { getSessionAvailability } from "../lib/sessionWindow";
 import { CourseCoverImage } from "./common/CourseCoverImage";
 import CourseWorkspaceTitle from "./common/CourseWorkspaceTitle";
 import SaveConfirmationToast from "./common/SaveConfirmationToast";
+import StudentExamWorkspace from "./student/StudentExamWorkspace";
 import { 
   Send, Instagram, Github, Linkedin, Sparkles, ArrowRight, User, 
   Folder, CheckSquare, Inbox, Calendar as CalendarIcon, BarChart2, 
@@ -1542,10 +1543,6 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
   // Examinations State
   const [exams, setExams] = useState<any[]>([]);
   const [isLoadingExams, setIsLoadingExams] = useState(false);
-  const [takingExam, setTakingExam] = useState<any | null>(null);
-  const [examSubmissionNotes, setExamSubmissionNotes] = useState("");
-  const [isSubmittingExam, setIsSubmittingExam] = useState(false);
-  const [viewingExamResult, setViewingExamResult] = useState<any | null>(null);
 
   // Private Support Tickets State
   const [supportTickets, setSupportTickets] = useState<any[]>([]);
@@ -1960,7 +1957,16 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
   }, [profileBio]);
   
   // Navigation states (Calendar menu removed from Student sidebar; Course Schedule remains inside Course Workspace)
-  const [activeTab, setActiveTab] = useState<"dashboard" | "inbox" | "notifications" | "courses" | "assignments" | "exams" | "discussions" | "achievements" | "settings">("dashboard");
+  const [activeTab, setActiveTab] = useState<"dashboard" | "inbox" | "notifications" | "courses" | "assignments" | "exams" | "discussions" | "achievements" | "settings">(() => {
+    try {
+      if (typeof window !== "undefined" && sessionStorage.getItem("roozzero_active_exam_attempt")) {
+        return "exams";
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    return "dashboard";
+  });
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [isProfileModalOpen, setIsProfileModalOpen] = useState(false);
 
@@ -3441,26 +3447,15 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
       });
   };
 
-  // Handler for student taking/submitting an exam
-  const handleSubmitExam = async (examId: string) => {
-    setIsSubmittingExam(true);
+  // Reload student examinations from backend
+  const reloadStudentExams = async () => {
     try {
-      const res = await studentApi.submitExam(examId, examSubmissionNotes);
-      if (res.success) {
-        showCustomToast(`Exam submitted successfully! Score: ${res.data?.score || 85}%`, "success");
-        setTakingExam(null);
-        setExamSubmissionNotes("");
-        const exRes = await studentApi.getExams();
-        if (exRes.success && Array.isArray(exRes.data)) {
-          setExams(exRes.data);
-        }
-      } else {
-        showCustomToast("Failed to submit exam.", "warning");
+      const exRes = await studentApi.getExams();
+      if (exRes.success && Array.isArray(exRes.data)) {
+        setExams(exRes.data);
       }
-    } catch (err: any) {
-      showCustomToast(err.message || "Failed to submit exam.", "warning");
-    } finally {
-      setIsSubmittingExam(false);
+    } catch (err) {
+      console.warn("Exams reload warning:", err);
     }
   };
 
@@ -5285,13 +5280,35 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                               }
                             };
 
+                            const submittedDateLabel = currentAssignment.submittedAt
+                              ? new Date(currentAssignment.submittedAt).toLocaleDateString(undefined, {
+                                  year: "numeric",
+                                  month: "short",
+                                  day: "numeric",
+                                })
+                              : "Not submitted";
+                            const submittedFullDate = currentAssignment.submittedAt
+                              ? new Date(currentAssignment.submittedAt).toLocaleString()
+                              : undefined;
+                            const gradingStatusLabel = isGraded
+                              ? "Graded"
+                              : currentAssignment.status === "Under Review" || hasSubmitted
+                              ? "Pending Review"
+                              : "Not Graded";
+                            const displayScore =
+                              isGraded && currentAssignment.grade !== null && currentAssignment.grade !== undefined
+                                ? String(currentAssignment.grade)
+                                : hasSubmitted
+                                ? "Pending"
+                                : "—";
+
                             return (
                               <motion.div
                                 data-student-assignment-details="true"
                                 initial={{ opacity: 0, y: 10 }}
                                 animate={{ opacity: 1, y: 0 }}
                                 exit={{ opacity: 0, y: -10 }}
-                                className="space-y-6 text-left"
+                                className="space-y-5 text-left min-w-0 max-w-full overflow-x-hidden"
                               >
                                 {/* Back bar */}
                                 <div className="flex flex-wrap items-center justify-between gap-3">
@@ -5303,58 +5320,146 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                                     <ArrowLeft size={15} />
                                     <span>Back to Assignments</span>
                                   </button>
-                                  {getStatusBadge(currentAssignment.status)}
+                                  <div className="flex items-center gap-2 flex-wrap">
+                                    {currentAssignment.publishDate && (
+                                      <span className="text-[11px] font-mono text-white/45">
+                                        Published: <strong className="text-white/75">{currentAssignment.publishDate}</strong>
+                                      </span>
+                                    )}
+                                    {getStatusBadge(currentAssignment.status)}
+                                  </div>
                                 </div>
 
-                                <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-                                  {/* Left 8 columns: Sections 1, 2, 3, and 6 */}
-                                  <div className="lg:col-span-8 space-y-6">
-                                    {/* SECTION 1: Assignment Information */}
-                                    <div className="rounded-2xl border border-white/[0.06] bg-[#08080c] p-5 sm:p-6 space-y-4 shadow-lg">
-                                      <div className="space-y-1">
-                                        <span className="text-[10px] font-mono uppercase tracking-widest text-indigo-400 font-bold">
-                                          {selectedCourse.title} • Assignment {currentAssignment.assignmentNum}
-                                        </span>
-                                        <h2 dir="auto" className="text-lg sm:text-xl font-extrabold text-white leading-snug">
-                                          {currentAssignment.title}
-                                        </h2>
+                                {/* SECTION 1: Assignment Summary & Compact Above-the-Fold 6-Metric Grid */}
+                                <div className="rounded-2xl border border-white/[0.07] bg-[#08080c] p-4 sm:p-5 space-y-4 shadow-lg min-w-0">
+                                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                                    <div className="space-y-1 min-w-0">
+                                      <span className="block text-[10px] font-mono uppercase tracking-widest text-indigo-400 font-bold truncate">
+                                        {selectedCourse.title} • Assignment {currentAssignment.assignmentNum}
+                                      </span>
+                                      <h2 dir="auto" className="text-lg sm:text-xl font-extrabold text-white leading-snug break-words">
+                                        {currentAssignment.title}
+                                      </h2>
+                                    </div>
+                                    {isGraded && currentAssignment.grade !== null && currentAssignment.grade !== undefined && (
+                                      <div className="inline-flex items-center gap-2.5 px-3.5 py-2 rounded-xl bg-emerald-500/15 border border-emerald-500/30 shrink-0 self-start sm:self-center">
+                                        <Award size={16} className="text-emerald-400 shrink-0" />
+                                        <div className="leading-tight">
+                                          <span className="block text-[9px] font-mono uppercase tracking-wider text-emerald-300/80">
+                                            Final Score
+                                          </span>
+                                          <span className="font-mono text-sm font-black text-emerald-300">
+                                            {currentAssignment.grade}
+                                          </span>
+                                        </div>
                                       </div>
+                                    )}
+                                  </div>
 
-                                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-3 border-t border-white/[0.05]">
-                                        <div className="p-3 rounded-xl bg-white/[0.02] border border-white/[0.05]">
-                                          <span className="block text-[9px] uppercase tracking-wider text-white/35 font-mono font-bold">Published</span>
-                                          <span className="text-xs font-bold text-white/85 mt-0.5 block">{currentAssignment.publishDate || "—"}</span>
-                                        </div>
-                                        <div className="p-3 rounded-xl bg-white/[0.02] border border-white/[0.05]">
-                                          <span className="block text-[9px] uppercase tracking-wider text-white/35 font-mono font-bold">Deadline</span>
-                                          <span className="text-xs font-bold text-amber-300 mt-0.5 block">{currentAssignment.dueDate || "No deadline"}</span>
-                                        </div>
-                                        <div className="p-3 rounded-xl bg-white/[0.02] border border-white/[0.05]">
-                                          <span className="block text-[9px] uppercase tracking-wider text-white/35 font-mono font-bold">Max Score</span>
-                                          <span className="text-xs font-mono font-bold text-indigo-300 mt-0.5 block">{currentAssignment.maxPoints || 100} pts</span>
-                                        </div>
-                                        <div className="p-3 rounded-xl bg-white/[0.02] border border-white/[0.05]">
-                                          <span className="block text-[9px] uppercase tracking-wider text-white/35 font-mono font-bold">Status</span>
-                                          <span className="text-xs font-bold text-white/90 mt-0.5 block">{currentAssignment.status}</span>
-                                        </div>
-                                      </div>
+                                  <div
+                                    data-assignment-summary-metrics="true"
+                                    className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-2.5 pt-3 border-t border-white/[0.06] items-stretch"
+                                  >
+                                    <div className="h-full flex flex-col justify-between p-3 rounded-xl bg-white/[0.02] border border-white/[0.06] min-w-0">
+                                      <span className="block text-[9px] uppercase tracking-wider text-white/40 font-mono font-bold">
+                                        Assignment Status
+                                      </span>
+                                      <span className="text-xs font-bold text-white mt-1.5 break-words">
+                                        {currentAssignment.status}
+                                      </span>
                                     </div>
 
-                                    {/* SECTION 2: Instructions / Description */}
-                                    <div className="rounded-2xl border border-white/[0.06] bg-white/[0.02] p-5 sm:p-6 space-y-3">
-                                      <h3 className="text-xs font-bold uppercase tracking-widest text-white/50 flex items-center gap-2">
-                                        <FileText size={14} className="text-indigo-400" />
+                                    <div
+                                      className={`h-full flex flex-col justify-between p-3 rounded-xl border min-w-0 ${
+                                        isGraded && currentAssignment.grade !== null
+                                          ? "bg-emerald-500/10 border-emerald-500/25"
+                                          : "bg-white/[0.02] border-white/[0.06]"
+                                      }`}
+                                    >
+                                      <span className="block text-[9px] uppercase tracking-wider text-white/40 font-mono font-bold">
+                                        Score
+                                      </span>
+                                      <span
+                                        className={`text-xs font-mono font-black mt-1.5 break-words ${
+                                          isGraded && currentAssignment.grade !== null
+                                            ? "text-emerald-300"
+                                            : hasSubmitted
+                                            ? "text-amber-300"
+                                            : "text-white/60"
+                                        }`}
+                                      >
+                                        {displayScore}
+                                      </span>
+                                    </div>
+
+                                    <div className="h-full flex flex-col justify-between p-3 rounded-xl bg-white/[0.02] border border-white/[0.06] min-w-0">
+                                      <span className="block text-[9px] uppercase tracking-wider text-white/40 font-mono font-bold">
+                                        Maximum Score
+                                      </span>
+                                      <span className="text-xs font-mono font-bold text-indigo-300 mt-1.5">
+                                        {currentAssignment.maxPoints || 100} pts
+                                      </span>
+                                    </div>
+
+                                    <div className="h-full flex flex-col justify-between p-3 rounded-xl bg-white/[0.02] border border-white/[0.06] min-w-0">
+                                      <span className="block text-[9px] uppercase tracking-wider text-white/40 font-mono font-bold">
+                                        Due Date
+                                      </span>
+                                      <span className="text-xs font-bold text-amber-300 mt-1.5 break-words">
+                                        {currentAssignment.dueDate || "No deadline"}
+                                      </span>
+                                    </div>
+
+                                    <div
+                                      className="h-full flex flex-col justify-between p-3 rounded-xl bg-white/[0.02] border border-white/[0.06] min-w-0"
+                                      title={submittedFullDate}
+                                    >
+                                      <span className="block text-[9px] uppercase tracking-wider text-white/40 font-mono font-bold">
+                                        Submission Date
+                                      </span>
+                                      <span className="text-xs font-bold text-white/85 mt-1.5 break-words">
+                                        {submittedDateLabel}
+                                      </span>
+                                    </div>
+
+                                    <div className="h-full flex flex-col justify-between p-3 rounded-xl bg-white/[0.02] border border-white/[0.06] min-w-0">
+                                      <span className="block text-[9px] uppercase tracking-wider text-white/40 font-mono font-bold">
+                                        Grading Status
+                                      </span>
+                                      <span
+                                        className={`text-xs font-bold mt-1.5 break-words ${
+                                          isGraded
+                                            ? "text-emerald-300"
+                                            : hasSubmitted
+                                            ? "text-amber-300"
+                                            : "text-white/60"
+                                        }`}
+                                      >
+                                        {gradingStatusLabel}
+                                      </span>
+                                    </div>
+                                  </div>
+                                </div>
+
+                                {/* Main Responsive 2-Column Content */}
+                                <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start min-w-0">
+                                  {/* Left 7 columns: Instructions, Reference Attachments, Grade & Instructor Feedback */}
+                                  <div className="lg:col-span-7 space-y-5 min-w-0">
+                                    {/* SECTION 2: Instructions & Requirements */}
+                                    <div className="rounded-2xl border border-white/[0.06] bg-white/[0.02] p-5 space-y-3 min-w-0">
+                                      <h3 className="text-xs font-bold uppercase tracking-widest text-white/55 flex items-center gap-2">
+                                        <FileText size={14} className="text-indigo-400 shrink-0" />
                                         <span>Instructions &amp; Requirements</span>
                                       </h3>
-                                      <p dir="auto" className="text-sm text-white/75 leading-relaxed whitespace-pre-line">
+                                      <p dir="auto" className="text-sm text-white/80 leading-relaxed whitespace-pre-line break-words">
                                         {currentAssignment.description || "No detailed instructions were provided for this assignment."}
                                       </p>
                                     </div>
 
                                     {/* SECTION 3: Reference Attachments */}
-                                    <div className="rounded-2xl border border-white/[0.06] bg-white/[0.02] p-5 sm:p-6 space-y-3">
-                                      <h3 className="text-xs font-bold uppercase tracking-widest text-white/50 flex items-center gap-2">
-                                        <Paperclip size={14} className="text-indigo-400" />
+                                    <div className="rounded-2xl border border-white/[0.06] bg-white/[0.02] p-5 space-y-3 min-w-0">
+                                      <h3 className="text-xs font-bold uppercase tracking-widest text-white/55 flex items-center gap-2">
+                                        <Paperclip size={14} className="text-indigo-400 shrink-0" />
                                         <span>Reference Attachments ({currentAssignment.instructorFiles?.length || 0})</span>
                                       </h3>
                                       {currentAssignment.instructorFiles && currentAssignment.instructorFiles.length > 0 ? (
@@ -5362,9 +5467,9 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                                           {currentAssignment.instructorFiles.map((file, idx) => (
                                             <div
                                               key={file.id || idx}
-                                              className="flex items-center justify-between gap-3 p-3.5 rounded-xl bg-[#08080c] border border-white/[0.06] hover:border-indigo-500/30 transition-all"
+                                              className="flex items-center justify-between gap-3 p-3 rounded-xl bg-[#08080c] border border-white/[0.06] hover:border-indigo-500/30 transition-all min-w-0"
                                             >
-                                              <div className="flex items-center gap-3 min-w-0">
+                                              <div className="flex items-center gap-2.5 min-w-0">
                                                 <div className="h-9 w-9 rounded-lg bg-white/[0.04] border border-white/10 flex items-center justify-center shrink-0">
                                                   {getFileIcon(file.type)}
                                                 </div>
@@ -5406,16 +5511,16 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                                       )}
                                     </div>
 
-                                    {/* SECTION 6: Grade & Teacher Feedback (ONLY when Graded & published) */}
-                                    {currentAssignment.status === "Graded" && currentAssignment.grade !== null ? (
-                                      <div className="rounded-2xl border border-emerald-500/25 bg-emerald-950/15 p-5 sm:p-6 space-y-4 shadow-lg">
+                                    {/* SECTION 5: Grade & Instructor Feedback */}
+                                    {isGraded && currentAssignment.grade !== null ? (
+                                      <div className="rounded-2xl border border-emerald-500/25 bg-emerald-950/15 p-5 space-y-4 shadow-lg min-w-0">
                                         <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-emerald-500/15">
                                           <h3 className="text-xs font-bold uppercase tracking-widest text-emerald-400 flex items-center gap-2">
-                                            <Award size={15} />
-                                            <span>Grade &amp; Teacher Feedback</span>
+                                            <Award size={15} className="shrink-0" />
+                                            <span>Grade &amp; Instructor Feedback</span>
                                           </h3>
                                           <div className="flex items-center gap-2">
-                                            <span className="text-[10px] font-mono uppercase text-white/45">Final Grade:</span>
+                                            <span className="text-[10px] font-mono uppercase text-white/50">Score:</span>
                                             <span className="px-3 py-1 rounded-lg bg-emerald-500/20 border border-emerald-500/35 font-mono text-sm font-black text-emerald-300">
                                               {currentAssignment.grade}
                                             </span>
@@ -5423,9 +5528,11 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                                         </div>
 
                                         {currentAssignment.feedback ? (
-                                          <div className="rounded-xl bg-black/30 border border-white/[0.06] p-4">
-                                            <span className="block text-[10px] font-mono uppercase text-white/40 mb-1.5">Instructor Feedback</span>
-                                            <p dir="auto" className="text-xs text-white/85 leading-relaxed whitespace-pre-line">
+                                          <div className="rounded-xl bg-black/30 border border-white/[0.06] p-4 min-w-0">
+                                            <span className="block text-[10px] font-mono uppercase text-white/40 mb-1.5">
+                                              Instructor Feedback
+                                            </span>
+                                            <p dir="auto" className="text-xs text-white/85 leading-relaxed whitespace-pre-line break-words">
                                               {currentAssignment.feedback}
                                             </p>
                                           </div>
@@ -5434,11 +5541,13 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                                         )}
 
                                         {currentAssignment.correctedFile && (
-                                          <div className="flex items-center justify-between bg-black/25 border border-white/[0.06] rounded-xl p-3.5 gap-3">
+                                          <div className="flex items-center justify-between bg-black/25 border border-white/[0.06] rounded-xl p-3.5 gap-3 min-w-0">
                                             <div className="flex items-center gap-2.5 min-w-0">
                                               <FileArchive size={16} className="text-amber-400 shrink-0" />
                                               <div className="min-w-0">
-                                                <span dir="auto" className="block text-xs font-bold text-white/90 truncate">{currentAssignment.correctedFile.name}</span>
+                                                <span dir="auto" className="block text-xs font-bold text-white/90 truncate">
+                                                  {currentAssignment.correctedFile.name}
+                                                </span>
                                                 <span className="text-[10px] text-white/40 font-mono">Annotated Instructor File</span>
                                               </div>
                                             </div>
@@ -5459,40 +5568,55 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                                           </div>
                                         )}
                                       </div>
-                                    ) : currentAssignment.status === "Under Review" ? (
-                                      <div className="rounded-2xl border border-amber-500/20 bg-amber-950/10 p-5 flex items-start gap-3">
+                                    ) : hasSubmitted ? (
+                                      <div className="rounded-2xl border border-amber-500/20 bg-amber-950/10 p-5 flex items-start gap-3 min-w-0">
                                         <AlertCircle className="text-amber-400 shrink-0 mt-0.5" size={16} />
-                                        <div className="space-y-1">
-                                          <h4 className="text-xs font-bold text-amber-300 uppercase tracking-wider">Under Instructor Review</h4>
+                                        <div className="space-y-1 min-w-0">
+                                          <h4 className="text-xs font-bold text-amber-300 uppercase tracking-wider">
+                                            Grade &amp; Feedback — Pending Evaluation
+                                          </h4>
                                           <p className="text-xs text-white/60 leading-relaxed">
-                                            Your submission is currently being reviewed. Your published grade and instructor feedback will appear here once grading is complete.
+                                            Your submission has been received. Your published score and instructor feedback will appear here once grading is complete.
                                           </p>
                                         </div>
                                       </div>
-                                    ) : null}
+                                    ) : (
+                                      <div className="rounded-2xl border border-white/[0.06] bg-white/[0.015] p-5 flex items-start gap-3 min-w-0">
+                                        <Award className="text-white/30 shrink-0 mt-0.5" size={16} />
+                                        <div className="space-y-1 min-w-0">
+                                          <h4 className="text-xs font-bold text-white/60 uppercase tracking-wider">
+                                            Grade &amp; Instructor Feedback
+                                          </h4>
+                                          <p className="text-xs text-white/45 leading-relaxed">
+                                            Submit your solution to receive an instructor evaluation and score.
+                                          </p>
+                                        </div>
+                                      </div>
+                                    )}
                                   </div>
 
-                                  {/* Right 4 columns: Sections 4 & 5 (Submission Status + Real Submission Form) */}
-                                  <div className="lg:col-span-4 space-y-5">
-                                    {/* SECTION 5: Submission Status Card */}
-                                    <div className="rounded-2xl border border-white/[0.06] bg-[#08080c] p-5 space-y-3.5 shadow-lg">
-                                      <div className="flex items-center justify-between">
-                                        <h3 className="text-xs font-bold uppercase tracking-widest text-white/50">Submission Status</h3>
+                                  {/* Right 5 columns: SECTION 4 — Student Submission Status & Submission/Edit Form */}
+                                  <div className="lg:col-span-5 space-y-5 min-w-0">
+                                    <div className="rounded-2xl border border-white/[0.06] bg-[#08080c] p-5 space-y-4 shadow-lg min-w-0">
+                                      <div className="flex items-center justify-between gap-2 pb-3 border-b border-white/[0.05]">
+                                        <h3 className="text-xs font-bold uppercase tracking-widest text-white/55">
+                                          Your Submission
+                                        </h3>
                                         {getStatusBadge(currentAssignment.status)}
                                       </div>
 
                                       {hasSubmitted ? (
                                         <div className="space-y-3 text-xs">
                                           {currentAssignment.submittedAt && (
-                                            <div className="flex items-center justify-between py-2 border-b border-white/[0.05]">
+                                            <div className="flex items-center justify-between gap-2 py-2 border-b border-white/[0.05]">
                                               <span className="text-white/45">Submitted At</span>
-                                              <span className="font-mono text-white/85">
+                                              <span className="font-mono text-white/85 text-right">
                                                 {new Date(currentAssignment.submittedAt).toLocaleString()}
                                               </span>
                                             </div>
                                           )}
                                           {currentAssignment.submittedFile && (
-                                            <div className="p-3 rounded-xl bg-white/[0.02] border border-white/[0.06] flex items-center justify-between gap-2">
+                                            <div className="p-3 rounded-xl bg-white/[0.02] border border-white/[0.06] flex items-center justify-between gap-2 min-w-0">
                                               <div className="flex items-center gap-2 min-w-0">
                                                 {getFileIcon(currentAssignment.submittedFile.type)}
                                                 <span dir="auto" className="font-semibold text-white/90 truncate" title={currentAssignment.submittedFile.name}>
@@ -5519,9 +5643,9 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                                               href={currentAssignment.submittedGithubUrl}
                                               target="_blank"
                                               rel="noopener noreferrer"
-                                              className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-white/[0.02] border border-white/[0.06] hover:border-indigo-500/30 text-indigo-300"
+                                              className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-white/[0.02] border border-white/[0.06] hover:border-indigo-500/30 text-indigo-300 min-w-0"
                                             >
-                                              <span className="flex items-center gap-2 truncate">
+                                              <span className="flex items-center gap-2 min-w-0 truncate">
                                                 <Github size={13} className="shrink-0" />
                                                 <span className="truncate font-mono text-[11px]">{currentAssignment.submittedGithubUrl}</span>
                                               </span>
@@ -5529,9 +5653,11 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                                             </a>
                                           )}
                                           {currentAssignment.submittedNotes && (
-                                            <div className="p-3 rounded-xl bg-white/[0.02] border border-white/[0.05]">
+                                            <div className="p-3 rounded-xl bg-white/[0.02] border border-white/[0.05] min-w-0">
                                               <span className="block text-[10px] uppercase font-mono text-white/35 mb-1">Your Notes</span>
-                                              <p dir="auto" className="text-white/75 whitespace-pre-line">{currentAssignment.submittedNotes}</p>
+                                              <p dir="auto" className="text-white/75 whitespace-pre-line break-words">
+                                                {currentAssignment.submittedNotes}
+                                              </p>
                                             </div>
                                           )}
 
@@ -5562,169 +5688,174 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                                         </div>
                                       ) : (
                                         <p className="text-xs text-white/50 leading-relaxed">
-                                          You have not submitted work for this assignment yet. Upload your file or attach a repository link below.
+                                          You have not submitted work for this assignment yet. Attach a file, GitHub repository, or notes below.
                                         </p>
                                       )}
-                                    </div>
 
-                                    {/* SECTION 4: Real Submission Form */}
-                                    {canEditForm && (
-                                      <div className="rounded-2xl border border-white/[0.06] bg-[#08080c] p-5 space-y-4 shadow-lg">
-                                        <div className="flex items-center justify-between">
-                                          <h3 className="text-xs font-bold uppercase tracking-widest text-white/50">
-                                            {isUnlockingResubmit ? "Edit Submission" : "Submit Your Work"}
-                                          </h3>
-                                          {isUnlockingResubmit && (
-                                            <button
-                                              type="button"
-                                              onClick={() => {
-                                                setIsUnlockingResubmit(false);
-                                                setUploadedFileState(currentAssignment.submittedFile || null);
-                                                setUploadedRawFile(null);
-                                                setClearExistingFile(false);
-                                                setGithubUrl(currentAssignment.submittedGithubUrl || "");
-                                                setNotesText(currentAssignment.submittedNotes || "");
-                                                setAssignmentSubmitError(null);
-                                              }}
-                                              className="text-[11px] text-white/45 hover:text-white cursor-pointer"
-                                            >
-                                              Cancel
-                                            </button>
-                                          )}
-                                        </div>
-
-                                        {assignmentSubmitError && (
-                                          <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/25 text-xs text-rose-300 flex items-start gap-2">
-                                            <AlertCircle size={14} className="shrink-0 mt-0.5 text-rose-400" />
-                                            <span>{assignmentSubmitError}</span>
-                                          </div>
-                                        )}
-                                        {assignmentSubmitSuccess && (
-                                          <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/25 text-xs text-emerald-300 flex items-start gap-2">
-                                            <CheckCircle2 size={14} className="shrink-0 mt-0.5 text-emerald-400" />
-                                            <span>{assignmentSubmitSuccess}</span>
-                                          </div>
-                                        )}
-
-                                        <form onSubmit={handleSubmitSubmission} className="space-y-4 text-xs">
-                                          <div className="space-y-1.5">
-                                            <label className="block text-[10px] uppercase font-bold tracking-wider text-white/45">
-                                              Solution File (max 25MB)
-                                            </label>
-
-                                            {uploadedFileState ? (
-                                              <div className="bg-black/40 border border-white/10 rounded-xl p-3 flex items-center justify-between gap-2">
-                                                <div className="flex items-center gap-2.5 min-w-0">
-                                                  {getFileIcon(uploadedFileState.type)}
-                                                  <div className="min-w-0">
-                                                    <span dir="auto" className="block text-xs font-bold text-white/90 truncate" title={uploadedFileState.name}>
-                                                      {uploadedFileState.name}
-                                                    </span>
-                                                    <span className="text-[10px] text-white/40 font-mono">
-                                                      {uploadedFileState.size} • {uploadedFileState.type}
-                                                    </span>
-                                                  </div>
-                                                </div>
-                                                <button
-                                                  type="button"
-                                                  onClick={() => {
-                                                    setUploadedFileState(null);
-                                                    setUploadedRawFile(null);
-                                                    if (isUnlockingResubmit && currentAssignment.submittedFile) {
-                                                      setClearExistingFile(true);
-                                                    }
-                                                    if (assignmentFileInputRef.current) assignmentFileInputRef.current.value = "";
-                                                  }}
-                                                  className="p-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 cursor-pointer shrink-0"
-                                                  title="Remove file"
-                                                >
-                                                  <Trash2 size={13} />
-                                                </button>
-                                              </div>
-                                            ) : (
-                                              <div
-                                                onDragEnter={handleDrag}
-                                                onDragOver={handleDrag}
-                                                onDragLeave={handleDrag}
-                                                onDrop={handleDrop}
-                                                onClick={() => assignmentFileInputRef.current?.click()}
-                                                className={`border-2 border-dashed rounded-xl p-5 flex flex-col items-center justify-center text-center cursor-pointer transition-all ${
-                                                  dragActive
-                                                    ? "border-indigo-500 bg-indigo-500/10"
-                                                    : "border-white/10 hover:border-white/25 bg-black/20 hover:bg-black/30"
-                                                }`}
+                                      {canEditForm && (
+                                        <div className="pt-3 border-t border-white/[0.06] space-y-4">
+                                          <div className="flex items-center justify-between">
+                                            <h4 className="text-xs font-bold uppercase tracking-widest text-white/65">
+                                              {isUnlockingResubmit ? "Edit Submission" : "Submit Your Work"}
+                                            </h4>
+                                            {isUnlockingResubmit && (
+                                              <button
+                                                type="button"
+                                                onClick={() => {
+                                                  setIsUnlockingResubmit(false);
+                                                  setUploadedFileState(currentAssignment.submittedFile || null);
+                                                  setUploadedRawFile(null);
+                                                  setClearExistingFile(false);
+                                                  setGithubUrl(currentAssignment.submittedGithubUrl || "");
+                                                  setNotesText(currentAssignment.submittedNotes || "");
+                                                  setAssignmentSubmitError(null);
+                                                }}
+                                                className="text-[11px] text-white/45 hover:text-white cursor-pointer"
                                               >
-                                                <input
-                                                  type="file"
-                                                  ref={assignmentFileInputRef}
-                                                  onChange={(e) => {
-                                                    if (e.target.files && e.target.files[0]) {
-                                                      handleFileSelect(e.target.files[0]);
-                                                    }
-                                                  }}
-                                                  className="hidden"
-                                                />
-                                                <Upload className="text-indigo-400 mb-2" size={20} />
-                                                <span className="font-semibold text-white/90 block mb-1">
-                                                  Drag file here or click to browse
-                                                </span>
-                                                <span className="text-[10px] text-white/40">
-                                                  ZIP, PDF, Images, Office Docs &amp; Source Code
-                                                </span>
-                                              </div>
+                                                Cancel
+                                              </button>
                                             )}
                                           </div>
 
-                                          <div className="space-y-1">
-                                            <label className="block text-[10px] uppercase font-bold tracking-wider text-white/45">
-                                              GitHub Repository URL (Optional)
-                                            </label>
-                                            <div className="relative">
-                                              <Github size={13} className="absolute left-3 top-2.5 text-white/35" />
-                                              <input
-                                                type="text"
-                                                value={githubUrl}
-                                                onChange={(e) => {
-                                                  const val = e.target.value;
-                                                  setGithubUrl(val);
-                                                  if (val.trim() && !validateGitHubUrl(val)) {
-                                                    setGithubError("Please enter a valid GitHub repository URL");
-                                                  } else {
-                                                    setGithubError("");
-                                                  }
-                                                }}
-                                                placeholder="https://github.com/username/repository"
-                                                className="w-full bg-[#030304] border border-white/10 rounded-xl pl-9 pr-3 py-2 text-xs text-white placeholder-white/25 focus:outline-none focus:border-indigo-500"
+                                          {assignmentSubmitError && (
+                                            <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/25 text-xs text-rose-300 flex items-start gap-2">
+                                              <AlertCircle size={14} className="shrink-0 mt-0.5 text-rose-400" />
+                                              <span>{assignmentSubmitError}</span>
+                                            </div>
+                                          )}
+                                          {assignmentSubmitSuccess && (
+                                            <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/25 text-xs text-emerald-300 flex items-start gap-2">
+                                              <CheckCircle2 size={14} className="shrink-0 mt-0.5 text-emerald-400" />
+                                              <span>{assignmentSubmitSuccess}</span>
+                                            </div>
+                                          )}
+
+                                          <form onSubmit={handleSubmitSubmission} className="space-y-3.5 text-xs">
+                                            <div className="space-y-1.5">
+                                              <label className="block text-[10px] uppercase font-bold tracking-wider text-white/45">
+                                                Solution File (max 25MB)
+                                              </label>
+
+                                              {uploadedFileState ? (
+                                                <div className="bg-black/40 border border-white/10 rounded-xl p-3 flex items-center justify-between gap-2 min-w-0">
+                                                  <div className="flex items-center gap-2.5 min-w-0">
+                                                    {getFileIcon(uploadedFileState.type)}
+                                                    <div className="min-w-0">
+                                                      <span dir="auto" className="block text-xs font-bold text-white/90 truncate" title={uploadedFileState.name}>
+                                                        {uploadedFileState.name}
+                                                      </span>
+                                                      <span className="text-[10px] text-white/40 font-mono">
+                                                        {uploadedFileState.size} • {uploadedFileState.type}
+                                                      </span>
+                                                    </div>
+                                                  </div>
+                                                  <button
+                                                    type="button"
+                                                    onClick={() => {
+                                                      setUploadedFileState(null);
+                                                      setUploadedRawFile(null);
+                                                      if (isUnlockingResubmit && currentAssignment.submittedFile) {
+                                                        setClearExistingFile(true);
+                                                      }
+                                                      if (assignmentFileInputRef.current) assignmentFileInputRef.current.value = "";
+                                                    }}
+                                                    className="p-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 cursor-pointer shrink-0"
+                                                    title="Remove file"
+                                                  >
+                                                    <Trash2 size={13} />
+                                                  </button>
+                                                </div>
+                                              ) : (
+                                                <div
+                                                  onDragEnter={handleDrag}
+                                                  onDragOver={handleDrag}
+                                                  onDragLeave={handleDrag}
+                                                  onDrop={handleDrop}
+                                                  onClick={() => assignmentFileInputRef.current?.click()}
+                                                  className={`border-2 border-dashed rounded-xl p-4 flex flex-col items-center justify-center text-center cursor-pointer transition-all ${
+                                                    dragActive
+                                                      ? "border-indigo-500 bg-indigo-500/10"
+                                                      : "border-white/10 hover:border-white/25 bg-black/20 hover:bg-black/30"
+                                                  }`}
+                                                >
+                                                  <input
+                                                    type="file"
+                                                    ref={assignmentFileInputRef}
+                                                    onChange={(e) => {
+                                                      if (e.target.files && e.target.files[0]) {
+                                                        handleFileSelect(e.target.files[0]);
+                                                      }
+                                                    }}
+                                                    className="hidden"
+                                                  />
+                                                  <Upload className="text-indigo-400 mb-1.5" size={18} />
+                                                  <span className="font-semibold text-white/90 block mb-0.5">
+                                                    Drag file here or click to browse
+                                                  </span>
+                                                  <span className="text-[10px] text-white/40">
+                                                    ZIP, PDF, Images, Office Docs &amp; Source Code
+                                                  </span>
+                                                </div>
+                                              )}
+                                            </div>
+
+                                            <div className="space-y-1">
+                                              <label className="block text-[10px] uppercase font-bold tracking-wider text-white/45">
+                                                GitHub Repository URL (Optional)
+                                              </label>
+                                              <div className="relative">
+                                                <Github size={13} className="absolute left-3 top-2.5 text-white/35" />
+                                                <input
+                                                  type="text"
+                                                  value={githubUrl}
+                                                  onChange={(e) => {
+                                                    const val = e.target.value;
+                                                    setGithubUrl(val);
+                                                    if (val.trim() && !validateGitHubUrl(val)) {
+                                                      setGithubError("Please enter a valid GitHub repository URL");
+                                                    } else {
+                                                      setGithubError("");
+                                                    }
+                                                  }}
+                                                  placeholder="https://github.com/username/repository"
+                                                  className="w-full bg-[#030304] border border-white/10 rounded-xl pl-9 pr-3 py-2 text-xs text-white placeholder-white/25 focus:outline-none focus:border-indigo-500"
+                                                />
+                                              </div>
+                                              {githubError && <span className="text-[10px] text-rose-400 block">{githubError}</span>}
+                                            </div>
+
+                                            <div className="space-y-1">
+                                              <label className="block text-[10px] uppercase font-bold tracking-wider text-white/45">
+                                                Submission Notes (Optional)
+                                              </label>
+                                              <textarea
+                                                dir="auto"
+                                                value={notesText}
+                                                onChange={(e) => setNotesText(e.target.value)}
+                                                rows={3}
+                                                placeholder="Add notes or explanations for your instructor..."
+                                                className="w-full bg-[#030304] border border-white/10 rounded-xl px-3 py-2 text-xs text-white placeholder-white/25 focus:outline-none focus:border-indigo-500 resize-none"
                                               />
                                             </div>
-                                            {githubError && <span className="text-[10px] text-rose-400 block">{githubError}</span>}
-                                          </div>
 
-                                          <div className="space-y-1">
-                                            <label className="block text-[10px] uppercase font-bold tracking-wider text-white/45">
-                                              Submission Notes (Optional)
-                                            </label>
-                                            <textarea
-                                              dir="auto"
-                                              value={notesText}
-                                              onChange={(e) => setNotesText(e.target.value)}
-                                              rows={3}
-                                              placeholder="Add notes or explanations for your instructor..."
-                                              className="w-full bg-[#030304] border border-white/10 rounded-xl px-3 py-2 text-xs text-white placeholder-white/25 focus:outline-none focus:border-indigo-500 resize-none"
-                                            />
-                                          </div>
-
-                                          <button
-                                            type="submit"
-                                            disabled={isSubmittingAssignment}
-                                            className="w-full py-2.5 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white font-bold rounded-xl text-xs transition-colors shadow-lg shadow-indigo-600/20 flex items-center justify-center gap-2 cursor-pointer"
-                                          >
-                                            <CheckSquare size={14} />
-                                            <span>{isSubmittingAssignment ? "Submitting..." : isUnlockingResubmit ? "Save Resubmission" : "Submit Assignment"}</span>
-                                          </button>
-                                        </form>
-                                      </div>
-                                    )}
+                                            <button
+                                              type="submit"
+                                              disabled={isSubmittingAssignment}
+                                              className="w-full py-2.5 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white font-bold rounded-xl text-xs transition-colors shadow-lg shadow-indigo-600/20 flex items-center justify-center gap-2 cursor-pointer"
+                                            >
+                                              <CheckSquare size={14} />
+                                              <span>
+                                                {isSubmittingAssignment
+                                                  ? "Submitting..."
+                                                  : isUnlockingResubmit
+                                                  ? "Save Resubmission"
+                                                  : "Submit Assignment"}
+                                              </span>
+                                            </button>
+                                          </form>
+                                        </div>
+                                      )}
+                                    </div>
                                   </div>
                                 </div>
                               </motion.div>
@@ -7346,7 +7477,12 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
               (a) => a.status === "Graded" || Boolean(a.grade) || Boolean(a.feedback)
             );
             const gradedExamsList = exams.filter(
-              (e) => e.submission && (e.submission.score !== null && e.submission.score !== undefined)
+              (e) =>
+                e.submission &&
+                e.submission.status === "Graded" &&
+                e.submission.resultsReleased !== false &&
+                e.submission.score !== null &&
+                e.submission.score !== undefined
             );
 
             const openCertificatePreview = (cert: any) => {
@@ -7945,128 +8081,12 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
 
           {/* EXAMINATIONS TAB */}
           {activeTab === "exams" && (
-            <div className="space-y-6 animate-fade-in text-left">
-              {/* Header */}
-              <div className="border-b border-white/[0.05] pb-4 space-y-1">
-                <span className="text-[10px] text-indigo-400 font-bold uppercase tracking-wider block font-mono">Academic Assessments</span>
-                <h2 className="font-sans text-xl sm:text-2xl font-black text-white tracking-tight flex items-center gap-2">
-                  <ClipboardList className="text-indigo-400" size={24} />
-                  <span>Examinations & Tests</span>
-                </h2>
-                <p className="text-xs text-white/40 max-w-2xl leading-relaxed">
-                  Access assigned course tests, monitor deadlines, take exams, and inspect scored evaluations with instructor feedback.
-                </p>
-              </div>
-
-              {/* Exams Listing */}
-              {isLoadingExams ? (
-                <div className="py-20 text-center flex flex-col items-center justify-center space-y-3">
-                  <RefreshCw className="animate-spin text-indigo-400" size={24} />
-                  <p className="text-xs text-white/40">Loading your examination papers...</p>
-                </div>
-              ) : exams.length === 0 ? (
-                <div className="py-20 text-center border border-dashed border-white/10 rounded-3xl bg-white/[0.01] space-y-3">
-                  <div className="h-12 w-12 rounded-full bg-white/[0.03] border border-white/10 flex items-center justify-center mx-auto text-white/30">
-                    <ClipboardList size={22} />
-                  </div>
-                  <h4 className="text-sm font-bold text-white">No Examinations Assigned Yet</h4>
-                  <p className="text-xs text-white/40 max-w-sm mx-auto">
-                    When instructors publish exams or periodic assessments for your enrolled courses, they will appear right here.
-                  </p>
-                </div>
-              ) : (
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                  {exams.map((exam) => {
-                    const isSubmitted = Boolean(exam.submission);
-                    const isPassed = exam.submission?.passed;
-                    const score = exam.submission?.score;
-                    return (
-                      <div
-                        key={exam.id}
-                        className="bg-[#08080c] border border-white/[0.06] rounded-3xl p-5 hover:border-white/10 transition-all flex flex-col justify-between space-y-4 group"
-                      >
-                        <div className="space-y-3">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="px-2.5 py-1 rounded-full text-[9px] font-mono font-bold bg-indigo-500/10 text-indigo-400 border border-indigo-500/20 truncate max-w-[170px]">
-                              {exam.courseTitle || "Academy Course"}
-                            </span>
-                            <span className={`px-2 py-0.5 rounded-full text-[9px] font-bold uppercase tracking-wider shrink-0 ${
-                              isSubmitted
-                                ? isPassed
-                                  ? "bg-emerald-500/15 text-emerald-400 border border-emerald-500/30"
-                                  : "bg-red-500/15 text-red-400 border border-red-500/30"
-                                : "bg-white/[0.04] text-white/60 border border-white/10"
-                            }`}>
-                              {isSubmitted ? (isPassed ? "Passed" : "Completed") : "Open"}
-                            </span>
-                          </div>
-
-                          <div className="space-y-1">
-                            <h3 className="font-sans text-sm font-bold text-white group-hover:text-indigo-300 transition-colors">
-                              {exam.title}
-                            </h3>
-                            {exam.description && (
-                              <p className="text-xs text-white/40 line-clamp-2 leading-relaxed font-sans">
-                                {exam.description}
-                              </p>
-                            )}
-                          </div>
-
-                          <div className="pt-2 border-t border-white/[0.04] grid grid-cols-2 gap-2 text-[10px] text-white/50 font-mono">
-                            <div>
-                              <span className="text-white/30 block">Duration:</span>
-                              <span className="text-white font-bold">{exam.durationMinutes || 60} mins</span>
-                            </div>
-                            <div>
-                              <span className="text-white/30 block">Max Score:</span>
-                              <span className="text-white font-bold">{exam.maxPoints || 100} pts</span>
-                            </div>
-                            <div>
-                              <span className="text-white/30 block">Pass Threshold:</span>
-                              <span className="text-white font-bold">{exam.passPercentage || 60}%</span>
-                            </div>
-                            <div>
-                              <span className="text-white/30 block">Due Date:</span>
-                              <span className="text-white font-bold">{exam.dueDate || "Not set"}</span>
-                            </div>
-                          </div>
-                        </div>
-
-                        <div className="pt-3 border-t border-white/[0.04]">
-                          {isSubmitted ? (
-                            <div className="flex items-center justify-between gap-2">
-                              <div className="text-left">
-                                <span className="text-[9px] text-white/40 block font-mono">Score Achieved:</span>
-                                <span className={`text-sm font-black font-mono ${isPassed ? "text-emerald-400" : "text-amber-400"}`}>
-                                  {score ?? "--"} / {exam.maxPoints || 100} pts
-                                </span>
-                              </div>
-                              <button
-                                onClick={() => setViewingExamResult(exam)}
-                                className="px-3 py-1.5 rounded-xl bg-white/[0.03] hover:bg-white/[0.08] text-white/80 text-xs font-bold transition-all cursor-pointer border border-white/10"
-                              >
-                                View Feedback
-                              </button>
-                            </div>
-                          ) : (
-                            <button
-                              onClick={() => {
-                                setTakingExam(exam);
-                                setExamSubmissionNotes("");
-                              }}
-                              className="w-full py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs transition-all shadow-md shadow-indigo-600/20 flex items-center justify-center gap-1.5 cursor-pointer"
-                            >
-                              <span>Take Examination</span>
-                              <ArrowRight size={13} />
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
+            <StudentExamWorkspace
+              exams={exams}
+              isLoading={isLoadingExams}
+              onReloadExams={reloadStudentExams}
+              showCustomToast={showCustomToast}
+            />
           )}
 
           {/* PRIVATE SUPPORT TICKETS TAB */}
@@ -8349,157 +8369,6 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
               })()}
             </div>
           )}
-
-          {/* EXAM TAKING MODAL */}
-          <AnimatePresence>
-            {takingExam && (
-              <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm">
-                <motion.div
-                  initial={{ opacity: 0, scale: 0.95 }}
-                  animate={{ opacity: 1, scale: 1 }}
-                  exit={{ opacity: 0, scale: 0.95 }}
-                  className="w-full max-w-lg bg-[#090a0d] border border-white/10 rounded-3xl p-6 space-y-5 shadow-2xl text-left font-sans"
-                >
-                  <div className="flex items-center justify-between border-b border-white/[0.08] pb-3">
-                    <div className="space-y-0.5">
-                      <span className="text-[10px] text-indigo-400 font-mono font-bold uppercase">{takingExam.courseTitle}</span>
-                      <h3 className="text-base font-bold text-white flex items-center gap-2">
-                        <ClipboardList size={18} className="text-indigo-400" />
-                        <span>{takingExam.title}</span>
-                      </h3>
-                    </div>
-                    <button
-                      onClick={() => setTakingExam(null)}
-                      className="p-1 rounded-lg border border-white/10 text-white/40 hover:text-white"
-                    >
-                      <X size={16} />
-                    </button>
-                  </div>
-
-                  <div className="p-3.5 rounded-2xl bg-white/[0.02] border border-white/[0.05] space-y-2 text-xs">
-                    <div className="flex justify-between text-white/60">
-                      <span>Duration: <strong className="text-white">{takingExam.durationMinutes || 60} minutes</strong></span>
-                      <span>Max Score: <strong className="text-white">{takingExam.maxPoints || 100} pts</strong></span>
-                    </div>
-                    {takingExam.description && (
-                      <p className="text-white/70 leading-relaxed pt-1 border-t border-white/[0.04]">
-                        {takingExam.description}
-                      </p>
-                    )}
-                  </div>
-
-                  <div className="space-y-2 text-xs">
-                    <label className="text-white/70 font-bold block">
-                      Your Answers & Submission Notes:
-                    </label>
-                    <textarea
-                      rows={5}
-                      value={examSubmissionNotes}
-                      onChange={(e) => setExamSubmissionNotes(e.target.value)}
-                      placeholder="Type your complete solution, explanations, or paste relevant project links..."
-                      className="w-full bg-white/[0.02] border border-white/10 rounded-2xl p-3 text-white placeholder-white/30 focus:outline-none focus:border-indigo-500/50 leading-relaxed font-sans"
-                    />
-                  </div>
-
-                  <div className="flex items-center justify-end gap-2 pt-2 border-t border-white/[0.05]">
-                    <button
-                      type="button"
-                      onClick={() => setTakingExam(null)}
-                      disabled={isSubmittingExam}
-                      className="px-4 py-2 rounded-xl border border-white/10 text-white/60 hover:text-white text-xs font-bold"
-                    >
-                      Cancel
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleSubmitExam(takingExam.id)}
-                      disabled={isSubmittingExam}
-                      className="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold transition-all shadow-md shadow-indigo-600/20 disabled:opacity-50 flex items-center gap-1.5"
-                    >
-                      {isSubmittingExam ? (
-                        <>
-                          <RefreshCw className="animate-spin" size={13} />
-                          <span>Submitting...</span>
-                        </>
-                      ) : (
-                        <>
-                          <CheckCircle2 size={14} />
-                          <span>Submit Examination</span>
-                        </>
-                      )}
-                    </button>
-                  </div>
-                </motion.div>
-              </div>
-            )}
-          </AnimatePresence>
-
-          {/* VIEW EXAM RESULT & FEEDBACK MODAL */}
-          <AnimatePresence>
-            {viewingExamResult && (
-              <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm">
-                <motion.div
-                  initial={{ opacity: 0, scale: 0.95 }}
-                  animate={{ opacity: 1, scale: 1 }}
-                  exit={{ opacity: 0, scale: 0.95 }}
-                  className="w-full max-w-md bg-[#090a0d] border border-white/10 rounded-3xl p-6 space-y-5 shadow-2xl text-left font-sans"
-                >
-                  <div className="flex items-center justify-between border-b border-white/[0.08] pb-3">
-                    <h3 className="text-base font-bold text-white flex items-center gap-2">
-                      <Award size={18} className="text-emerald-400" />
-                      <span>Exam Assessment Result</span>
-                    </h3>
-                    <button
-                      onClick={() => setViewingExamResult(null)}
-                      className="p-1 rounded-lg border border-white/10 text-white/40 hover:text-white"
-                    >
-                      <X size={16} />
-                    </button>
-                  </div>
-
-                  <div className="p-4 rounded-2xl bg-white/[0.02] border border-white/[0.05] space-y-3">
-                    <h4 className="text-sm font-bold text-white">{viewingExamResult.title}</h4>
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="text-white/40">Status:</span>
-                      <span className={`font-bold font-mono px-2 py-0.5 rounded-full ${
-                        viewingExamResult.submission?.passed
-                          ? "bg-emerald-500/15 text-emerald-400 border border-emerald-500/30"
-                          : "bg-red-500/15 text-red-400 border border-red-500/30"
-                      }`}>
-                        {viewingExamResult.submission?.passed ? "Passed" : "Not Passed"}
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="text-white/40">Score:</span>
-                      <span className="text-base font-black font-mono text-white">
-                        {viewingExamResult.submission?.score ?? "--"} / {viewingExamResult.maxPoints || 100} pts
-                      </span>
-                    </div>
-                  </div>
-
-                  {viewingExamResult.submission?.feedback && (
-                    <div className="p-3.5 rounded-2xl bg-indigo-950/20 border border-indigo-500/20 space-y-1 text-xs">
-                      <span className="text-[10px] text-indigo-400 font-bold uppercase tracking-wider block font-mono">
-                        Instructor Feedback:
-                      </span>
-                      <p className="text-white/80 leading-relaxed">
-                        {viewingExamResult.submission.feedback}
-                      </p>
-                    </div>
-                  )}
-
-                  <div className="flex justify-end pt-2">
-                    <button
-                      onClick={() => setViewingExamResult(null)}
-                      className="px-4 py-2 rounded-xl bg-white/[0.04] hover:bg-white/10 text-white text-xs font-bold"
-                    >
-                      Close
-                    </button>
-                  </div>
-                </motion.div>
-              </div>
-            )}
-          </AnimatePresence>
 
           {/* CREATE DISCUSSION / PRIVATE SUPPORT TICKET MODAL */}
           {typeof document !== "undefined" &&

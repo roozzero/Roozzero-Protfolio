@@ -1003,24 +1003,8 @@ export default function AdminDashboard({ onLogout, onGoHome }: AdminDashboardPro
                 <ExamsView 
                   exams={exams}
                   courses={courses}
-                  onAddExam={async (exam) => {
-                    try {
-                      await adminApi.createExam(exam);
-                      await loadAdminData();
-                      dispatchAlert(`Created exam: ${exam.title}`);
-                    } catch (err: any) {
-                      dispatchAlert(err?.message || "Failed to create exam.");
-                    }
-                  }}
-                  onPublishExamResults={async (id) => {
-                    try {
-                      await adminApi.publishExamResults(id);
-                      await loadAdminData();
-                      dispatchAlert(`Results for Examination ${id} published.`);
-                    } catch (err: any) {
-                      dispatchAlert(err?.message || "Failed to publish exam results.");
-                    }
-                  }}
+                  onReload={loadAdminData}
+                  onNotify={(msg) => dispatchAlert(msg)}
                 />
               )}
 
@@ -1075,6 +1059,7 @@ export default function AdminDashboard({ onLogout, onGoHome }: AdminDashboardPro
                     const res = await teacherApi.getAssignments().catch(() => ({ success: false, data: [] }));
                     if (res.success && Array.isArray(res.data)) setAssignments(res.data);
                   }}
+                  onReloadExams={loadAdminData}
                   onNotify={(msg) => dispatchAlert(msg)}
                 />
               )}
