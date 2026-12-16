@@ -1458,6 +1458,30 @@ router.patch("/enrollments/:id/approve", async (req: Request, res: Response) => 
     }
 
     const row = existing[0];
+    if (row.status === "Active") {
+      await query(`
+        UPDATE courses
+        SET students_count = (
+          SELECT COUNT(*) FROM enrollments e INNER JOIN users u ON e.student_id = u.id
+          WHERE e.course_id = ? AND e.status IN ('Active', 'Completed') AND u.deleted_at IS NULL
+        )
+        WHERE id = ?
+      `, [row.course_id, row.course_id]);
+
+      return res.json({
+        success: true,
+        alreadyApproved: true,
+        data: {
+          id: row.id,
+          studentId: row.student_id,
+          courseId: row.course_id,
+          status: "Active",
+          courseStatus: "Active"
+        },
+        message: "Student enrollment is already approved."
+      });
+    }
+
     await query(
       `UPDATE enrollments
        SET status = 'Active', rejection_reason = NULL, reviewed_by = ?, reviewed_at = NOW()
@@ -1535,6 +1559,22 @@ router.patch("/enrollments/:id/reject", async (req: Request, res: Response) => {
     }
 
     const row = existing[0];
+    if (row.status === "Rejected" && (row.rejection_reason || null) === cleanReason) {
+      return res.json({
+        success: true,
+        alreadyRejected: true,
+        data: {
+          id: row.id,
+          studentId: row.student_id,
+          courseId: row.course_id,
+          status: "Rejected",
+          courseStatus: "Rejected",
+          rejectionReason: cleanReason
+        },
+        message: "Student enrollment request is already rejected."
+      });
+    }
+
     await query(
       `UPDATE enrollments
        SET status = 'Rejected', rejection_reason = ?, reviewed_by = ?, reviewed_at = NOW()
@@ -2731,8 +2771,14 @@ router.get("/courses", async (req: Request, res: Response) => {
                SELECT COUNT(*)
                FROM enrollments e
                INNER JOIN users stu ON e.student_id = stu.id
-               WHERE e.course_id = c.id AND stu.deleted_at IS NULL
+               WHERE e.course_id = c.id AND e.status IN ('Active', 'Completed') AND stu.deleted_at IS NULL
              ) as real_students_count,
+             (
+               SELECT COUNT(*)
+               FROM enrollments e
+               INNER JOIN users stu ON e.student_id = stu.id
+               WHERE e.course_id = c.id AND e.status = 'Pending' AND stu.deleted_at IS NULL
+             ) as pending_students_count,
              (
                SELECT COUNT(*)
                FROM sessions s
@@ -2794,6 +2840,7 @@ router.get("/courses", async (req: Request, res: Response) => {
         teacherAvatar: r.teacher_avatar || "",
         teacherEmail: r.teacher_email || "",
         studentsCount: actualStudentsCount,
+        pendingStudentsCount: Number(r.pending_students_count ?? 0),
         sessionsCount: configuredSessionsCount,
         sessions: configuredSessionsCount,
         scheduledSessionsCount: Number(r.real_sessions_count ?? 0),
@@ -3296,10 +3343,12 @@ router.get("/courses/:id", async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const [cRows]: [any[], any] = await query(`
-      SELECT c.*, cat.name as category_name, u.name as teacher_name, u.email as teacher_email, u.avatar_url as teacher_avatar
+      SELECT c.*, cat.name as category_name, u.name as teacher_name, u.email as teacher_email, u.avatar_url as teacher_avatar,
+             req.name as requested_by_name
       FROM courses c
       LEFT JOIN course_categories cat ON c.category_id = cat.id
       LEFT JOIN users u ON c.teacher_id = u.id
+      LEFT JOIN users req ON c.requested_by = req.id
       WHERE c.id = ? AND c.deleted_at IS NULL
     `, [id]);
 
@@ -3309,9 +3358,9 @@ router.get("/courses/:id", async (req: Request, res: Response) => {
 
     const course = cRows[0];
 
-    // Enrolled students
+    // Course enrollments (Pending requests first, then Active/Completed, then Rejected)
     const [students]: [any[], any] = await query(`
-      SELECT e.id as enrollment_id, e.student_id, e.status as enrollment_status, e.progress, e.avg_grade, e.joined_date,
+      SELECT e.id as enrollment_id, e.student_id, e.status as enrollment_status, e.rejection_reason, e.progress, e.avg_grade, e.joined_date,
              u.name as student_name, u.name as studentName,
              u.email as student_email, u.email as studentEmail,
              u.avatar_url as student_avatar,
@@ -3319,7 +3368,7 @@ router.get("/courses/:id", async (req: Request, res: Response) => {
       FROM enrollments e
       JOIN users u ON e.student_id = u.id
       WHERE e.course_id = ? AND u.deleted_at IS NULL
-      ORDER BY e.joined_date DESC
+      ORDER BY CASE WHEN e.status = 'Pending' THEN 0 WHEN e.status IN ('Active', 'Completed') THEN 1 ELSE 2 END, e.joined_date DESC
     `, [id]);
 
     // Course Sessions
@@ -3377,9 +3426,15 @@ router.get("/courses/:id", async (req: Request, res: Response) => {
         categoryName: course.category_name || "General",
         teacherId: course.teacher_id,
         teacherName: course.teacher_name || "Unassigned",
+        teacherEmail: course.teacher_email || "",
+        teacherAvatar: course.teacher_avatar || "",
+        requestedBy: course.requested_by || null,
+        requestedByName: course.requested_by_name || course.teacher_name || "",
         instructor: course.teacher_name || "Unassigned",
-        studentsCount: students.length,
+        studentsCount: students.filter((s: any) => s.enrollment_status === "Active" || s.enrollment_status === "Completed").length,
+        pendingStudentsCount: students.filter((s: any) => s.enrollment_status === "Pending").length,
         sessionsCount: Number(course.sessions_count || 12),
+        createdAt: course.created_at ? (course.created_at instanceof Date ? course.created_at.toISOString() : String(course.created_at)) : "",
         startDate: course.start_date ? (course.start_date instanceof Date ? course.start_date.toISOString().split("T")[0] : String(course.start_date).split("T")[0]) : "",
         endDate: course.end_date ? (course.end_date instanceof Date ? course.end_date.toISOString().split("T")[0] : String(course.end_date).split("T")[0]) : "",
         students,

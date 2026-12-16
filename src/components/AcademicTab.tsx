@@ -264,6 +264,143 @@ export default function AcademicTab({
     isSubmitting: false
   });
 
+  // Course Proposal Details Modal State (Item 4)
+  const [proposalDetailModal, setProposalDetailModal] = useState<{
+    isOpen: boolean;
+    proposal: any | null;
+    isLoading: boolean;
+    error: string | null;
+  }>({
+    isOpen: false,
+    proposal: null,
+    isLoading: false,
+    error: null
+  });
+
+  // Enrollment Approve / Reject State & Confirmation Modal (Item 5)
+  const [enrollmentActionId, setEnrollmentActionId] = useState<string | null>(null);
+  const [rejectEnrollmentModal, setRejectEnrollmentModal] = useState<{
+    isOpen: boolean;
+    enrollmentId: string;
+    studentName: string;
+    courseTitle: string;
+    reason: string;
+    error: string | null;
+    isSubmitting: boolean;
+  }>({
+    isOpen: false,
+    enrollmentId: "",
+    studentName: "",
+    courseTitle: "",
+    reason: "",
+    error: null,
+    isSubmitting: false
+  });
+
+  const handleOpenProposalDetails = async (proposalRow: any) => {
+    const targetId = String(proposalRow?.courseId || proposalRow?.id || "");
+    setProposalDetailModal({
+      isOpen: true,
+      proposal: proposalRow,
+      isLoading: Boolean(targetId),
+      error: null
+    });
+    if (!targetId) return;
+    try {
+      const res = await adminApi.getCourseDetail(targetId);
+      if (res.success && res.data) {
+        setProposalDetailModal((prev) =>
+          prev.isOpen && String(prev.proposal?.courseId || prev.proposal?.id) === targetId
+            ? { ...prev, proposal: { ...proposalRow, ...res.data }, isLoading: false, error: null }
+            : prev
+        );
+      } else {
+        setProposalDetailModal((prev) => ({ ...prev, isLoading: false }));
+      }
+    } catch (err: any) {
+      setProposalDetailModal((prev) => ({
+        ...prev,
+        isLoading: false,
+        error: err?.message || "Could not load full proposal details."
+      }));
+    }
+  };
+
+  const handleApproveRosterEnrollment = async (enrollmentId: string, studentName?: string) => {
+    if (!enrollmentId || enrollmentActionId) return;
+    setEnrollmentActionId(enrollmentId);
+    try {
+      if (onApproveEnrollment) {
+        await onApproveEnrollment(enrollmentId);
+      } else {
+        await adminApi.approveEnrollment(enrollmentId);
+        showCustomToast?.(
+          studentName ? `Approved enrollment for ${studentName}.` : "Student enrollment approved.",
+          "success"
+        );
+        await onReloadData?.();
+        window.dispatchEvent(new CustomEvent("courses_updated"));
+      }
+      if (selectedCourseId) {
+        await loadSelectedCourseDetail(selectedCourseId);
+      }
+    } catch (err: any) {
+      showCustomToast?.(err?.message || "Failed to approve student enrollment.", "warning");
+    } finally {
+      setEnrollmentActionId(null);
+    }
+  };
+
+  const openRejectEnrollmentConfirm = (enrollmentId: string, studentName: string, courseTitle: string) => {
+    setRejectEnrollmentModal({
+      isOpen: true,
+      enrollmentId,
+      studentName: studentName || "Student",
+      courseTitle: courseTitle || "Course",
+      reason: "",
+      error: null,
+      isSubmitting: false
+    });
+  };
+
+  const handleConfirmRejectEnrollment = async () => {
+    const { enrollmentId, reason } = rejectEnrollmentModal;
+    if (!enrollmentId || rejectEnrollmentModal.isSubmitting) return;
+    const cleanReason = reason.trim();
+    setRejectEnrollmentModal((prev) => ({ ...prev, isSubmitting: true, error: null }));
+    setEnrollmentActionId(enrollmentId);
+    try {
+      if (onRejectEnrollment) {
+        await onRejectEnrollment(enrollmentId, cleanReason || undefined);
+      } else {
+        await adminApi.rejectEnrollment(enrollmentId, cleanReason || undefined);
+        showCustomToast?.("Student enrollment request rejected.", "info");
+        await onReloadData?.();
+        window.dispatchEvent(new CustomEvent("courses_updated"));
+      }
+      if (selectedCourseId) {
+        await loadSelectedCourseDetail(selectedCourseId);
+      }
+      setRejectEnrollmentModal({
+        isOpen: false,
+        enrollmentId: "",
+        studentName: "",
+        courseTitle: "",
+        reason: "",
+        error: null,
+        isSubmitting: false
+      });
+    } catch (err: any) {
+      setRejectEnrollmentModal((prev) => ({
+        ...prev,
+        isSubmitting: false,
+        error: err?.message || "Failed to reject enrollment request."
+      }));
+    } finally {
+      setEnrollmentActionId(null);
+    }
+  };
+
   // Syllabus Revision Review State (Phase 5)
   const [syllabusReviewActionId, setSyllabusReviewActionId] = useState<string | null>(null);
   const [rejectRevisionState, setRejectRevisionState] = useState<{
@@ -334,6 +471,11 @@ export default function AcademicTab({
         await onReloadData?.();
       }
       showCustomToast?.(`Course proposal "${rejectProposalModal.title}" rejected with reason saved.`, "info");
+      setProposalDetailModal((prev) =>
+        prev.isOpen && String(prev.proposal?.id || prev.proposal?.courseId) === String(rejectProposalModal.id)
+          ? { ...prev, isOpen: false }
+          : prev
+      );
       setRejectProposalModal({
         isOpen: false,
         id: "",
@@ -1527,86 +1669,166 @@ export default function AcademicTab({
             </div>
           )}
 
-          {/* TAB 2: ENROLLED STUDENTS */}
-          {courseWorkspaceTab === "students" && (
-            <div className="space-y-4 animate-fade-in">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                <div>
-                  <h3 className="text-sm font-bold text-white">Course Student Roster</h3>
-                  <p className="text-[10px] text-white/40">Registered students currently enrolled and progressing in this course.</p>
+          {/* TAB 2: ENROLLED STUDENTS & PENDING ENROLLMENT REQUESTS */}
+          {courseWorkspaceTab === "students" && (() => {
+            const rosterStudents: any[] = courseDetailData?.students || [];
+            const pendingCount = rosterStudents.filter((s: any) => String(s.enrollment_status || "").toLowerCase() === "pending").length;
+            const approvedCount = rosterStudents.filter((s: any) => ["active", "completed"].includes(String(s.enrollment_status || "").toLowerCase())).length;
+
+            return (
+              <div className="space-y-4 animate-fade-in">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="text-sm font-bold text-white">Course Student Roster</h3>
+                      <span className="px-2 py-0.5 rounded-md text-[10px] font-mono font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/25">
+                        {approvedCount} Approved
+                      </span>
+                      {pendingCount > 0 && (
+                        <span className="px-2 py-0.5 rounded-md text-[10px] font-mono font-bold bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                          {pendingCount} Pending {pendingCount === 1 ? "Request" : "Requests"}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[10px] text-white/40">
+                      Review pending enrollment requests, approve or reject student access, and manage active participants.
+                    </p>
+                  </div>
+
+                  <button
+                    onClick={handleOpenAddStudent}
+                    className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition-all shadow-md shadow-emerald-600/20 flex items-center gap-1.5 cursor-pointer self-start sm:self-center"
+                  >
+                    <UserPlus size={14} />
+                    <span>Enroll Student into Course</span>
+                  </button>
                 </div>
 
-                <button
-                  onClick={handleOpenAddStudent}
-                  className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition-all shadow-md shadow-emerald-600/20 flex items-center gap-1.5 cursor-pointer self-start sm:self-center"
-                >
-                  <UserPlus size={14} />
-                  <span>Enroll Student into Course</span>
-                </button>
-              </div>
-
-              {/* Enrolled Students Table */}
-              <div className="rounded-3xl border border-white/[0.06] bg-[#08080c] overflow-hidden">
-                <div className="overflow-x-auto">
-                  <table className="w-full text-xs text-left">
-                    <thead className="bg-white/[0.02] border-b border-white/[0.05] text-white/40 uppercase font-mono text-[10px]">
-                      <tr>
-                        <th className="py-3 px-4">Student</th>
-                        <th className="py-3 px-4">Email Address</th>
-                        <th className="py-3 px-4">Phone Number</th>
-                        <th className="py-3 px-4">Enrollment Date</th>
-                        <th className="py-3 px-4">Status</th>
-                        <th className="py-3 px-4 text-right">Actions</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-white/[0.02]">
-                      {(!courseDetailData?.students || courseDetailData.students.length === 0) ? (
+                {/* Enrolled Students Table */}
+                <div className="rounded-3xl border border-white/[0.06] bg-[#08080c] overflow-hidden">
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-xs text-left">
+                      <thead className="bg-white/[0.02] border-b border-white/[0.05] text-white/40 uppercase font-mono text-[10px]">
                         <tr>
-                          <td colSpan={6} className="py-12 text-center text-white/30 font-mono text-xs">
-                            No students currently enrolled in this course. Click &ldquo;Enroll Student into Course&rdquo; to register students.
-                          </td>
+                          <th className="py-3 px-4">Student</th>
+                          <th className="py-3 px-4">Email Address</th>
+                          <th className="py-3 px-4">Phone Number</th>
+                          <th className="py-3 px-4">Request / Enrollment Date</th>
+                          <th className="py-3 px-4">Status</th>
+                          <th className="py-3 px-4 text-right">Actions</th>
                         </tr>
-                      ) : (
-                        courseDetailData.students.map((st: any) => (
-                          <tr key={st.student_id || st.enrollment_id} className="hover:bg-white/[0.01] transition-colors">
-                            <td className="py-3 px-4">
-                              <div className="flex items-center gap-2.5">
-                                <div className="h-7 w-7 rounded-full bg-indigo-500/20 border border-indigo-500/30 flex items-center justify-center font-bold text-indigo-300 text-[10px] shrink-0">
-                                  {(st.student_name || "ST").substring(0, 2).toUpperCase()}
-                                </div>
-                                <span className="font-bold text-white">{st.student_name}</span>
-                              </div>
-                            </td>
-                            <td className="py-3 px-4 font-mono text-white/60">{st.student_email || st.studentEmail}</td>
-                            <td className="py-3 px-4 font-mono text-white/60">
-                              {(st.studentPhone || st.student_phone || st.phone || "").trim() || "Not provided"}
-                            </td>
-                            <td className="py-3 px-4 font-mono text-white/40">
-                              {st.joined_date ? new Date(st.joined_date).toLocaleDateString() : "Active"}
-                            </td>
-                            <td className="py-3 px-4">
-                              <span className="px-2 py-0.5 rounded-full text-[9px] font-mono font-bold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
-                                {st.enrollment_status || "Enrolled"}
-                              </span>
-                            </td>
-                            <td className="py-3 px-4 text-right">
-                              <button
-                                onClick={() => handleRemoveStudentClick(st.student_id, st.student_name)}
-                                className="px-3 py-1 rounded-lg bg-red-500/10 hover:bg-red-500 text-red-400 hover:text-black text-[11px] font-bold border border-red-500/25 transition-all cursor-pointer flex items-center gap-1 ml-auto"
-                              >
-                                <UserMinus size={11} />
-                                <span>Remove</span>
-                              </button>
+                      </thead>
+                      <tbody className="divide-y divide-white/[0.02]">
+                        {rosterStudents.length === 0 ? (
+                          <tr>
+                            <td colSpan={6} className="py-12 text-center text-white/30 font-mono text-xs">
+                              No students or enrollment requests found for this course. Click &ldquo;Enroll Student into Course&rdquo; to register students.
                             </td>
                           </tr>
-                        ))
-                      )}
-                    </tbody>
-                  </table>
+                        ) : (
+                          rosterStudents.map((st: any) => {
+                            const rawStatus = String(st.enrollment_status || "Active");
+                            const statusLower = rawStatus.toLowerCase();
+                            const isPending = statusLower === "pending";
+                            const isRejected = statusLower === "rejected";
+                            const enrollmentId = String(st.enrollment_id || "");
+                            const isBusy = Boolean(enrollmentId && enrollmentActionId === enrollmentId);
+                            const studentDisplayName = st.student_name || st.studentName || "Student";
+
+                            return (
+                              <tr key={st.enrollment_id || st.student_id} className="hover:bg-white/[0.01] transition-colors">
+                                <td className="py-3 px-4">
+                                  <div className="flex items-center gap-2.5">
+                                    <div className="h-7 w-7 rounded-full bg-indigo-500/20 border border-indigo-500/30 flex items-center justify-center font-bold text-indigo-300 text-[10px] shrink-0">
+                                      {studentDisplayName.substring(0, 2).toUpperCase()}
+                                    </div>
+                                    <span className="font-bold text-white">{studentDisplayName}</span>
+                                  </div>
+                                </td>
+                                <td className="py-3 px-4 font-mono text-white/60">{st.student_email || st.studentEmail}</td>
+                                <td className="py-3 px-4 font-mono text-white/60">
+                                  {(st.studentPhone || st.student_phone || st.phone || "").trim() || "Not provided"}
+                                </td>
+                                <td className="py-3 px-4 font-mono text-white/40">
+                                  {st.joined_date ? new Date(st.joined_date).toLocaleDateString() : "Recent"}
+                                </td>
+                                <td className="py-3 px-4">
+                                  <span
+                                    className={`px-2 py-0.5 rounded-md text-[10px] font-mono font-bold border ${
+                                      isPending
+                                        ? "bg-amber-500/15 text-amber-300 border-amber-500/30"
+                                        : isRejected
+                                        ? "bg-rose-500/15 text-rose-300 border-rose-500/30"
+                                        : "bg-emerald-500/15 text-emerald-400 border-emerald-500/30"
+                                    }`}
+                                    title={isRejected && st.rejection_reason ? `Reason: ${st.rejection_reason}` : undefined}
+                                  >
+                                    {isPending ? "Pending Approval" : rawStatus === "Active" ? "Approved" : rawStatus}
+                                  </span>
+                                </td>
+                                <td className="py-3 px-4 text-right">
+                                  <div className="inline-flex items-center justify-end gap-1.5">
+                                    {isPending && enrollmentId && (
+                                      <>
+                                        <button
+                                          type="button"
+                                          disabled={isBusy}
+                                          onClick={() => handleApproveRosterEnrollment(enrollmentId, studentDisplayName)}
+                                          className="px-2.5 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-black text-[11px] font-bold transition-all cursor-pointer flex items-center gap-1"
+                                        >
+                                          <Check size={11} />
+                                          <span>Approve</span>
+                                        </button>
+                                        <button
+                                          type="button"
+                                          disabled={isBusy}
+                                          onClick={() =>
+                                            openRejectEnrollmentConfirm(
+                                              enrollmentId,
+                                              studentDisplayName,
+                                              currentCourse?.title || currentCourse?.courseName || "this course"
+                                            )
+                                          }
+                                          className="px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500 disabled:opacity-50 text-rose-300 hover:text-white border border-rose-500/30 text-[11px] font-bold transition-all cursor-pointer flex items-center gap-1"
+                                        >
+                                          <X size={11} />
+                                          <span>Reject</span>
+                                        </button>
+                                      </>
+                                    )}
+                                    {isRejected && enrollmentId && (
+                                      <button
+                                        type="button"
+                                        disabled={isBusy}
+                                        onClick={() => handleApproveRosterEnrollment(enrollmentId, studentDisplayName)}
+                                        className="px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500 disabled:opacity-50 text-emerald-300 hover:text-black border border-emerald-500/30 text-[11px] font-bold transition-all cursor-pointer flex items-center gap-1"
+                                      >
+                                        <Check size={11} />
+                                        <span>Approve</span>
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      disabled={isBusy}
+                                      onClick={() => handleRemoveStudentClick(st.student_id, studentDisplayName)}
+                                      className="px-2.5 py-1 rounded-lg bg-red-500/10 hover:bg-red-500 disabled:opacity-50 text-red-400 hover:text-black text-[11px] font-bold border border-red-500/25 transition-all cursor-pointer flex items-center gap-1"
+                                    >
+                                      <UserMinus size={11} />
+                                      <span>Remove</span>
+                                    </button>
+                                  </div>
+                                </td>
+                              </tr>
+                            );
+                          })
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
                 </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
 
           {/* TAB 3: SYLLABUS & MODULES */}
           {courseWorkspaceTab === "syllabus" && (
@@ -2785,9 +3007,23 @@ export default function AcademicTab({
                     </thead>
                     <tbody className="divide-y divide-white/[0.02]">
                       {requests.map((req: any) => (
-                        <tr key={req.id} className="hover:bg-white/[0.01] transition-all">
+                        <tr
+                          key={req.id}
+                          data-proposal-row="true"
+                          tabIndex={0}
+                          onClick={() => handleOpenProposalDetails(req)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" || e.key === " ") {
+                              e.preventDefault();
+                              handleOpenProposalDetails(req);
+                            }
+                          }}
+                          className="hover:bg-white/[0.03] transition-all cursor-pointer group"
+                        >
                           <td className="py-3.5">
-                            <span className="font-bold text-white block">{req.title || req.proposedTitle || req.courseName}</span>
+                            <span dir="auto" className="font-bold text-white group-hover:text-indigo-300 transition-colors block">
+                              {req.title || req.proposedTitle || req.courseName}
+                            </span>
                             <span className="font-mono text-[10px] text-zinc-500">{req.code || req.courseId || "PROPOSAL"}</span>
                           </td>
                           <td className="py-3.5 font-bold text-white/80">{req.teacherName || req.instructor || "Instructor"}</td>
@@ -2800,38 +3036,59 @@ export default function AcademicTab({
                               {req.approvalStatus || req.status || "Pending"}
                             </span>
                           </td>
-                          <td className="py-3.5 text-right space-x-2">
-                            <button
-                              type="button"
-                              onClick={() => handleOpenEditCourse(req)}
-                              className="px-2.5 py-1 bg-white/5 hover:bg-white/10 text-white rounded-lg text-[10px] font-bold border border-white/10 cursor-pointer"
-                              title="Edit proposal details"
-                            >
-                              Edit
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleApproveTeacherProposal(req.id, req.courseId || req.id, req.title || req.courseName)}
-                              className="px-3 py-1 bg-emerald-500 hover:bg-emerald-400 text-black font-bold rounded-lg text-[10px] cursor-pointer"
-                            >
-                              Approve & Publish
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setRejectProposalModal({
-                                  isOpen: true,
-                                  id: req.id,
-                                  title: req.title || req.proposedTitle || req.courseName || "Course Proposal",
-                                  reason: "",
-                                  error: null,
-                                  isSubmitting: false
-                                });
-                              }}
-                              className="px-2.5 py-1 bg-red-500/10 hover:bg-red-500 text-red-400 hover:text-black font-bold rounded-lg text-[10px] border border-red-500/20 cursor-pointer"
-                            >
-                              Reject
-                            </button>
+                          <td className="py-3.5 text-right" onClick={(e) => e.stopPropagation()}>
+                            <div className="inline-flex items-center justify-end gap-2">
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleOpenProposalDetails(req);
+                                }}
+                                className="px-2.5 py-1 bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-300 rounded-lg text-[10px] font-bold border border-indigo-500/25 cursor-pointer inline-flex items-center gap-1"
+                                title="View proposal details"
+                              >
+                                <Eye size={11} />
+                                <span>View Details</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleOpenEditCourse(req);
+                                }}
+                                className="px-2.5 py-1 bg-white/5 hover:bg-white/10 text-white rounded-lg text-[10px] font-bold border border-white/10 cursor-pointer"
+                                title="Edit proposal details"
+                              >
+                                Edit
+                              </button>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleApproveTeacherProposal(req.id, req.courseId || req.id, req.title || req.courseName);
+                                }}
+                                className="px-3 py-1 bg-emerald-500 hover:bg-emerald-400 text-black font-bold rounded-lg text-[10px] cursor-pointer"
+                              >
+                                Approve &amp; Publish
+                              </button>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setRejectProposalModal({
+                                    isOpen: true,
+                                    id: req.id,
+                                    title: req.title || req.proposedTitle || req.courseName || "Course Proposal",
+                                    reason: "",
+                                    error: null,
+                                    isSubmitting: false
+                                  });
+                                }}
+                                className="px-2.5 py-1 bg-red-500/10 hover:bg-red-500 text-red-400 hover:text-black font-bold rounded-lg text-[10px] border border-red-500/20 cursor-pointer"
+                              >
+                                Reject
+                              </button>
+                            </div>
                           </td>
                         </tr>
                       ))}
@@ -2908,15 +3165,23 @@ export default function AcademicTab({
                                 <>
                                   <button
                                     type="button"
-                                    onClick={() => onApproveEnrollment?.(String(en.id))}
-                                    className="px-2.5 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-black font-bold text-[10px] cursor-pointer"
+                                    disabled={enrollmentActionId === String(en.id)}
+                                    onClick={() => handleApproveRosterEnrollment(String(en.id), en.studentName || en.student_name)}
+                                    className="px-2.5 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-black font-bold text-[10px] cursor-pointer"
                                   >
                                     Approve
                                   </button>
                                   <button
                                     type="button"
-                                    onClick={() => onRejectEnrollment?.(String(en.id), "Rejected by administrator")}
-                                    className="px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500 text-rose-300 hover:text-white border border-rose-500/30 font-bold text-[10px] cursor-pointer"
+                                    disabled={enrollmentActionId === String(en.id)}
+                                    onClick={() =>
+                                      openRejectEnrollmentConfirm(
+                                        String(en.id),
+                                        en.studentName || en.student_name || "Student",
+                                        en.courseTitle || en.course_title || "Course"
+                                      )
+                                    }
+                                    className="px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500 disabled:opacity-50 text-rose-300 hover:text-white border border-rose-500/30 font-bold text-[10px] cursor-pointer"
                                   >
                                     Reject
                                   </button>
@@ -3596,6 +3861,318 @@ export default function AcademicTab({
                   className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold cursor-pointer disabled:opacity-40 shadow-lg shadow-rose-600/20"
                 >
                   {rejectProposalModal.isSubmitting ? "Rejecting..." : "Confirm Rejection"}
+                </button>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* COURSE PROPOSAL DETAILS MODAL (ITEM 4) */}
+      <AnimatePresence>
+        {proposalDetailModal.isOpen && proposalDetailModal.proposal && (() => {
+          const prop = proposalDetailModal.proposal;
+          const propId = String(prop.courseId || prop.id || "");
+          const propTitle = prop.title || prop.proposedTitle || prop.courseName || "Course Proposal";
+          const syllabusList: any[] = Array.isArray(prop.syllabus)
+            ? prop.syllabus
+            : Array.isArray(prop.syllabusJson)
+            ? prop.syllabusJson
+            : [];
+          const rejectionHistory: any[] = Array.isArray(prop.rejectionHistory) ? prop.rejectionHistory : [];
+
+          return (
+            <div
+              data-proposal-detail-modal="true"
+              onClick={(e) => {
+                if (e.target === e.currentTarget) {
+                  setProposalDetailModal({ isOpen: false, proposal: null, isLoading: false, error: null });
+                }
+              }}
+              className="fixed inset-0 bg-black/85 backdrop-blur-md flex items-center justify-center z-50 p-4"
+            >
+              <motion.div
+                initial={{ opacity: 0, scale: 0.96, y: 8 }}
+                animate={{ opacity: 1, scale: 1, y: 0 }}
+                exit={{ opacity: 0, scale: 0.96, y: 8 }}
+                className="w-full max-w-3xl bg-[#0d0d12] border border-white/10 rounded-3xl p-6 text-left space-y-5 shadow-2xl max-h-[90vh] overflow-y-auto"
+              >
+                <div className="flex items-start justify-between gap-4 border-b border-white/[0.06] pb-4">
+                  <div className="space-y-1 min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-500/30 text-amber-300 text-[10px] font-mono font-bold">
+                        {prop.approvalStatus || prop.status || "Pending Proposal"}
+                      </span>
+                      <span className="text-[10px] font-mono text-indigo-300 font-bold">
+                        {prop.code || propId}
+                      </span>
+                    </div>
+                    <h3 dir="auto" className="text-lg font-extrabold text-white leading-snug">
+                      {propTitle}
+                    </h3>
+                    <p className="text-xs text-white/50">
+                      Submitted by{" "}
+                      <span className="text-white/85 font-semibold">
+                        {prop.teacherName || prop.requestedByName || prop.instructor || "Instructor"}
+                      </span>
+                      {prop.teacherEmail ? ` (${prop.teacherEmail})` : ""}
+                      {prop.createdAt ? ` • ${new Date(prop.createdAt).toLocaleDateString()}` : ""}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setProposalDetailModal({ isOpen: false, proposal: null, isLoading: false, error: null })}
+                    className="p-2 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] text-white/50 hover:text-white cursor-pointer shrink-0"
+                    aria-label="Close proposal details"
+                  >
+                    <X size={16} />
+                  </button>
+                </div>
+
+                {proposalDetailModal.error && (
+                  <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/25 text-xs text-rose-300 flex items-center gap-2">
+                    <AlertCircle size={14} className="shrink-0" />
+                    <span>{proposalDetailModal.error}</span>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 md:grid-cols-12 gap-5 items-start">
+                  <div className="md:col-span-5">
+                    <CourseCoverImage
+                      src={prop.image || prop.courseImage}
+                      alt={propTitle}
+                      aspectClass="aspect-[16/10]"
+                      roundedClass="rounded-2xl"
+                    />
+                  </div>
+                  <div className="md:col-span-7 grid grid-cols-2 gap-3 text-xs">
+                    <div className="p-3 rounded-xl bg-white/[0.02] border border-white/[0.05]">
+                      <span className="block text-[9px] uppercase font-mono text-white/40">Category</span>
+                      <span className="font-bold text-white mt-0.5 block">{prop.categoryName || "General"}</span>
+                    </div>
+                    <div className="p-3 rounded-xl bg-white/[0.02] border border-white/[0.05]">
+                      <span className="block text-[9px] uppercase font-mono text-white/40">Tuition / Price</span>
+                      <span className="font-bold text-indigo-300 font-mono mt-0.5 block">{prop.price || "Free"}</span>
+                    </div>
+                    <div className="p-3 rounded-xl bg-white/[0.02] border border-white/[0.05]">
+                      <span className="block text-[9px] uppercase font-mono text-white/40">Planned Sessions</span>
+                      <span className="font-bold text-white mt-0.5 block">{prop.sessionsCount || prop.sessions || 12} Sessions</span>
+                    </div>
+                    <div className="p-3 rounded-xl bg-white/[0.02] border border-white/[0.05]">
+                      <span className="block text-[9px] uppercase font-mono text-white/40">Schedule</span>
+                      <span className="font-mono text-white/80 text-[11px] mt-0.5 block">
+                        {prop.startDate || "TBD"} &rarr; {prop.endDate || "TBD"}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="space-y-2 p-4 rounded-2xl bg-white/[0.02] border border-white/[0.05]">
+                  <h4 className="text-[10px] font-mono uppercase tracking-wider text-white/45 font-bold">
+                    Course Description
+                  </h4>
+                  <p dir="auto" className="text-xs text-white/80 leading-relaxed whitespace-pre-line">
+                    {prop.description || prop.shortDescription || "No detailed description was provided for this proposal."}
+                  </p>
+                </div>
+
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between">
+                    <h4 className="text-[10px] font-mono uppercase tracking-wider text-white/45 font-bold">
+                      Proposed Syllabus Modules ({syllabusList.length})
+                    </h4>
+                    {proposalDetailModal.isLoading && (
+                      <span className="text-[10px] font-mono text-indigo-400 flex items-center gap-1">
+                        <RefreshCw size={11} className="animate-spin" /> Loading full syllabus...
+                      </span>
+                    )}
+                  </div>
+                  {syllabusList.length === 0 ? (
+                    <p className="text-xs text-white/40 italic p-4 rounded-2xl border border-dashed border-white/10">
+                      No syllabus modules defined in this proposal.
+                    </p>
+                  ) : (
+                    <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
+                      {syllabusList.map((mod: any, idx: number) => (
+                        <div key={mod.id || idx} className="p-3.5 rounded-2xl bg-white/[0.02] border border-white/[0.06] space-y-1.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span dir="auto" className="text-xs font-bold text-white">
+                              Module {mod.moduleNumber || idx + 1}: {mod.title}
+                            </span>
+                            {mod.duration && (
+                              <span className="text-[10px] font-mono text-indigo-300 shrink-0">{mod.duration}</span>
+                            )}
+                          </div>
+                          {mod.description && (
+                            <p dir="auto" className="text-[11px] text-white/60 leading-relaxed">{mod.description}</p>
+                          )}
+                          {Array.isArray(mod.topics) && mod.topics.length > 0 && (
+                            <div className="flex flex-wrap gap-1.5 pt-1">
+                              {mod.topics.map((t: string, tidx: number) => (
+                                <span key={tidx} dir="auto" className="px-2 py-0.5 rounded-md bg-white/[0.04] border border-white/10 text-[10px] text-white/75">
+                                  {t}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {(prop.rejectionReason || rejectionHistory.length > 0) && (
+                  <div className="p-4 rounded-2xl bg-rose-500/10 border border-rose-500/25 space-y-2">
+                    <h4 className="text-[10px] font-mono uppercase tracking-wider text-rose-300 font-bold">
+                      Previous Review Notes
+                    </h4>
+                    {prop.rejectionReason && (
+                      <p dir="auto" className="text-xs text-rose-200">{prop.rejectionReason}</p>
+                    )}
+                    {rejectionHistory.length > 0 && (
+                      <ul className="space-y-1 text-[11px] text-rose-200/80">
+                        {rejectionHistory.map((item: any, idx: number) => (
+                          <li key={idx}>
+                            {item.rejectedAt ? `${new Date(item.rejectedAt).toLocaleDateString()}: ` : ""}
+                            {item.reason}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-4 border-t border-white/[0.06]">
+                  <button
+                    type="button"
+                    onClick={() => setProposalDetailModal({ isOpen: false, proposal: null, isLoading: false, error: null })}
+                    className="px-4 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-xs font-bold text-white/75 cursor-pointer"
+                  >
+                    Close
+                  </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setProposalDetailModal({ isOpen: false, proposal: null, isLoading: false, error: null });
+                        handleOpenEditCourse(prop);
+                      }}
+                      className="px-3.5 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-bold text-white cursor-pointer"
+                    >
+                      Edit Proposal
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRejectProposalModal({
+                          isOpen: true,
+                          id: propId,
+                          title: propTitle,
+                          reason: "",
+                          error: null,
+                          isSubmitting: false
+                        });
+                      }}
+                      className="px-3.5 py-2 rounded-xl bg-rose-500/15 hover:bg-rose-500 text-rose-300 hover:text-white border border-rose-500/30 text-xs font-bold cursor-pointer"
+                    >
+                      Reject
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await handleApproveTeacherProposal(String(prop.id || propId), propId, propTitle);
+                        setProposalDetailModal({ isOpen: false, proposal: null, isLoading: false, error: null });
+                      }}
+                      className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-black text-xs font-bold cursor-pointer shadow-lg shadow-emerald-500/20"
+                    >
+                      Approve &amp; Publish
+                    </button>
+                  </div>
+                </div>
+              </motion.div>
+            </div>
+          );
+        })()}
+      </AnimatePresence>
+
+      {/* REJECT ENROLLMENT CONFIRMATION MODAL (ITEM 5) */}
+      <AnimatePresence>
+        {rejectEnrollmentModal.isOpen && (
+          <div
+            data-reject-enrollment-modal="true"
+            onClick={(e) => {
+              if (e.target === e.currentTarget && !rejectEnrollmentModal.isSubmitting) {
+                setRejectEnrollmentModal((prev) => ({ ...prev, isOpen: false }));
+              }
+            }}
+            className="fixed inset-0 bg-black/85 backdrop-blur-md flex items-center justify-center z-50 p-4"
+          >
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.95 }}
+              className="w-full max-w-md bg-[#0d0d12] border border-rose-500/30 rounded-3xl p-6 text-left space-y-4 shadow-2xl"
+            >
+              <div className="flex items-start justify-between gap-3 border-b border-white/[0.06] pb-3">
+                <div>
+                  <span className="text-[10px] font-mono uppercase tracking-wider text-rose-400 font-bold block">
+                    Confirm Enrollment Rejection
+                  </span>
+                  <h3 className="text-base font-extrabold text-white mt-0.5">
+                    Reject {rejectEnrollmentModal.studentName}
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  disabled={rejectEnrollmentModal.isSubmitting}
+                  onClick={() => setRejectEnrollmentModal((prev) => ({ ...prev, isOpen: false }))}
+                  className="text-white/40 hover:text-white cursor-pointer"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+
+              <p className="text-xs text-white/65 leading-relaxed">
+                Are you sure you want to reject <span className="text-white font-semibold">{rejectEnrollmentModal.studentName}</span>&rsquo;s enrollment request for{" "}
+                <span className="text-white font-semibold">{rejectEnrollmentModal.courseTitle}</span>? The student will not be granted access to the course.
+              </p>
+
+              <div className="space-y-1.5">
+                <label className="text-[10px] font-mono uppercase text-white/50 font-bold block">
+                  Rejection Reason (Optional)
+                </label>
+                <textarea
+                  rows={3}
+                  value={rejectEnrollmentModal.reason}
+                  disabled={rejectEnrollmentModal.isSubmitting}
+                  onChange={(e) => setRejectEnrollmentModal((prev) => ({ ...prev, reason: e.target.value, error: null }))}
+                  placeholder="Optional message shown to the student..."
+                  className="w-full bg-zinc-950 border border-white/10 rounded-xl p-3 text-xs text-white placeholder-white/30 focus:outline-none focus:border-rose-500/60"
+                />
+                {rejectEnrollmentModal.error && (
+                  <p className="text-xs text-rose-400 flex items-center gap-1.5">
+                    <AlertCircle size={13} />
+                    <span>{rejectEnrollmentModal.error}</span>
+                  </p>
+                )}
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-white/[0.06]">
+                <button
+                  type="button"
+                  disabled={rejectEnrollmentModal.isSubmitting}
+                  onClick={() => setRejectEnrollmentModal((prev) => ({ ...prev, isOpen: false }))}
+                  className="px-4 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-xs font-bold text-white/70 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={rejectEnrollmentModal.isSubmitting}
+                  onClick={handleConfirmRejectEnrollment}
+                  className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold cursor-pointer disabled:opacity-40 shadow-lg shadow-rose-600/20"
+                >
+                  {rejectEnrollmentModal.isSubmitting ? "Rejecting..." : "Confirm Rejection"}
                 </button>
               </div>
             </motion.div>

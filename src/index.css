@@ -499,3 +499,15 @@ html.theme-light #root {
 .student-panel-vazirmatn pre {
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Vazirmatn", monospace !important;
 }
+
+/* Remove native browser spinner arrows from number inputs where custom clean numeric inputs are desired */
+.no-number-spinner::-webkit-outer-spin-button,
+.no-number-spinner::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+.no-number-spinner[type="number"] {
+  -moz-appearance: textfield;
+  appearance: textfield;
+}

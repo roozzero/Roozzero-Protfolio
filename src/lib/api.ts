@@ -90,6 +90,25 @@ async function request<T>(endpoint: string, options: RequestInit = {}): Promise<
   return data;
 }
 
+function extractFilenameFromHeaders(res: Response, fallbackName = "download"): string {
+  let fileName = fallbackName;
+  const cd = res.headers.get("Content-Disposition") || "";
+  const utf8Match = cd.match(/filename\*\s*=\s*UTF-8''([^;]+)/i);
+  if (utf8Match?.[1]) {
+    try {
+      fileName = decodeURIComponent(utf8Match[1].trim());
+    } catch {
+      fileName = fallbackName;
+    }
+  } else {
+    const asciiMatch = cd.match(/filename\s*=\s*"?([^";]+)"?/i);
+    if (asciiMatch?.[1]) {
+      fileName = asciiMatch[1].trim();
+    }
+  }
+  return fileName || fallbackName;
+}
+
 /**
  * Authenticated protected file download with full RFC 5987 UTF-8 filename extraction
  * (preserves Persian and Unicode filenames).
@@ -118,22 +137,7 @@ export async function downloadProtectedFile(downloadUrl: string, fallbackName = 
     throw new Error(errData?.error?.message || `Download failed (${res.status})`);
   }
 
-  let fileName = fallbackName;
-  const cd = res.headers.get("Content-Disposition") || "";
-  const utf8Match = cd.match(/filename\*\s*=\s*UTF-8''([^;]+)/i);
-  if (utf8Match?.[1]) {
-    try {
-      fileName = decodeURIComponent(utf8Match[1].trim());
-    } catch {
-      fileName = fallbackName;
-    }
-  } else {
-    const asciiMatch = cd.match(/filename\s*=\s*"?([^";]+)"?/i);
-    if (asciiMatch?.[1]) {
-      fileName = asciiMatch[1].trim();
-    }
-  }
-
+  const fileName = extractFilenameFromHeaders(res, fallbackName);
   const blob = await res.blob();
   const blobUrl = URL.createObjectURL(blob);
   const a = document.createElement("a");
@@ -143,6 +147,88 @@ export async function downloadProtectedFile(downloadUrl: string, fallbackName = 
   a.click();
   document.body.removeChild(a);
   setTimeout(() => URL.revokeObjectURL(blobUrl), 5000);
+}
+
+export interface ProtectedFilePreviewResult {
+  fileName: string;
+  mimeType: string;
+  previewKind: "pdf" | "image" | "text" | "unsupported";
+  blobUrl?: string;
+  textContent?: string;
+}
+
+export async function fetchProtectedFileForPreview(
+  fileUrl: string,
+  fallbackName = "attachment"
+): Promise<ProtectedFilePreviewResult> {
+  const inlineUrl = fileUrl.includes("?")
+    ? `${fileUrl}&disposition=inline`
+    : `${fileUrl}?disposition=inline`;
+
+  const headers = new Headers();
+  const token = getAuthToken();
+  if (token) {
+    headers.set("Authorization", `Bearer ${token}`);
+  }
+
+  const res = await fetch(inlineUrl, {
+    method: "GET",
+    headers,
+    credentials: "include"
+  });
+
+  if (!res.ok) {
+    const errData = await res.json().catch(() => ({}));
+    throw new Error(errData?.error?.message || `Failed to open file (${res.status})`);
+  }
+
+  const fileName = extractFilenameFromHeaders(res, fallbackName);
+  const mimeType = (res.headers.get("Content-Type") || "").split(";")[0].trim().toLowerCase();
+  const ext = (fileName.split(".").pop() || "").toLowerCase();
+
+  const textExts = ["txt", "md", "csv", "json", "py", "js", "ts", "tsx", "jsx", "css", "java", "c", "cpp", "log", "yml", "yaml"];
+  const imageExts = ["png", "jpg", "jpeg", "webp", "gif"];
+
+  if (mimeType === "application/pdf" || ext === "pdf") {
+    const rawBlob = await res.blob();
+    const pdfBlob = new Blob([rawBlob], { type: "application/pdf" });
+    return {
+      fileName,
+      mimeType: "application/pdf",
+      previewKind: "pdf",
+      blobUrl: URL.createObjectURL(pdfBlob)
+    };
+  }
+
+  if ((mimeType.startsWith("image/") && !mimeType.includes("svg")) || imageExts.includes(ext)) {
+    const blob = await res.blob();
+    return {
+      fileName,
+      mimeType: mimeType || "image/png",
+      previewKind: "image",
+      blobUrl: URL.createObjectURL(blob)
+    };
+  }
+
+  if (mimeType === "text/plain" || textExts.includes(ext)) {
+    const text = await res.text();
+    const truncated =
+      text.length > 250_000
+        ? `${text.slice(0, 250_000)}\n\n... [Preview truncated; download full file to view complete contents]`
+        : text;
+    return {
+      fileName,
+      mimeType: "text/plain",
+      previewKind: "text",
+      textContent: truncated
+    };
+  }
+
+  return {
+    fileName,
+    mimeType: mimeType || "application/octet-stream",
+    previewKind: "unsupported"
+  };
 }
 
 // -------------------------------------------------------------

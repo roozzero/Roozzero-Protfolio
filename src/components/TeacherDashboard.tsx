@@ -3612,71 +3612,174 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
                       </button>
                     </div>
 
-                    {/* Proposed Courses Section (Pending Admin Review — Edit & Delete Enabled, Phase 4) */}
-                    {proposedCourses.length > 0 && (
-                      <div className="space-y-3 p-5 rounded-2xl bg-amber-500/[0.03] border border-amber-500/20 text-left">
-                        <div className="flex items-center gap-2">
-                          <Clock size={15} className="text-amber-400" />
-                          <h4 className="text-xs font-bold text-amber-300 uppercase tracking-wider">
-                            Pending Course Proposals ({proposedCourses.length})
-                          </h4>
+                    {/* Approved / Active Teaching Courses */}
+                    <div data-teacher-courses-section="true">
+                      {courses.length === 0 ? (
+                        <div className="p-12 text-center rounded-2xl bg-white/[0.02] border border-white/[0.06] text-white/40 text-xs font-mono">
+                          No approved courses have been assigned to your account yet. You can propose a new course above.
                         </div>
-                        <p className="text-[11px] text-white/50">
-                          These proposals are awaiting administrator approval. You may edit or delete a pending proposal before approval. Class scheduling unlocks once approved.
-                        </p>
-                        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 pt-1 items-stretch">
+                      ) : (
+                        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 items-stretch">
+                          {courses.map((course: any) => {
+                            const courseStuCount = students.filter(
+                              (s: any) => String(s.courseId) === String(course.id) || s.courseTitle === course.title
+                            ).length || course.studentsCount || 0;
+                            const courseSessCount = sessions.filter(
+                              (sess: any) => String(sess.courseId) === String(course.id) || sess.courseTitle === course.title
+                            ).length;
+                            const syllabusCount = Array.isArray(course.syllabus) ? course.syllabus.length : 0;
+
+                            return (
+                              <div
+                                key={course.id}
+                                onClick={() => {
+                                  setSelectedCourseId(course.id);
+                                  setSelectedCourseSubTab("info");
+                                }}
+                                className="p-5 rounded-3xl bg-[#08080c] border border-white/[0.06] backdrop-blur-md flex flex-col justify-between gap-4 hover:border-indigo-500/40 transition-all text-left cursor-pointer group h-full"
+                              >
+                                <div className="space-y-3.5">
+                                  <CourseCoverImage
+                                    src={course.image}
+                                    alt={course.title}
+                                    aspectClass="aspect-[16/10]"
+                                    roundedClass="rounded-2xl"
+                                  >
+                                    <span className="absolute top-2.5 left-2.5 z-10 text-[9px] font-mono uppercase px-2 py-0.5 rounded-full bg-black/80 text-indigo-300 border border-white/10 font-bold">
+                                      {course.code}
+                                    </span>
+                                    <span className="absolute top-2.5 right-2.5 z-10 text-[9px] font-mono uppercase px-2 py-0.5 rounded-full bg-emerald-500/90 text-black font-bold">
+                                      {course.status || "Approved"}
+                                    </span>
+                                    {course.pendingSyllabusRevision && (
+                                      <span className="absolute bottom-2.5 left-2.5 z-10 text-[9px] font-mono px-2 py-0.5 rounded-md bg-amber-500/90 text-black font-bold">
+                                        Syllabus Update Pending
+                                      </span>
+                                    )}
+                                  </CourseCoverImage>
+
+                                  <div>
+                                    <h4 className="text-sm font-bold text-white group-hover:text-indigo-300 transition-colors line-clamp-1">
+                                      {course.title}
+                                    </h4>
+                                    <p className="text-[11px] text-white/45 line-clamp-2 mt-1">
+                                      {course.shortDescription || course.description || "Manage course curriculum, sessions, resources, and students."}
+                                    </p>
+                                  </div>
+
+                                  <div className="space-y-1.5">
+                                    <div className="flex justify-between text-[11px] font-mono text-white/50">
+                                      <span>Curriculum Progress</span>
+                                      <span className="text-white">{course.progress || 0}%</span>
+                                    </div>
+                                    <div className="w-full h-1.5 rounded-full bg-white/5 overflow-hidden">
+                                      <div
+                                        className="h-full bg-gradient-to-r from-indigo-500 to-emerald-400 rounded-full transition-all"
+                                        style={{ width: `${course.progress || 0}%` }}
+                                      />
+                                    </div>
+                                  </div>
+                                </div>
+
+                                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-white/50 pt-3 border-t border-white/[0.05]">
+                                  <div className="flex items-center gap-2">
+                                    <span>{courseStuCount} Students</span>
+                                    <span>·</span>
+                                    <span>{courseSessCount} Sessions</span>
+                                    <span>·</span>
+                                    <span className="text-indigo-400">{syllabusCount} Mod</span>
+                                  </div>
+                                  <span className="text-indigo-400 font-sans font-bold text-xs flex items-center gap-1 group-hover:translate-x-0.5 transition-transform">
+                                    Workspace <ChevronRight size={13} />
+                                  </span>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Proposed Courses Section (Positioned BELOW My Teaching Courses, compact uniform cards — Item 7) */}
+                    {proposedCourses.length > 0 && (
+                      <div
+                        data-pending-proposals-section="true"
+                        className="space-y-3 p-4 sm:p-5 rounded-2xl bg-amber-500/[0.03] border border-amber-500/20 text-left"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <Clock size={14} className="text-amber-400 shrink-0" />
+                            <h4 className="text-xs font-bold text-amber-300 uppercase tracking-wider">
+                              Pending Course Proposals ({proposedCourses.length})
+                            </h4>
+                          </div>
+                          <span className="text-[10px] font-mono text-white/45">
+                            Awaiting administrator review
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5 items-stretch">
                           {proposedCourses.map((req) => (
                             <div
                               key={req.id}
+                              data-pending-proposal-card="true"
                               onClick={() => {
                                 setSelectedCourseId(req.id);
                                 setSelectedCourseSubTab("info");
                               }}
-                              className="p-4 rounded-2xl bg-[#08080c] border border-amber-500/25 hover:border-amber-400/50 transition-all flex flex-col justify-between gap-3 cursor-pointer group"
+                              className="p-3.5 rounded-2xl bg-[#08080c] border border-amber-500/20 hover:border-amber-400/45 transition-all flex flex-col justify-between gap-3 cursor-pointer group h-full"
                             >
-                              <div className="space-y-3">
-                                <CourseCoverImage
-                                  src={req.image}
-                                  alt={req.title}
-                                  aspectClass="aspect-[16/10]"
-                                  roundedClass="rounded-xl"
-                                >
-                                  <span className="absolute top-2.5 left-2.5 z-10 text-[9px] font-mono px-2 py-0.5 rounded-full bg-black/80 text-amber-300 border border-amber-500/30 font-bold uppercase">
-                                    {req.code || "PROPOSAL"}
-                                  </span>
-                                  <span className="absolute top-2.5 right-2.5 z-10 text-[9px] font-mono px-2 py-0.5 rounded-full bg-amber-500/90 text-black font-bold">
-                                    Pending Review
-                                  </span>
-                                </CourseCoverImage>
-
-                                <div>
-                                  <h5 className="text-sm font-bold text-white group-hover:text-amber-200 line-clamp-1">
+                              <div className="flex items-start gap-3">
+                                <div className="w-20 h-14 rounded-xl overflow-hidden shrink-0 border border-white/10">
+                                  <CourseCoverImage
+                                    src={req.image}
+                                    alt={req.title}
+                                    aspectClass="h-14 w-20"
+                                    roundedClass="rounded-xl"
+                                  />
+                                </div>
+                                <div className="min-w-0 flex-1 space-y-1">
+                                  <div className="flex items-center justify-between gap-1.5">
+                                    <span className="text-[10px] font-mono text-amber-300/90 font-bold truncate">
+                                      {req.code || "PROPOSAL"}
+                                    </span>
+                                    <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 font-bold shrink-0">
+                                      Pending Review
+                                    </span>
+                                  </div>
+                                  <h5 dir="auto" className="text-xs font-bold text-white group-hover:text-amber-200 line-clamp-1">
                                     {req.title}
                                   </h5>
-                                  <div className="flex flex-wrap items-center gap-3 text-[11px] font-mono text-white/50 mt-1.5">
-                                    <span>Price: <strong className="text-white">{req.price || "$199"}</strong></span>
-                                    <span>Sessions: <strong className="text-white">{req.sessionsCount || 16}</strong></span>
-                                    <span>Syllabus: <strong className="text-indigo-400">{Array.isArray(req.syllabus) ? req.syllabus.length : 0}</strong></span>
+                                  <div className="flex items-center gap-2 text-[10px] font-mono text-white/45 truncate">
+                                    <span>{req.price || "Free"}</span>
+                                    <span>·</span>
+                                    <span>{req.sessionsCount || 16} Sess</span>
+                                    <span>·</span>
+                                    <span className="text-indigo-300">
+                                      {Array.isArray(req.syllabus) ? req.syllabus.length : 0} Mod
+                                    </span>
                                   </div>
                                 </div>
                               </div>
 
-                              <div className="flex items-center justify-between gap-2 pt-2.5 border-t border-white/[0.06]" onClick={(e) => e.stopPropagation()}>
+                              <div
+                                className="flex items-center justify-between gap-2 pt-2 border-t border-white/[0.05]"
+                                onClick={(e) => e.stopPropagation()}
+                              >
                                 <div className="flex items-center gap-1.5">
                                   <button
                                     type="button"
                                     onClick={(e) => handleOpenEditProposal(req, e)}
-                                    className="px-2.5 py-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.12] border border-white/10 text-white/80 hover:text-white text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                                    className="px-2 py-1 rounded-lg bg-white/[0.05] hover:bg-white/[0.12] border border-white/10 text-white/80 hover:text-white text-[10px] font-bold flex items-center gap-1 cursor-pointer"
                                   >
-                                    <Edit3 size={11} />
+                                    <Edit3 size={10} />
                                     <span>Edit</span>
                                   </button>
                                   <button
                                     type="button"
                                     onClick={() => setProposalToDelete(req)}
-                                    className="px-2.5 py-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/25 text-rose-400 text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                                    className="px-2 py-1 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/25 text-rose-400 text-[10px] font-bold flex items-center gap-1 cursor-pointer"
                                   >
-                                    <Trash2 size={11} />
+                                    <Trash2 size={10} />
                                     <span>Delete</span>
                                   </button>
                                 </div>
@@ -3686,100 +3789,15 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
                                     setSelectedCourseId(req.id);
                                     setSelectedCourseSubTab("info");
                                   }}
-                                  className="text-amber-300 text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                                  className="text-amber-300 hover:text-amber-200 text-[11px] font-bold flex items-center gap-0.5 cursor-pointer"
                                 >
-                                  Open <ChevronRight size={12} />
+                                  <span>Open</span>
+                                  <ChevronRight size={12} />
                                 </button>
                               </div>
                             </div>
                           ))}
                         </div>
-                      </div>
-                    )}
-
-                    {/* Approved / Active Teaching Courses */}
-                    {courses.length === 0 ? (
-                      <div className="p-12 text-center rounded-2xl bg-white/[0.02] border border-white/[0.06] text-white/40 text-xs font-mono">
-                        No approved courses have been assigned to your account yet. You can propose a new course above.
-                      </div>
-                    ) : (
-                      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 items-stretch">
-                        {courses.map((course: any) => {
-                          const courseStuCount = students.filter(
-                            (s: any) => String(s.courseId) === String(course.id) || s.courseTitle === course.title
-                          ).length || course.studentsCount || 0;
-                          const courseSessCount = sessions.filter(
-                            (sess: any) => String(sess.courseId) === String(course.id) || sess.courseTitle === course.title
-                          ).length;
-                          const syllabusCount = Array.isArray(course.syllabus) ? course.syllabus.length : 0;
-
-                          return (
-                            <div
-                              key={course.id}
-                              onClick={() => {
-                                setSelectedCourseId(course.id);
-                                setSelectedCourseSubTab("info");
-                              }}
-                              className="p-5 rounded-3xl bg-[#08080c] border border-white/[0.06] backdrop-blur-md flex flex-col justify-between gap-4 hover:border-indigo-500/40 transition-all text-left cursor-pointer group h-full"
-                            >
-                              <div className="space-y-3.5">
-                                <CourseCoverImage
-                                  src={course.image}
-                                  alt={course.title}
-                                  aspectClass="aspect-[16/10]"
-                                  roundedClass="rounded-2xl"
-                                >
-                                  <span className="absolute top-2.5 left-2.5 z-10 text-[9px] font-mono uppercase px-2 py-0.5 rounded-full bg-black/80 text-indigo-300 border border-white/10 font-bold">
-                                    {course.code}
-                                  </span>
-                                  <span className="absolute top-2.5 right-2.5 z-10 text-[9px] font-mono uppercase px-2 py-0.5 rounded-full bg-emerald-500/90 text-black font-bold">
-                                    {course.status || "Approved"}
-                                  </span>
-                                  {course.pendingSyllabusRevision && (
-                                    <span className="absolute bottom-2.5 left-2.5 z-10 text-[9px] font-mono px-2 py-0.5 rounded-md bg-amber-500/90 text-black font-bold">
-                                      Syllabus Update Pending
-                                    </span>
-                                  )}
-                                </CourseCoverImage>
-
-                                <div>
-                                  <h4 className="text-sm font-bold text-white group-hover:text-indigo-300 transition-colors line-clamp-1">
-                                    {course.title}
-                                  </h4>
-                                  <p className="text-[11px] text-white/45 line-clamp-2 mt-1">
-                                    {course.shortDescription || course.description || "Manage course curriculum, sessions, resources, and students."}
-                                  </p>
-                                </div>
-
-                                <div className="space-y-1.5">
-                                  <div className="flex justify-between text-[11px] font-mono text-white/50">
-                                    <span>Curriculum Progress</span>
-                                    <span className="text-white">{course.progress || 0}%</span>
-                                  </div>
-                                  <div className="w-full h-1.5 rounded-full bg-white/5 overflow-hidden">
-                                    <div
-                                      className="h-full bg-gradient-to-r from-indigo-500 to-emerald-400 rounded-full transition-all"
-                                      style={{ width: `${course.progress || 0}%` }}
-                                    />
-                                  </div>
-                                </div>
-                              </div>
-
-                              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-white/50 pt-3 border-t border-white/[0.05]">
-                                <div className="flex items-center gap-2">
-                                  <span>{courseStuCount} Students</span>
-                                  <span>·</span>
-                                  <span>{courseSessCount} Sessions</span>
-                                  <span>·</span>
-                                  <span className="text-indigo-400">{syllabusCount} Mod</span>
-                                </div>
-                                <span className="text-indigo-400 font-sans font-bold text-xs flex items-center gap-1 group-hover:translate-x-0.5 transition-transform">
-                                  Workspace <ChevronRight size={13} />
-                                </span>
-                              </div>
-                            </div>
-                          );
-                        })}
                       </div>
                     )}
 
@@ -6127,10 +6145,10 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
 
                 {/* INLINE COURSE SYLLABUS BUILDER (REQUIRED *) */}
                 <div className="p-4 rounded-2xl bg-indigo-500/[0.03] border border-indigo-500/20 space-y-3">
-                  <div className="flex items-center justify-between">
-                    <div>
+                  <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-3">
+                    <div className="min-w-0 flex-1">
                       <h4 className="text-xs font-bold text-white flex items-center gap-1.5">
-                        <BookOpen size={14} className="text-indigo-400" />
+                        <BookOpen size={14} className="text-indigo-400 shrink-0" />
                         <span>Course Syllabus Modules (Required *)</span>
                       </h4>
                       <p className="text-[10px] text-zinc-400 mt-0.5">
@@ -6139,10 +6157,11 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
                     </div>
                     <button
                       type="button"
+                      data-advanced-editor-btn="true"
                       onClick={() => setShowCourseSyllabusModal(true)}
-                      className="px-3 py-1.5 rounded-xl bg-indigo-600/20 hover:bg-indigo-600/30 border border-indigo-500/40 text-indigo-300 hover:text-white text-[11px] font-bold transition-all cursor-pointer"
+                      className="whitespace-nowrap shrink-0 px-3.5 py-1.5 rounded-xl bg-indigo-600/20 hover:bg-indigo-600/30 border border-indigo-500/40 text-indigo-300 hover:text-white text-[11px] font-bold transition-all cursor-pointer inline-flex items-center gap-1.5"
                     >
-                      Advanced Editor ({courseRequestForm.syllabus.length})
+                      <span>Advanced Editor ({courseRequestForm.syllabus.length})</span>
                     </button>
                   </div>
 

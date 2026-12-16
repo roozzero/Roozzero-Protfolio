@@ -436,6 +436,7 @@ export default function AdminDashboard({ onLogout, onGoHome }: AdminDashboardPro
       window.dispatchEvent(new CustomEvent("courses_updated"));
     } catch (err: any) {
       dispatchAlert(err?.message || "Failed to approve enrollment.");
+      throw err;
     }
   };
 
@@ -447,6 +448,7 @@ export default function AdminDashboard({ onLogout, onGoHome }: AdminDashboardPro
       window.dispatchEvent(new CustomEvent("courses_updated"));
     } catch (err: any) {
       dispatchAlert(err?.message || "Failed to reject enrollment.");
+      throw err;
     }
   };
 

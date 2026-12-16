@@ -5,14 +5,21 @@ import {
   RefreshCw,
   Paperclip,
   Download,
+  Eye,
   Users,
   ExternalLink,
   AlertCircle,
   CheckCircle2,
   Award,
-  Clock
+  Clock,
+  FileText
 } from "lucide-react";
-import { teacherApi, downloadProtectedFile } from "../../lib/api";
+import {
+  teacherApi,
+  downloadProtectedFile,
+  fetchProtectedFileForPreview,
+  ProtectedFilePreviewResult
+} from "../../lib/api";
 
 interface AssignmentSubmissionsModalProps {
   assignment: any | null;
@@ -38,6 +45,47 @@ export default function AssignmentSubmissionsModal({
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saveSuccess, setSaveSuccess] = useState<string | null>(null);
   const [showDiscardConfirm, setShowDiscardConfirm] = useState(false);
+  const [previewState, setPreviewState] = useState<{
+    isOpen: boolean;
+    isLoading: boolean;
+    error: string | null;
+    fileName: string;
+    sourceUrl: string;
+    result: ProtectedFilePreviewResult | null;
+  }>({
+    isOpen: false,
+    isLoading: false,
+    error: null,
+    fileName: "",
+    sourceUrl: "",
+    result: null
+  });
+  const activeBlobUrlRef = useRef<string | null>(null);
+
+  const revokePreviewBlob = () => {
+    if (activeBlobUrlRef.current) {
+      URL.revokeObjectURL(activeBlobUrlRef.current);
+      activeBlobUrlRef.current = null;
+    }
+  };
+
+  const closeFilePreview = () => {
+    revokePreviewBlob();
+    setPreviewState({
+      isOpen: false,
+      isLoading: false,
+      error: null,
+      fileName: "",
+      sourceUrl: "",
+      result: null
+    });
+  };
+
+  useEffect(() => {
+    return () => {
+      revokePreviewBlob();
+    };
+  }, []);
 
   const assignmentId = assignment?.id ? String(assignment.id) : null;
 
@@ -81,6 +129,7 @@ export default function AssignmentSubmissionsModal({
       setData(null);
       setSelectedRow(null);
       setShowDiscardConfirm(false);
+      closeFilePreview();
       return;
     }
     loadSubmissions(assignmentId);
@@ -109,7 +158,9 @@ export default function AssignmentSubmissionsModal({
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
-        if (showDiscardConfirm) {
+        if (previewState.isOpen) {
+          closeFilePreview();
+        } else if (showDiscardConfirm) {
           setShowDiscardConfirm(false);
         } else {
           requestCloseRef.current();
@@ -118,7 +169,7 @@ export default function AssignmentSubmissionsModal({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [assignmentId, showDiscardConfirm]);
+  }, [assignmentId, showDiscardConfirm, previewState.isOpen]);
 
   const handleDownload = async (url?: string | null, fileName?: string) => {
     if (!url) return;
@@ -126,6 +177,46 @@ export default function AssignmentSubmissionsModal({
       await downloadProtectedFile(url, fileName || "attachment");
     } catch (err: any) {
       onNotify?.(err?.message || "Failed to download file.", "error");
+    }
+  };
+
+  const handlePreviewFile = async (url?: string | null, fileName?: string) => {
+    if (!url) return;
+    if (/^https?:\/\//i.test(url)) {
+      window.open(url, "_blank", "noopener,noreferrer");
+      return;
+    }
+    revokePreviewBlob();
+    setPreviewState({
+      isOpen: true,
+      isLoading: true,
+      error: null,
+      fileName: fileName || "Attachment",
+      sourceUrl: url,
+      result: null
+    });
+    try {
+      const result = await fetchProtectedFileForPreview(url, fileName || "Attachment");
+      if (result.blobUrl) {
+        activeBlobUrlRef.current = result.blobUrl;
+      }
+      setPreviewState({
+        isOpen: true,
+        isLoading: false,
+        error: null,
+        fileName: result.fileName || fileName || "Attachment",
+        sourceUrl: url,
+        result
+      });
+    } catch (err: any) {
+      setPreviewState({
+        isOpen: true,
+        isLoading: false,
+        error: err?.message || "Failed to open file preview.",
+        fileName: fileName || "Attachment",
+        sourceUrl: url,
+        result: null
+      });
     }
   };
 
@@ -240,6 +331,117 @@ export default function AssignmentSubmissionsModal({
               </div>
             )}
 
+            {/* Authenticated Attachment Preview Overlay (Item 8) */}
+            {previewState.isOpen && (
+              <div
+                data-file-preview-modal="true"
+                className="absolute inset-0 z-40 bg-black/85 backdrop-blur-md flex items-center justify-center p-4"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (e.target === e.currentTarget) closeFilePreview();
+                }}
+              >
+                <div
+                  className="w-full max-w-4xl max-h-[86vh] bg-[#0b0d14] border border-white/15 rounded-2xl shadow-2xl flex flex-col overflow-hidden"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <div className="px-4 py-3 border-b border-white/[0.08] flex items-center justify-between gap-3 bg-white/[0.02]">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <FileText size={15} className="text-indigo-400 shrink-0" />
+                      <span dir="auto" className="text-xs font-bold text-white truncate">
+                        {previewState.fileName}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      {previewState.sourceUrl && (
+                        <button
+                          type="button"
+                          onClick={() => handleDownload(previewState.sourceUrl, previewState.fileName)}
+                          className="px-3 py-1.5 rounded-lg bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/30 text-indigo-300 text-[11px] font-bold flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Download size={12} />
+                          <span>Download</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={closeFilePreview}
+                        aria-label="Close file preview"
+                        className="p-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-white/70 hover:text-white cursor-pointer"
+                      >
+                        <X size={15} />
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex-1 overflow-auto p-4 bg-[#06070b] flex items-center justify-center min-h-[260px]">
+                    {previewState.isLoading ? (
+                      <div className="flex flex-col items-center gap-2.5 text-white/55 text-xs font-mono py-12">
+                        <RefreshCw size={20} className="animate-spin text-indigo-400" />
+                        <span>Loading attachment preview...</span>
+                      </div>
+                    ) : previewState.error ? (
+                      <div className="text-center space-y-3 py-8 max-w-md">
+                        <AlertCircle size={24} className="mx-auto text-rose-400" />
+                        <p className="text-xs text-rose-300">{previewState.error}</p>
+                        {previewState.sourceUrl && (
+                          <button
+                            type="button"
+                            onClick={() => handleDownload(previewState.sourceUrl, previewState.fileName)}
+                            className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold cursor-pointer inline-flex items-center gap-1.5"
+                          >
+                            <Download size={13} />
+                            <span>Download File Instead</span>
+                          </button>
+                        )}
+                      </div>
+                    ) : previewState.result?.previewKind === "image" && previewState.result.blobUrl ? (
+                      <img
+                        src={previewState.result.blobUrl}
+                        alt={previewState.fileName}
+                        className="max-h-[68vh] max-w-full object-contain rounded-xl border border-white/10"
+                      />
+                    ) : previewState.result?.previewKind === "pdf" && previewState.result.blobUrl ? (
+                      <iframe
+                        src={previewState.result.blobUrl}
+                        title={previewState.fileName}
+                        className="w-full h-[68vh] rounded-xl border border-white/10 bg-white"
+                      />
+                    ) : previewState.result?.previewKind === "text" ? (
+                      <pre
+                        dir="auto"
+                        className="w-full max-h-[68vh] overflow-auto p-4 rounded-xl bg-black/60 border border-white/10 text-xs font-mono text-white/90 whitespace-pre-wrap break-words text-left"
+                      >
+                        {previewState.result.textContent || "(Empty text file)"}
+                      </pre>
+                    ) : (
+                      <div className="text-center space-y-3 py-10 max-w-md">
+                        <Paperclip size={26} className="mx-auto text-indigo-400" />
+                        <div className="space-y-1">
+                          <p className="text-xs font-bold text-white">
+                            Inline browser preview is not available for this file format.
+                          </p>
+                          <p className="text-[11px] text-white/50">
+                            Download &ldquo;{previewState.fileName}&rdquo; to open it locally on your computer.
+                          </p>
+                        </div>
+                        {previewState.sourceUrl && (
+                          <button
+                            type="button"
+                            onClick={() => handleDownload(previewState.sourceUrl, previewState.fileName)}
+                            className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold cursor-pointer inline-flex items-center gap-1.5"
+                          >
+                            <Download size={13} />
+                            <span>Download File</span>
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+
             {/* Modal Header */}
             <div className="px-6 py-4 border-b border-white/[0.08] flex items-start justify-between gap-4 bg-white/[0.01]">
               <div className="space-y-1 min-w-0">
@@ -312,16 +514,29 @@ export default function AssignmentSubmissionsModal({
                           <div className="flex flex-wrap items-center gap-2 pt-1">
                             <span className="text-[10px] font-mono uppercase text-white/45">Reference Files:</span>
                             {data.assignment.attachments.map((att: any) => (
-                              <button
+                              <div
                                 key={att.id}
-                                type="button"
-                                onClick={() => handleDownload(att.downloadUrl || att.fileUrl, att.fileName)}
-                                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/[0.05] hover:bg-indigo-500/15 border border-white/10 text-[11px] font-sans text-cyan-300 cursor-pointer"
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/[0.05] border border-white/10 text-[11px] font-sans text-cyan-300"
                               >
-                                <Paperclip size={11} />
-                                <span dir="auto">{att.fileName}</span>
-                                <Download size={11} />
-                              </button>
+                                <Paperclip size={11} className="shrink-0" />
+                                <span dir="auto" className="max-w-[180px] truncate">{att.fileName}</span>
+                                <button
+                                  type="button"
+                                  onClick={() => handlePreviewFile(att.downloadUrl || att.fileUrl, att.fileName)}
+                                  className="p-1 rounded hover:bg-white/10 text-indigo-300 cursor-pointer"
+                                  title="Open / Preview file"
+                                >
+                                  <Eye size={11} />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDownload(att.downloadUrl || att.fileUrl, att.fileName)}
+                                  className="p-1 rounded hover:bg-white/10 text-cyan-300 cursor-pointer"
+                                  title="Download file"
+                                >
+                                  <Download size={11} />
+                                </button>
+                              </div>
                             ))}
                           </div>
                         )}
@@ -447,8 +662,8 @@ export default function AssignmentSubmissionsModal({
                           {/* Submitted File & GitHub Link & Notes */}
                           <div className="space-y-2.5 text-xs">
                             {selectedRow.submittedFileUrl && (
-                              <div className="p-3 rounded-xl bg-black/30 border border-white/[0.06] flex items-center justify-between gap-3">
-                                <div className="min-w-0">
+                              <div className="p-3 rounded-xl bg-black/30 border border-white/[0.06] flex flex-wrap items-center justify-between gap-3">
+                                <div className="min-w-0 flex-1">
                                   <span className="text-[10px] font-mono uppercase text-white/40 block">
                                     Submitted File
                                   </span>
@@ -456,16 +671,29 @@ export default function AssignmentSubmissionsModal({
                                     {selectedRow.submittedFileName || "Student Submission"}
                                   </span>
                                 </div>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    handleDownload(selectedRow.submittedFileUrl, selectedRow.submittedFileName)
-                                  }
-                                  className="px-3 py-1.5 rounded-lg bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/30 text-indigo-300 text-[11px] font-bold flex items-center gap-1.5 cursor-pointer shrink-0"
-                                >
-                                  <Download size={12} />
-                                  <span>Download</span>
-                                </button>
+                                <div className="flex items-center gap-2 shrink-0">
+                                  <button
+                                    type="button"
+                                    data-open-submission-file="true"
+                                    onClick={() =>
+                                      handlePreviewFile(selectedRow.submittedFileUrl, selectedRow.submittedFileName)
+                                    }
+                                    className="px-3 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] border border-white/15 text-white text-[11px] font-bold flex items-center gap-1.5 cursor-pointer"
+                                  >
+                                    <Eye size={12} />
+                                    <span>Open</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleDownload(selectedRow.submittedFileUrl, selectedRow.submittedFileName)
+                                    }
+                                    className="px-3 py-1.5 rounded-lg bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/30 text-indigo-300 text-[11px] font-bold flex items-center gap-1.5 cursor-pointer"
+                                  >
+                                    <Download size={12} />
+                                    <span>Download</span>
+                                  </button>
+                                </div>
                               </div>
                             )}
 
@@ -500,8 +728,21 @@ export default function AssignmentSubmissionsModal({
                             )}
                           </div>
 
-                          {/* Grading Form */}
-                          <form onSubmit={handleSaveGrade} className="pt-3 border-t border-white/[0.06] space-y-3">
+                          {/* Grading Form (Redesigned Compact Card without native number spinners — Item 9) */}
+                          <form
+                            onSubmit={handleSaveGrade}
+                            className="p-4 rounded-2xl bg-black/25 border border-white/[0.08] space-y-3.5"
+                          >
+                            <div className="flex items-center justify-between gap-2 pb-2 border-b border-white/[0.05]">
+                              <h5 className="text-[11px] font-bold uppercase tracking-wider text-white/70 flex items-center gap-1.5">
+                                <Award size={13} className="text-emerald-400" />
+                                <span>Evaluation &amp; Grading</span>
+                              </h5>
+                              <span className="text-[10px] font-mono text-white/45">
+                                Scale: 0 – {data.assignment?.maxPoints || 100} pts
+                              </span>
+                            </div>
+
                             {saveError && (
                               <div className="p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/25 text-rose-300 text-xs flex items-center gap-2">
                                 <AlertCircle size={14} className="shrink-0" />
@@ -515,42 +756,57 @@ export default function AssignmentSubmissionsModal({
                               </div>
                             )}
 
-                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                              <div className="sm:col-span-1 space-y-1">
-                                <label className="text-[10px] font-mono uppercase text-white/50 block">
-                                  Grade (0 – {data.assignment?.maxPoints || 100})
+                            <div className="grid grid-cols-1 sm:grid-cols-12 gap-3.5 items-start">
+                              <div className="sm:col-span-4 space-y-1.5">
+                                <label className="text-[10px] font-mono uppercase tracking-wider text-white/50 font-bold block">
+                                  Grade
                                 </label>
-                                <input
-                                  type="number"
-                                  min={0}
-                                  max={data.assignment?.maxPoints || 100}
-                                  step="any"
-                                  required
-                                  value={gradeValue}
-                                  onChange={(e) => setGradeValue(e.target.value)}
-                                  className="w-full bg-black/40 border border-white/10 rounded-xl px-3 py-2 text-xs text-white font-mono focus:outline-none focus:border-indigo-500"
-                                />
+                                <div className="relative">
+                                  <input
+                                    type="number"
+                                    inputMode="decimal"
+                                    min={0}
+                                    max={data.assignment?.maxPoints || 100}
+                                    step="any"
+                                    required
+                                    placeholder="0"
+                                    value={gradeValue}
+                                    onChange={(e) => {
+                                      setGradeValue(e.target.value);
+                                      if (saveError) setSaveError(null);
+                                      if (saveSuccess) setSaveSuccess(null);
+                                    }}
+                                    className="no-number-spinner w-full h-10 bg-[#07080d] border border-white/10 rounded-xl pl-3 pr-14 text-xs text-white font-mono font-bold placeholder-white/25 focus:outline-none focus:border-indigo-500 transition-colors"
+                                  />
+                                  <span className="absolute right-3 top-1/2 -translate-y-1/2 text-[10px] font-mono text-white/40 pointer-events-none select-none">
+                                    / {data.assignment?.maxPoints || 100}
+                                  </span>
+                                </div>
                               </div>
-                              <div className="sm:col-span-2 space-y-1">
-                                <label className="text-[10px] font-mono uppercase text-white/50 block">
+
+                              <div className="sm:col-span-8 space-y-1.5">
+                                <label className="text-[10px] font-mono uppercase tracking-wider text-white/50 font-bold block">
                                   Feedback / Evaluation Notes
                                 </label>
                                 <textarea
-                                  rows={2}
+                                  rows={3}
                                   dir="auto"
                                   value={feedbackValue}
-                                  onChange={(e) => setFeedbackValue(e.target.value)}
+                                  onChange={(e) => {
+                                    setFeedbackValue(e.target.value);
+                                    if (saveSuccess) setSaveSuccess(null);
+                                  }}
                                   placeholder="Provide constructive feedback for the student..."
-                                  className="w-full bg-black/40 border border-white/10 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-indigo-500 resize-none"
+                                  className="w-full bg-[#07080d] border border-white/10 rounded-xl px-3 py-2 text-xs text-white placeholder-white/25 focus:outline-none focus:border-indigo-500 resize-none transition-colors leading-relaxed"
                                 />
                               </div>
                             </div>
 
-                            <div className="flex justify-end">
+                            <div className="flex items-center justify-end pt-1">
                               <button
                                 type="submit"
                                 disabled={isSaving}
-                                className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-black text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                                className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-black text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50 shadow-md shadow-emerald-500/15 transition-all"
                               >
                                 <Award size={13} />
                                 <span>{isSaving ? "Saving Grade..." : "Save Grade & Feedback"}</span>

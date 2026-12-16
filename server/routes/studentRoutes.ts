@@ -1,7 +1,7 @@
 import { Router, Request, Response } from "express";
 import crypto from "crypto";
 import path from "path";
-import { query } from "../db/pool";
+import { query, getDbPool } from "../db/pool";
 import { requireAuth, requireRole } from "../middleware/auth";
 import { uploadSubmission, uploadProfile, uploadTicketAttachment, handleUpload, cleanupUploadedFiles, formatBytesLabel } from "../middleware/upload";
 import { evaluateSessionAvailability } from "../utils/sessionWindow";
@@ -548,6 +548,31 @@ router.get("/sessions/:id/join", async (req: Request, res: Response) => {
   }
 });
 
+function parseDueDateEndMs(dueDateVal: any): number | null {
+  if (!dueDateVal) return null;
+  if (dueDateVal instanceof Date) {
+    if (Number.isNaN(dueDateVal.getTime())) return null;
+    const dateStr = dueDateVal.toISOString().split("T")[0];
+    return new Date(`${dateStr}T23:59:59.999Z`).getTime();
+  }
+  const raw = String(dueDateVal).trim();
+  if (!raw) return null;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) {
+    return new Date(`${raw}T23:59:59.999Z`).getTime();
+  }
+  const dateOnly = raw.split("T")[0].split(" ")[0];
+  if (/^\d{4}-\d{2}-\d{2}$/.test(dateOnly) && !raw.includes(":")) {
+    return new Date(`${dateOnly}T23:59:59.999Z`).getTime();
+  }
+  const parsed = new Date(raw).getTime();
+  return Number.isNaN(parsed) ? null : parsed;
+}
+
+function isAssignmentDeadlinePassed(dueDateVal: any): boolean {
+  const endMs = parseDueDateEndMs(dueDateVal);
+  return endMs !== null && Date.now() > endMs;
+}
+
 // -------------------------------------------------------------
 // GET /api/student/assignments
 // -------------------------------------------------------------
@@ -559,7 +584,8 @@ router.get("/assignments", async (req: Request, res: Response) => {
              a.attachment_url, a.attachment_name,
              c.title as course_title,
               sub.id as submission_id, sub.submitted_at, sub.github_url, sub.notes, sub.status as submission_status, sub.grade, sub.feedback,
-              sub.submitted_file_name, sub.submitted_file_path, sub.corrected_file_name, sub.corrected_file_path
+              sub.submitted_file_name, sub.submitted_file_path, sub.submitted_file_size, sub.submitted_file_type,
+              sub.corrected_file_name, sub.corrected_file_path
        FROM assignments a
        INNER JOIN enrollments e ON a.course_id = e.course_id
        INNER JOIN courses c ON a.course_id = c.id
@@ -598,38 +624,58 @@ router.get("/assignments", async (req: Request, res: Response) => {
       }
     }
 
-    const formatted = assignments.map(a => ({
-      id: a.id,
-      courseId: a.course_id,
-      courseTitle: a.course_title,
-      title: a.title,
-      description: a.description || "",
-      instructions: a.instructions || "",
-      startDate: a.start_date ? (a.start_date instanceof Date ? a.start_date.toISOString().split("T")[0] : String(a.start_date).split("T")[0]) : "",
-      publishDate: a.publish_date ? (a.publish_date instanceof Date ? a.publish_date.toISOString().split("T")[0] : String(a.publish_date).split("T")[0]) : "",
-      dueDate: a.due_date ? (a.due_date instanceof Date ? a.due_date.toISOString().split("T")[0] : String(a.due_date).split("T")[0]) : "",
-      maxPoints: a.max_points,
-      submissionType: a.submission_type || "File & Link",
-      status: a.status,
-      attachmentUrl: a.attachment_url || null,
-      attachmentName: a.attachment_name ? repairMojibakeFilename(a.attachment_name) : null,
-      attachments: filesByAssignment[String(a.id)] || [],
-      mySubmission: a.submission_id ? {
-        id: a.submission_id,
-        submittedAt: a.submitted_at,
-        githubUrl: a.github_url,
-        notes: a.notes || "",
-        status: a.submission_status,
-        grade: a.grade,
-        feedback: a.feedback,
-        fileName: a.submitted_file_name ? repairMojibakeFilename(a.submitted_file_name) : null,
-        filePath: a.submitted_file_path,
-        submittedFileUrl: a.submitted_file_path ? `/api/files/submissions/${a.submission_id}` : null,
-        correctedFileName: a.corrected_file_name ? repairMojibakeFilename(a.corrected_file_name) : null,
-        correctedFilePath: a.corrected_file_path,
-        correctedFileUrl: a.corrected_file_path ? `/api/files/submissions/${a.submission_id}?type=corrected` : null
-      } : null
-    }));
+    const formatted = assignments.map(a => {
+      const deadlinePassed = isAssignmentDeadlinePassed(a.due_date);
+      const hasSub = Boolean(a.submission_id);
+      const isGraded = hasSub && (a.submission_status === "Graded" || (a.grade !== null && a.grade !== undefined));
+      const canEdit = hasSub && !isGraded && !deadlinePassed;
+      const editLockReason = !hasSub
+        ? null
+        : isGraded
+        ? "This assignment has already been graded. Editing is no longer available."
+        : deadlinePassed
+        ? "The assignment deadline has passed. Editing is no longer available."
+        : null;
+
+      return {
+        id: a.id,
+        courseId: a.course_id,
+        courseTitle: a.course_title,
+        title: a.title,
+        description: a.description || "",
+        instructions: a.instructions || "",
+        startDate: a.start_date ? (a.start_date instanceof Date ? a.start_date.toISOString().split("T")[0] : String(a.start_date).split("T")[0]) : "",
+        publishDate: a.publish_date ? (a.publish_date instanceof Date ? a.publish_date.toISOString().split("T")[0] : String(a.publish_date).split("T")[0]) : "",
+        dueDate: a.due_date ? (a.due_date instanceof Date ? a.due_date.toISOString().split("T")[0] : String(a.due_date).split("T")[0]) : "",
+        isDeadlinePassed: deadlinePassed,
+        maxPoints: a.max_points,
+        submissionType: a.submission_type || "File & Link",
+        status: a.status,
+        attachmentUrl: a.attachment_url || null,
+        attachmentName: a.attachment_name ? repairMojibakeFilename(a.attachment_name) : null,
+        attachments: filesByAssignment[String(a.id)] || [],
+        mySubmission: hasSub ? {
+          id: a.submission_id,
+          submittedAt: a.submitted_at,
+          githubUrl: a.github_url,
+          notes: a.notes || "",
+          status: a.submission_status,
+          grade: a.grade,
+          feedback: a.feedback,
+          isGraded,
+          canEdit,
+          editLockReason,
+          fileName: a.submitted_file_name ? repairMojibakeFilename(a.submitted_file_name) : null,
+          fileSize: a.submitted_file_size || null,
+          fileType: a.submitted_file_type || null,
+          filePath: a.submitted_file_path,
+          submittedFileUrl: a.submitted_file_path ? `/api/files/submissions/${a.submission_id}` : null,
+          correctedFileName: a.corrected_file_name ? repairMojibakeFilename(a.corrected_file_name) : null,
+          correctedFilePath: a.corrected_file_path,
+          correctedFileUrl: a.corrected_file_path ? `/api/files/submissions/${a.submission_id}?type=corrected` : null
+        } : null
+      };
+    });
 
     return res.json({ success: true, data: formatted });
   } catch (err: any) {
@@ -695,77 +741,185 @@ async function verifyStudentSubmissionEligibility(req: Request, res: Response, n
 }
 
 router.post("/assignments/:id/submit", verifyStudentSubmissionEligibility, handleUpload(uploadSubmission.single("file")), async (req: Request, res: Response) => {
+  const file = req.file;
   try {
     const assignmentId = req.params.id;
     const studentId = req.user!.id; // Authoritative identity from session
-    const { githubUrl, notes } = req.body;
+    const cleanGithubUrl = typeof req.body?.githubUrl === "string" ? req.body.githubUrl.trim() : "";
+    const cleanNotes = typeof req.body?.notes === "string" ? req.body.notes.trim() : "";
+    const clearFile = req.body?.clearFile === "true" || req.body?.clearFile === "1";
     const assignment = (req as any).verifiedAssignment;
 
-    // Evaluate deadline rules
-    const isLate = assignment.due_date && new Date(assignment.due_date) < new Date();
-    const submissionStatus = isLate ? "Late" : "Submitted";
+    const deadlinePassed = isAssignmentDeadlinePassed(assignment.due_date);
 
     const [existingSubs]: [any[], any] = await query(
-      "SELECT id FROM assignment_submissions WHERE assignment_id = ? AND student_id = ? LIMIT 1",
+      `SELECT id, status, grade, submitted_file_name, submitted_file_path, submitted_file_size, submitted_file_type
+       FROM assignment_submissions
+       WHERE assignment_id = ? AND student_id = ?
+       LIMIT 1`,
       [assignmentId, studentId]
     );
-    const subId = existingSubs.length > 0 ? existingSubs[0].id : `sub-${crypto.randomBytes(8).toString("hex")}`;
-    const file = req.file;
 
-    // Insert or update submission
     if (existingSubs.length > 0) {
-      await query(`
-        UPDATE assignment_submissions
-        SET github_url = ?,
-            notes = ?,
-            status = ?,
-            submitted_file_name = COALESCE(?, submitted_file_name),
-            submitted_file_path = COALESCE(?, submitted_file_path),
-            submitted_file_size = COALESCE(?, submitted_file_size),
-            submitted_file_type = COALESCE(?, submitted_file_type),
-            submitted_at = NOW()
-        WHERE id = ?
-      `, [
-        githubUrl || null,
-        notes || null,
-        submissionStatus,
-        file ? file.originalname : null,
-        file ? `/uploads/submissions/${file.filename}` : null,
-        file ? `${Math.round(file.size / 1024)} KB` : null,
-        file ? file.mimetype : null,
-        subId
-      ]);
-    } else {
-      await query(`
-        INSERT INTO assignment_submissions
-        (id, assignment_id, student_id, github_url, notes, status, submitted_file_name, submitted_file_path, submitted_file_size, submitted_file_type, submitted_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())
-      `, [
+      const existingSub = existingSubs[0];
+      const isGraded = existingSub.status === "Graded" || (existingSub.grade !== null && existingSub.grade !== undefined);
+      if (isGraded) {
+        cleanupUploadedFiles(file);
+        return res.status(403).json({
+          success: false,
+          error: {
+            code: "SUBMISSION_GRADED",
+            message: "This assignment has already been graded. Editing is no longer available."
+          }
+        });
+      }
+
+      if (deadlinePassed) {
+        cleanupUploadedFiles(file);
+        return res.status(403).json({
+          success: false,
+          error: {
+            code: "DEADLINE_PASSED",
+            message: "The assignment deadline has passed. Editing is no longer available."
+          }
+        });
+      }
+
+      const nextFileName = file
+        ? repairMojibakeFilename(file.originalname)
+        : clearFile
+        ? null
+        : existingSub.submitted_file_name;
+      const nextFilePath = file
+        ? `/uploads/submissions/${file.filename}`
+        : clearFile
+        ? null
+        : existingSub.submitted_file_path;
+      const nextFileSize = file
+        ? formatBytesLabel(file.size)
+        : clearFile
+        ? null
+        : existingSub.submitted_file_size;
+      const nextFileType = file
+        ? file.mimetype
+        : clearFile
+        ? null
+        : existingSub.submitted_file_type;
+
+      if (!nextFilePath && !cleanGithubUrl && !cleanNotes) {
+        cleanupUploadedFiles(file);
+        return res.status(400).json({
+          success: false,
+          error: {
+            code: "EMPTY_SUBMISSION",
+            message: "Please attach a solution file, provide a GitHub link, or enter submission notes."
+          }
+        });
+      }
+
+      const conn = await getDbPool().getConnection();
+      try {
+        await conn.beginTransaction();
+        const [updateResult]: [any, any] = await conn.query(
+          `UPDATE assignment_submissions
+           SET github_url = ?,
+               notes = ?,
+               status = 'Submitted',
+               submitted_file_name = ?,
+               submitted_file_path = ?,
+               submitted_file_size = ?,
+               submitted_file_type = ?,
+               submitted_at = NOW()
+           WHERE id = ? AND student_id = ? AND status != 'Graded' AND grade IS NULL`,
+          [
+            cleanGithubUrl || null,
+            cleanNotes || null,
+            nextFileName,
+            nextFilePath,
+            nextFileSize,
+            nextFileType,
+            existingSub.id,
+            studentId
+          ]
+        );
+
+        if ((updateResult?.affectedRows ?? 0) === 0) {
+          await conn.rollback();
+          cleanupUploadedFiles(file);
+          return res.status(403).json({
+            success: false,
+            error: {
+              code: "SUBMISSION_GRADED",
+              message: "This assignment has already been graded. Editing is no longer available."
+            }
+          });
+        }
+
+        await conn.query(
+          `INSERT INTO submission_history (submission_id, changed_by, notes) VALUES (?, ?, ?)`,
+          [existingSub.id, studentId, "Assignment submission updated by student"]
+        );
+        await conn.commit();
+      } catch (txErr) {
+        await conn.rollback().catch(() => {});
+        throw txErr;
+      } finally {
+        conn.release();
+      }
+
+      return res.status(200).json({
+        success: true,
+        data: {
+          submissionId: existingSub.id,
+          status: "Submitted",
+          updated: true,
+          message: "Your submission has been updated successfully."
+        }
+      });
+    }
+
+    // Initial submission
+    if (!file && !cleanGithubUrl && !cleanNotes) {
+      return res.status(400).json({
+        success: false,
+        error: {
+          code: "EMPTY_SUBMISSION",
+          message: "Please attach a solution file, provide a GitHub link, or enter submission notes."
+        }
+      });
+    }
+
+    const subId = `sub-${crypto.randomBytes(8).toString("hex")}`;
+    const submissionStatus = deadlinePassed ? "Late" : "Submitted";
+
+    await query(
+      `INSERT INTO assignment_submissions
+       (id, assignment_id, student_id, github_url, notes, status, submitted_file_name, submitted_file_path, submitted_file_size, submitted_file_type, submitted_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
+      [
         subId,
         assignmentId,
         studentId,
-        githubUrl || null,
-        notes || null,
+        cleanGithubUrl || null,
+        cleanNotes || null,
         submissionStatus,
-        file ? file.originalname : null,
+        file ? repairMojibakeFilename(file.originalname) : null,
         file ? `/uploads/submissions/${file.filename}` : null,
-        file ? `${Math.round(file.size / 1024)} KB` : null,
+        file ? formatBytesLabel(file.size) : null,
         file ? file.mimetype : null
-      ]);
-    }
+      ]
+    );
 
-    // Log in submission history
-    await query(`
-      INSERT INTO submission_history (submission_id, changed_by, notes)
-      VALUES (?, ?, ?)
-    `, [subId, studentId, existingSubs.length > 0 ? "Assignment resubmitted by student" : "Assignment submitted by student"]);
+    await query(
+      `INSERT INTO submission_history (submission_id, changed_by, notes) VALUES (?, ?, ?)`,
+      [subId, studentId, "Assignment submitted by student"]
+    );
 
-    // Notify assigned teacher
     if (assignment.teacher_id) {
-      await query(`
-        INSERT INTO notifications (user_id, type, title, message)
-        VALUES (?, 'Submission', 'New Assignment Submission', ?)
-      `, [assignment.teacher_id, `${req.user!.name} submitted '${assignment.title}'`]);
+      await query(
+        `INSERT INTO notifications (user_id, type, title, message) VALUES (?, 'Submission', 'New Assignment Submission', ?)`,
+        [assignment.teacher_id, `${req.user!.name} submitted '${assignment.title}'`]
+      );
     }
 
     return res.status(201).json({
@@ -773,10 +927,12 @@ router.post("/assignments/:id/submit", verifyStudentSubmissionEligibility, handl
       data: {
         submissionId: subId,
         status: submissionStatus,
-        message: isLate ? "Assignment submitted (flagged as late)." : "Assignment submitted successfully!"
+        updated: false,
+        message: deadlinePassed ? "Assignment submitted (flagged as late)." : "Assignment submitted successfully!"
       }
     });
   } catch (err: any) {
+    cleanupUploadedFiles(file);
     console.error("[Assignment Submission Error]:", err);
     return res.status(500).json({ success: false, error: { code: "SERVER_ERROR", message: "Failed to submit assignment." } });
   }

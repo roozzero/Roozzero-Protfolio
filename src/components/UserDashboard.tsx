@@ -36,6 +36,9 @@ export interface AssignmentDetail {
   status: "Not Submitted" | "Submitted" | "Under Review" | "Graded" | "Deadline Passed";
   grade: string | null;
   published: boolean;
+  isDeadlinePassed?: boolean;
+  canEditSubmission?: boolean;
+  editLockReason?: string | null;
   files?: { name: string; size: string; type: string }[];
   instructorFiles?: { id?: string; name: string; size: string; type: string; url?: string }[];
   submittedFile?: { name: string; size: string; type: string };
@@ -1178,8 +1181,23 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
               }))
             : [];
           const hasGrade = a.mySubmission?.grade !== null && a.mySubmission?.grade !== undefined;
+          const isGraded = Boolean(a.mySubmission) && (hasGrade || a.mySubmission.status === "Graded" || a.mySubmission.isGraded === true);
+          const dueDateStr = a.dueDate || "";
+          const fallbackDeadlinePassed = dueDateStr
+            ? Date.now() > new Date(`${dueDateStr}T23:59:59.999Z`).getTime()
+            : false;
+          const isDeadlinePassed = typeof a.isDeadlinePassed === "boolean" ? a.isDeadlinePassed : fallbackDeadlinePassed;
+          const canEditSubmission = a.mySubmission
+            ? (typeof a.mySubmission.canEdit === "boolean" ? a.mySubmission.canEdit : (!isGraded && !isDeadlinePassed))
+            : false;
+          const editLockReason = a.mySubmission?.editLockReason
+            || (isGraded
+              ? "This assignment has already been graded. Editing is no longer available."
+              : isDeadlinePassed
+              ? "The assignment deadline has passed. Editing is no longer available."
+              : null);
           const mappedStatus: AssignmentDetail["status"] = a.mySubmission
-            ? hasGrade || a.mySubmission.status === "Graded"
+            ? isGraded
               ? "Graded"
               : a.mySubmission.status === "Under Review"
               ? "Under Review"
@@ -1193,11 +1211,14 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
             course: a.courseTitle || "",
             description: a.description || a.instructions || "",
             publishDate: a.publishDate || "",
-            dueDate: a.dueDate || "",
+            dueDate: dueDateStr,
             maxPoints: Number(a.maxPoints) || 100,
             status: mappedStatus,
             grade: hasGrade ? `${a.mySubmission.grade}%` : null,
             published: true,
+            isDeadlinePassed,
+            canEditSubmission,
+            editLockReason,
             instructorFiles: mappedAttachments,
             submittedFile: a.mySubmission?.fileName
               ? {
@@ -1588,6 +1609,7 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
   const [githubError, setGithubError] = useState("");
   const [uploadedFileState, setUploadedFileState] = useState<{ name: string; size: string; type: string } | null>(null);
   const [uploadedRawFile, setUploadedRawFile] = useState<File | null>(null);
+  const [clearExistingFile, setClearExistingFile] = useState(false);
   const [isSubmittingAssignment, setIsSubmittingAssignment] = useState(false);
   const [assignmentSubmitError, setAssignmentSubmitError] = useState<string | null>(null);
   const [assignmentSubmitSuccess, setAssignmentSubmitSuccess] = useState<string | null>(null);
@@ -1600,6 +1622,7 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
       if (current) {
         setUploadedFileState(current.submittedFile || null);
         setUploadedRawFile(null);
+        setClearExistingFile(false);
         setGithubUrl(current.submittedGithubUrl || "");
         setNotesText(current.submittedNotes || "");
         setGithubError("");
@@ -1915,6 +1938,9 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
   const [secCurrentPassword, setSecCurrentPassword] = useState<string>("");
   const [secNewPassword, setSecNewPassword] = useState<string>("");
   const [secConfirmPassword, setSecConfirmPassword] = useState<string>("");
+  const [secShowCurrent, setSecShowCurrent] = useState<boolean>(false);
+  const [secShowNew, setSecShowNew] = useState<boolean>(false);
+  const [secShowConfirm, setSecShowConfirm] = useState<boolean>(false);
   const [isGoogleAccount, setIsGoogleAccount] = useState<boolean>(false);
 
   const [isSavingProfile, setIsSavingProfile] = useState<boolean>(false);
@@ -5146,6 +5172,7 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                                 : `${Math.max(1, Math.round(file.size / 1024))} KB`;
                               const ext = (file.name.split(".").pop() || "FILE").toUpperCase();
                               setUploadedRawFile(file);
+                              setClearExistingFile(false);
                               setUploadedFileState({
                                 name: file.name,
                                 size: sizeStr,
@@ -5173,10 +5200,30 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                             };
 
                             const hasSubmitted =
+                              Boolean(currentAssignment.submissionId) ||
                               currentAssignment.status === "Submitted" ||
                               currentAssignment.status === "Under Review" ||
                               currentAssignment.status === "Graded";
-                            const canEditForm = currentAssignment.status === "Not Submitted" || isUnlockingResubmit;
+                            const isGraded = currentAssignment.status === "Graded" || Boolean(currentAssignment.grade);
+                            const isDeadlinePassed = Boolean(
+                              currentAssignment.isDeadlinePassed ??
+                              (currentAssignment.dueDate
+                                ? Date.now() > new Date(`${currentAssignment.dueDate}T23:59:59.999Z`).getTime()
+                                : false)
+                            );
+                            const canEditSubmitted =
+                              hasSubmitted &&
+                              !isGraded &&
+                              !isDeadlinePassed &&
+                              currentAssignment.canEditSubmission !== false;
+                            const editLockReason =
+                              currentAssignment.editLockReason ||
+                              (isGraded
+                                ? "This assignment has already been graded. Editing is no longer available."
+                                : isDeadlinePassed
+                                ? "The assignment deadline has passed. Editing is no longer available."
+                                : null);
+                            const canEditForm = !hasSubmitted || (isUnlockingResubmit && canEditSubmitted);
 
                             const handleSubmitSubmission = async (e: React.FormEvent) => {
                               e.preventDefault();
@@ -5184,12 +5231,20 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                               setAssignmentSubmitError(null);
                               setAssignmentSubmitSuccess(null);
 
+                              if (hasSubmitted && !canEditSubmitted) {
+                                const lockMsg = editLockReason || "Editing is no longer available for this assignment.";
+                                setAssignmentSubmitError(lockMsg);
+                                showCustomToast(lockMsg, "warning");
+                                return;
+                              }
+
                               if (githubUrl.trim() && !validateGitHubUrl(githubUrl)) {
                                 setGithubError("Please enter a valid GitHub repository URL (e.g., https://github.com/user/repo)");
                                 setAssignmentSubmitError("Invalid GitHub repository URL.");
                                 return;
                               }
-                              if (!uploadedRawFile && !uploadedFileState && !githubUrl.trim() && !notesText.trim()) {
+                              const hasKeptFile = Boolean(uploadedRawFile || (uploadedFileState && !clearExistingFile));
+                              if (!hasKeptFile && !githubUrl.trim() && !notesText.trim()) {
                                 setAssignmentSubmitError("Please attach a solution file, provide a GitHub link, or enter submission notes.");
                                 return;
                               }
@@ -5200,20 +5255,19 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                                 const formData = new FormData();
                                 if (uploadedRawFile) {
                                   formData.append("file", uploadedRawFile);
+                                } else if (isUnlockingResubmit && clearExistingFile) {
+                                  formData.append("clearFile", "true");
                                 }
-                                if (githubUrl.trim()) {
-                                  formData.append("githubUrl", githubUrl.trim());
-                                }
-                                if (notesText.trim()) {
-                                  formData.append("notes", notesText.trim());
-                                }
+                                formData.append("githubUrl", githubUrl.trim());
+                                formData.append("notes", notesText.trim());
 
                                 const res = await studentApi.submitAssignment(currentAssignment.id, formData);
                                 if (res.success) {
                                   setIsUnlockingResubmit(false);
                                   setUploadedRawFile(null);
+                                  setClearExistingFile(false);
                                   setAssignmentSubmitSuccess(res.data?.message || "Your submission has been saved successfully.");
-                                  showCustomToast(`Submission saved for "${currentAssignment.title}".`, "success");
+                                  showCustomToast(res.data?.message || `Submission saved for "${currentAssignment.title}".`, "success");
                                   await reloadStudentAssignments();
                                 } else {
                                   const msg = res?.message || "Failed to submit assignment.";
@@ -5224,6 +5278,7 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                                 const msg = err?.message || "Failed to submit assignment. Please try again.";
                                 setAssignmentSubmitError(msg);
                                 showCustomToast(msg, "warning");
+                                await reloadStudentAssignments();
                               } finally {
                                 setIsSubmittingAssignment(false);
                                 setIsUploading(false);
@@ -5480,18 +5535,29 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                                             </div>
                                           )}
 
-                                          {currentAssignment.status !== "Graded" && !isUnlockingResubmit && (
+                                          {canEditSubmitted && !isUnlockingResubmit && (
                                             <button
                                               type="button"
                                               onClick={() => {
+                                                setUploadedFileState(currentAssignment.submittedFile || null);
+                                                setUploadedRawFile(null);
+                                                setClearExistingFile(false);
+                                                setGithubUrl(currentAssignment.submittedGithubUrl || "");
+                                                setNotesText(currentAssignment.submittedNotes || "");
                                                 setIsUnlockingResubmit(true);
                                                 setAssignmentSubmitSuccess(null);
                                                 setAssignmentSubmitError(null);
                                               }}
-                                              className="w-full py-2.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-white font-bold text-xs transition-all cursor-pointer"
+                                              className="w-full py-2.5 rounded-xl bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/30 text-indigo-200 font-bold text-xs transition-all cursor-pointer"
                                             >
-                                              Update / Resubmit Work
+                                              Edit Submission
                                             </button>
+                                          )}
+                                          {!canEditSubmitted && editLockReason && (
+                                            <div className="p-3 rounded-xl bg-white/[0.02] border border-white/[0.08] flex items-start gap-2.5 text-[11px] text-white/65 leading-relaxed">
+                                              <Lock size={13} className="shrink-0 mt-0.5 text-amber-400" />
+                                              <span>{editLockReason}</span>
+                                            </div>
                                           )}
                                         </div>
                                       ) : (
@@ -5506,12 +5572,20 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                                       <div className="rounded-2xl border border-white/[0.06] bg-[#08080c] p-5 space-y-4 shadow-lg">
                                         <div className="flex items-center justify-between">
                                           <h3 className="text-xs font-bold uppercase tracking-widest text-white/50">
-                                            {isUnlockingResubmit ? "Update Submission" : "Submit Your Work"}
+                                            {isUnlockingResubmit ? "Edit Submission" : "Submit Your Work"}
                                           </h3>
                                           {isUnlockingResubmit && (
                                             <button
                                               type="button"
-                                              onClick={() => setIsUnlockingResubmit(false)}
+                                              onClick={() => {
+                                                setIsUnlockingResubmit(false);
+                                                setUploadedFileState(currentAssignment.submittedFile || null);
+                                                setUploadedRawFile(null);
+                                                setClearExistingFile(false);
+                                                setGithubUrl(currentAssignment.submittedGithubUrl || "");
+                                                setNotesText(currentAssignment.submittedNotes || "");
+                                                setAssignmentSubmitError(null);
+                                              }}
                                               className="text-[11px] text-white/45 hover:text-white cursor-pointer"
                                             >
                                               Cancel
@@ -5556,10 +5630,13 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                                                   onClick={() => {
                                                     setUploadedFileState(null);
                                                     setUploadedRawFile(null);
+                                                    if (isUnlockingResubmit && currentAssignment.submittedFile) {
+                                                      setClearExistingFile(true);
+                                                    }
                                                     if (assignmentFileInputRef.current) assignmentFileInputRef.current.value = "";
                                                   }}
                                                   className="p-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 cursor-pointer shrink-0"
-                                                  title="Remove selected file"
+                                                  title="Remove file"
                                                 >
                                                   <Trash2 size={13} />
                                                 </button>
@@ -7870,29 +7947,15 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
           {activeTab === "exams" && (
             <div className="space-y-6 animate-fade-in text-left">
               {/* Header */}
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-white/[0.05] pb-4">
-                <div className="space-y-1">
-                  <span className="text-[10px] text-indigo-400 font-bold uppercase tracking-wider block font-mono">Academic Assessments</span>
-                  <h2 className="font-sans text-xl sm:text-2xl font-black text-white tracking-tight flex items-center gap-2">
-                    <ClipboardList className="text-indigo-400" size={24} />
-                    <span>Examinations & Tests</span>
-                  </h2>
-                  <p className="text-xs text-white/40 max-w-2xl leading-relaxed">
-                    Access assigned course tests, monitor deadlines, take exams, and inspect scored evaluations with instructor feedback.
-                  </p>
-                </div>
-                <button
-                  onClick={() => {
-                    setIsLoadingExams(true);
-                    studentApi.getExams().then(res => {
-                      if (res.success && Array.isArray(res.data)) setExams(res.data);
-                    }).finally(() => setIsLoadingExams(false));
-                  }}
-                  className="px-4 py-2 rounded-xl bg-white/[0.02] border border-white/10 hover:bg-white/[0.05] text-xs font-bold text-white/80 transition-all flex items-center gap-2 self-start sm:self-center cursor-pointer"
-                >
-                  <RefreshCw size={13} className={isLoadingExams ? "animate-spin" : ""} />
-                  <span>Refresh Exams</span>
-                </button>
+              <div className="border-b border-white/[0.05] pb-4 space-y-1">
+                <span className="text-[10px] text-indigo-400 font-bold uppercase tracking-wider block font-mono">Academic Assessments</span>
+                <h2 className="font-sans text-xl sm:text-2xl font-black text-white tracking-tight flex items-center gap-2">
+                  <ClipboardList className="text-indigo-400" size={24} />
+                  <span>Examinations & Tests</span>
+                </h2>
+                <p className="text-xs text-white/40 max-w-2xl leading-relaxed">
+                  Access assigned course tests, monitor deadlines, take exams, and inspect scored evaluations with instructor feedback.
+                </p>
               </div>
 
               {/* Exams Listing */}
@@ -9031,96 +9094,214 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                   )}
 
                   {/* TAB 3: SECURITY & PASSWORD (Student-Only, Clean & Real) */}
-                  {settingsActiveTab === "Security" && (
-                    <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-                      <div className="lg:col-span-8 bg-[#08080c] border border-white/[0.06] rounded-3xl p-6 space-y-5">
-                        <div className="border-b border-white/[0.05] pb-3.5">
-                          <h3 className="text-sm font-bold text-white">Change Account Password</h3>
-                          <p className="text-[11px] text-white/45 mt-0.5">Use a strong password with at least 8 characters, uppercase, lowercase, and a number</p>
-                        </div>
+                  {settingsActiveTab === "Security" && (() => {
+                    const pwdCheck = validatePassword(secNewPassword);
+                    const passwordsMatch = Boolean(secConfirmPassword) && secNewPassword === secConfirmPassword;
+                    const requirementItems = [
+                      { label: "At least 8 characters", met: pwdCheck.hasMinLen },
+                      { label: "One uppercase letter (A-Z)", met: pwdCheck.hasUpper },
+                      { label: "One lowercase letter (a-z)", met: pwdCheck.hasLower },
+                      { label: "One numeric digit (0-9)", met: pwdCheck.hasNumber },
+                      { label: "Confirmation matches new password", met: passwordsMatch }
+                    ];
 
-                        <div className="space-y-4">
-                          <div className="space-y-1.5">
-                            <label className="text-[10px] text-white/50 font-bold uppercase tracking-wider block">Current Password</label>
-                            <input
-                              type="password"
-                              value={secCurrentPassword}
-                              onChange={(e) => setSecCurrentPassword(e.target.value)}
-                              placeholder="Enter your current password"
-                              className={`w-full bg-white/[0.02] border rounded-xl px-3.5 py-2.5 text-xs text-white placeholder-white/30 focus:outline-none transition-all ${
-                                securitySubmittedErrors.currentPassword
-                                  ? "border-rose-500/50 focus:border-rose-500"
-                                  : "border-white/10 focus:border-indigo-500/60"
-                              }`}
-                            />
-                            {securitySubmittedErrors.currentPassword && (
-                              <p className="text-[10px] text-rose-400">{securitySubmittedErrors.currentPassword}</p>
-                            )}
+                    return (
+                      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+                        <div className="lg:col-span-8 bg-[#08080c] border border-white/[0.06] rounded-3xl p-6 space-y-5">
+                          <div className="flex items-start justify-between gap-4 border-b border-white/[0.05] pb-4">
+                            <div className="space-y-1">
+                              <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                                <Lock size={15} className="text-indigo-400" />
+                                <span>Change Account Password</span>
+                              </h3>
+                              <p className="text-[11px] text-white/45 leading-relaxed">
+                                Keep your account protected by updating your password regularly.
+                              </p>
+                            </div>
                           </div>
 
-                          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                          <form
+                            onSubmit={(e) => {
+                              e.preventDefault();
+                              handleSaveSecurity();
+                            }}
+                            className="space-y-4"
+                          >
                             <div className="space-y-1.5">
-                              <label className="text-[10px] text-white/50 font-bold uppercase tracking-wider block">New Password</label>
-                              <input
-                                type="password"
-                                value={secNewPassword}
-                                onChange={(e) => setSecNewPassword(e.target.value)}
-                                placeholder="Minimum 8 characters"
-                                className={`w-full bg-white/[0.02] border rounded-xl px-3.5 py-2.5 text-xs text-white placeholder-white/30 focus:outline-none transition-all ${
-                                  securitySubmittedErrors.newPassword
-                                    ? "border-rose-500/50 focus:border-rose-500"
-                                    : "border-white/10 focus:border-indigo-500/60"
-                                }`}
-                              />
-                              {securitySubmittedErrors.newPassword && (
-                                <p className="text-[10px] text-rose-400">{securitySubmittedErrors.newPassword}</p>
+                              <label className="text-[10px] text-white/50 font-bold uppercase tracking-wider block">
+                                Current Password
+                              </label>
+                              <div className="relative">
+                                <input
+                                  type={secShowCurrent ? "text" : "password"}
+                                  autoComplete="current-password"
+                                  value={secCurrentPassword}
+                                  onChange={(e) => {
+                                    setSecCurrentPassword(e.target.value);
+                                    if (securitySubmittedErrors.currentPassword) {
+                                      setSecuritySubmittedErrors((prev) => ({ ...prev, currentPassword: "" }));
+                                    }
+                                  }}
+                                  placeholder="Enter your current password"
+                                  className={`w-full h-10 bg-white/[0.02] border rounded-xl pl-3.5 pr-10 text-xs text-white placeholder-white/30 focus:outline-none transition-all ${
+                                    securitySubmittedErrors.currentPassword
+                                      ? "border-rose-500/50 focus:border-rose-500"
+                                      : "border-white/10 focus:border-indigo-500/60"
+                                  }`}
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => setSecShowCurrent((v) => !v)}
+                                  className="absolute right-3 top-1/2 -translate-y-1/2 text-white/35 hover:text-white/75 transition-colors cursor-pointer"
+                                  aria-label={secShowCurrent ? "Hide current password" : "Show current password"}
+                                >
+                                  {secShowCurrent ? <EyeOff size={15} /> : <Eye size={15} />}
+                                </button>
+                              </div>
+                              {securitySubmittedErrors.currentPassword && (
+                                <p className="text-[10px] text-rose-400">{securitySubmittedErrors.currentPassword}</p>
                               )}
                             </div>
 
-                            <div className="space-y-1.5">
-                              <label className="text-[10px] text-white/50 font-bold uppercase tracking-wider block">Confirm New Password</label>
-                              <input
-                                type="password"
-                                value={secConfirmPassword}
-                                onChange={(e) => setSecConfirmPassword(e.target.value)}
-                                placeholder="Re-enter new password"
-                                className={`w-full bg-white/[0.02] border rounded-xl px-3.5 py-2.5 text-xs text-white placeholder-white/30 focus:outline-none transition-all ${
-                                  securitySubmittedErrors.confirmPassword
-                                    ? "border-rose-500/50 focus:border-rose-500"
-                                    : "border-white/10 focus:border-indigo-500/60"
-                                }`}
-                              />
-                              {securitySubmittedErrors.confirmPassword && (
-                                <p className="text-[10px] text-rose-400">{securitySubmittedErrors.confirmPassword}</p>
-                              )}
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                              <div className="space-y-1.5">
+                                <label className="text-[10px] text-white/50 font-bold uppercase tracking-wider block">
+                                  New Password
+                                </label>
+                                <div className="relative">
+                                  <input
+                                    type={secShowNew ? "text" : "password"}
+                                    autoComplete="new-password"
+                                    value={secNewPassword}
+                                    onChange={(e) => {
+                                      setSecNewPassword(e.target.value);
+                                      if (securitySubmittedErrors.newPassword) {
+                                        setSecuritySubmittedErrors((prev) => ({ ...prev, newPassword: "" }));
+                                      }
+                                    }}
+                                    placeholder="Minimum 8 characters"
+                                    className={`w-full h-10 bg-white/[0.02] border rounded-xl pl-3.5 pr-10 text-xs text-white placeholder-white/30 focus:outline-none transition-all ${
+                                      securitySubmittedErrors.newPassword
+                                        ? "border-rose-500/50 focus:border-rose-500"
+                                        : "border-white/10 focus:border-indigo-500/60"
+                                    }`}
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() => setSecShowNew((v) => !v)}
+                                    className="absolute right-3 top-1/2 -translate-y-1/2 text-white/35 hover:text-white/75 transition-colors cursor-pointer"
+                                    aria-label={secShowNew ? "Hide new password" : "Show new password"}
+                                  >
+                                    {secShowNew ? <EyeOff size={15} /> : <Eye size={15} />}
+                                  </button>
+                                </div>
+                                {securitySubmittedErrors.newPassword && (
+                                  <p className="text-[10px] text-rose-400">{securitySubmittedErrors.newPassword}</p>
+                                )}
+                              </div>
+
+                              <div className="space-y-1.5">
+                                <label className="text-[10px] text-white/50 font-bold uppercase tracking-wider block">
+                                  Confirm New Password
+                                </label>
+                                <div className="relative">
+                                  <input
+                                    type={secShowConfirm ? "text" : "password"}
+                                    autoComplete="new-password"
+                                    value={secConfirmPassword}
+                                    onChange={(e) => {
+                                      setSecConfirmPassword(e.target.value);
+                                      if (securitySubmittedErrors.confirmPassword) {
+                                        setSecuritySubmittedErrors((prev) => ({ ...prev, confirmPassword: "" }));
+                                      }
+                                    }}
+                                    placeholder="Re-enter new password"
+                                    className={`w-full h-10 bg-white/[0.02] border rounded-xl pl-3.5 pr-10 text-xs text-white placeholder-white/30 focus:outline-none transition-all ${
+                                      securitySubmittedErrors.confirmPassword
+                                        ? "border-rose-500/50 focus:border-rose-500"
+                                        : "border-white/10 focus:border-indigo-500/60"
+                                    }`}
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() => setSecShowConfirm((v) => !v)}
+                                    className="absolute right-3 top-1/2 -translate-y-1/2 text-white/35 hover:text-white/75 transition-colors cursor-pointer"
+                                    aria-label={secShowConfirm ? "Hide confirm password" : "Show confirm password"}
+                                  >
+                                    {secShowConfirm ? <EyeOff size={15} /> : <Eye size={15} />}
+                                  </button>
+                                </div>
+                                {securitySubmittedErrors.confirmPassword && (
+                                  <p className="text-[10px] text-rose-400">{securitySubmittedErrors.confirmPassword}</p>
+                                )}
+                              </div>
                             </div>
-                          </div>
+
+                            <div className="flex items-center justify-end gap-3 pt-4 border-t border-white/[0.05]">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSecCurrentPassword("");
+                                  setSecNewPassword("");
+                                  setSecConfirmPassword("");
+                                  setSecuritySubmittedErrors({});
+                                }}
+                                className="px-4 py-2.5 rounded-xl border border-white/10 hover:border-white/20 bg-white/[0.02] text-white/75 hover:text-white font-bold text-xs transition-all cursor-pointer"
+                              >
+                                Clear
+                              </button>
+                              <button
+                                type="submit"
+                                disabled={isSavingSecurity}
+                                className="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white font-bold text-xs transition-all shadow-lg shadow-indigo-600/20 flex items-center gap-2 cursor-pointer"
+                              >
+                                {isSavingSecurity ? (
+                                  <><RefreshCw size={13} className="animate-spin" /><span>Updating...</span></>
+                                ) : (
+                                  <><Shield size={14} /><span>Update Password</span></>
+                                )}
+                              </button>
+                            </div>
+                          </form>
                         </div>
 
-                        <div className="flex items-center justify-end gap-3 pt-4 border-t border-white/[0.05]">
-                          <button
-                            type="button"
-                            onClick={clickCancel}
-                            className="px-4 py-2.5 rounded-xl border border-white/10 hover:border-white/20 bg-white/[0.02] text-white/75 hover:text-white font-bold text-xs transition-all cursor-pointer"
-                          >
-                            Clear
-                          </button>
-                          <button
-                            type="button"
-                            onClick={handleSaveSecurity}
-                            disabled={isSavingSecurity}
-                            className="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white font-bold text-xs transition-all shadow-lg shadow-indigo-600/20 flex items-center gap-2 cursor-pointer"
-                          >
-                            {isSavingSecurity ? (
-                              <><RefreshCw size={13} className="animate-spin" /><span>Updating...</span></>
-                            ) : (
-                              <><Shield size={14} /><span>Update Password</span></>
-                            )}
-                          </button>
+                        {/* Password Requirements Guide */}
+                        <div className="lg:col-span-4 bg-[#08080c] border border-white/[0.06] rounded-3xl p-6 space-y-4">
+                          <div className="border-b border-white/[0.05] pb-3.5">
+                            <h4 className="text-xs font-bold uppercase tracking-wider text-white/75 flex items-center gap-2">
+                              <Shield size={14} className="text-indigo-400" />
+                              <span>Password Requirements</span>
+                            </h4>
+                            <p className="text-[11px] text-white/40 mt-1">
+                              Your new password must satisfy all rules below before saving.
+                            </p>
+                          </div>
+
+                          <ul className="space-y-2.5">
+                            {requirementItems.map((req) => (
+                              <li
+                                key={req.label}
+                                className={`flex items-center gap-2.5 text-xs transition-colors ${
+                                  req.met ? "text-emerald-300" : "text-white/50"
+                                }`}
+                              >
+                                <span
+                                  className={`h-4 w-4 rounded-full flex items-center justify-center shrink-0 border ${
+                                    req.met
+                                      ? "bg-emerald-500/20 border-emerald-500/40 text-emerald-400"
+                                      : "bg-white/[0.03] border-white/10 text-white/25"
+                                  }`}
+                                >
+                                  <Check size={10} />
+                                </span>
+                                <span>{req.label}</span>
+                              </li>
+                            ))}
+                          </ul>
                         </div>
                       </div>
-                    </div>
-                  )}
+                    );
+                  })()}
                 </motion.div>
               </AnimatePresence>
 
