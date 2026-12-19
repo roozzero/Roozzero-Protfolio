@@ -12,6 +12,7 @@ import AssignmentsSection from "./common/AssignmentsSection";
 import ResourcesSection from "./common/ResourcesSection";
 import AssignmentSubmissionsModal from "./common/AssignmentSubmissionsModal";
 import ExamsManagementSection from "./common/ExamsManagementSection";
+import { createSafeBackdropProps, useGlobalModalEscape, useModalDismiss, UnsavedChangesDialog } from "./common/modalDismiss";
 
 interface LmsTabProps {
   assignments: Assignment[];
@@ -149,6 +150,21 @@ export default function LmsTab({
   const [assignmentFormError, setAssignmentFormError] = useState<string | null>(null);
   const [deletingAssignmentTarget, setDeletingAssignmentTarget] = useState<any | null>(null);
   const [isDeletingAssignment, setIsDeletingAssignment] = useState(false);
+
+  const addExamDismiss = useModalDismiss({
+    isOpen: showAddExamModal,
+    onClose: () => setShowAddExamModal(false),
+    isDirty: Boolean(examTitle.trim()),
+  });
+  const resourceBackdropRef = React.useRef(false);
+  const assignmentFormDismiss = useModalDismiss({
+    isOpen: showAssignmentFormModal,
+    onClose: () => setShowAssignmentFormModal(false),
+    isDirty: Boolean(assignmentTitle.trim() || assignmentDescription.trim() || assignmentUploadFile),
+    disabled: isSavingAssignment,
+  });
+  const deleteAssignmentBackdropRef = React.useRef(false);
+  useGlobalModalEscape(Boolean(deletingAssignmentTarget), () => setDeletingAssignmentTarget(null), isDeletingAssignment);
 
   React.useEffect(() => {
     if (!resourceCourseId && courses.length > 0) {
@@ -572,8 +588,12 @@ export default function LmsTab({
       {/* Add Exam Modal */}
       <AnimatePresence>
         {showAddExamModal && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm">
+          <div
+            {...addExamDismiss.backdropProps}
+            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm"
+          >
             <motion.div
+              {...addExamDismiss.dialogProps}
               initial={{ opacity: 0, scale: 0.95 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.95 }}
@@ -635,11 +655,7 @@ export default function LmsTab({
                 exit={{ opacity: 0 }}
                 transition={{ duration: 0.14 }}
                 data-add-resource-modal="true"
-                onClick={(e) => {
-                  if (e.target === e.currentTarget) {
-                    handleAttemptCloseResourceModal();
-                  }
-                }}
+                {...createSafeBackdropProps(handleAttemptCloseResourceModal, resourceBackdropRef, isUploadingResource)}
                 className="fixed inset-0 z-[120] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm"
               >
             <motion.div
@@ -797,17 +813,13 @@ export default function LmsTab({
         {showAssignmentFormModal && (
           <div
             className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm"
-            onClick={(e) => {
-              if (e.target === e.currentTarget && !isSavingAssignment) {
-                setShowAssignmentFormModal(false);
-              }
-            }}
+            {...assignmentFormDismiss.backdropProps}
           >
             <motion.div
               initial={{ opacity: 0, scale: 0.95 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.95 }}
-              onClick={(e) => e.stopPropagation()}
+              {...assignmentFormDismiss.dialogProps}
               className="w-full max-w-lg bg-[#090a0f] border border-white/10 rounded-2xl p-6 space-y-4 text-left"
             >
               <div className="flex items-center justify-between border-b border-white/[0.06] pb-3">
@@ -951,11 +963,7 @@ export default function LmsTab({
         {deletingAssignmentTarget && (
           <div
             className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm"
-            onClick={(e) => {
-              if (e.target === e.currentTarget && !isDeletingAssignment) {
-                setDeletingAssignmentTarget(null);
-              }
-            }}
+            {...createSafeBackdropProps(() => setDeletingAssignmentTarget(null), deleteAssignmentBackdropRef, isDeletingAssignment)}
           >
             <motion.div
               initial={{ opacity: 0, scale: 0.95 }}
@@ -998,6 +1006,16 @@ export default function LmsTab({
           onReloadAssignments?.();
         }}
         onNotify={(msg) => onNotify?.(msg)}
+      />
+      <UnsavedChangesDialog
+        isOpen={addExamDismiss.showDiscardConfirm}
+        onKeepEditing={addExamDismiss.cancelDiscard}
+        onDiscard={addExamDismiss.confirmDiscard}
+      />
+      <UnsavedChangesDialog
+        isOpen={assignmentFormDismiss.showDiscardConfirm}
+        onKeepEditing={assignmentFormDismiss.cancelDiscard}
+        onDiscard={assignmentFormDismiss.confirmDiscard}
       />
     </div>
   );

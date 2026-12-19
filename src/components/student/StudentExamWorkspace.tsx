@@ -18,6 +18,8 @@ import {
   XCircle,
 } from "lucide-react";
 import { studentApi } from "../../lib/api";
+import { formatLocalDate } from "../../lib/dateTimeUtils";
+import { createSafeBackdropProps, useGlobalModalEscape } from "../common/modalDismiss";
 
 interface StudentExamWorkspaceProps {
   exams: any[];
@@ -69,6 +71,9 @@ export default function StudentExamWorkspace({
 
   // Pre-exam detail modal state
   const [selectedExamId, setSelectedExamId] = useState<string | null>(null);
+  const detailBackdropRef = useRef(false);
+  const submitConfirmBackdropRef = useRef(false);
+  const reviewBackdropRef = useRef(false);
   const [examDetail, setExamDetail] = useState<any | null>(null);
   const [isLoadingDetail, setIsLoadingDetail] = useState(false);
   const [isStartingAttempt, setIsStartingAttempt] = useState(false);
@@ -94,6 +99,24 @@ export default function StudentExamWorkspace({
   // Attempt Result & Review Modal state
   const [reviewDetail, setReviewDetail] = useState<any | null>(null);
   const [isLoadingReview, setIsLoadingReview] = useState(false);
+
+  useGlobalModalEscape(
+    Boolean(selectedExamId),
+    () => {
+      setSelectedExamId(null);
+      setExamDetail(null);
+    }
+  );
+  useGlobalModalEscape(
+    Boolean(showSubmitConfirm),
+    () => setShowSubmitConfirm(false),
+    isSubmittingAttempt
+  );
+  useGlobalModalEscape(
+    Boolean(reviewDetail || isLoadingReview),
+    () => setReviewDetail(null),
+    isLoadingReview
+  );
 
   const courseOptions = useMemo(() => {
     const map = new Map<string, string>();
@@ -545,9 +568,9 @@ export default function StudentExamWorkspace({
                     </div>
                     <div className="p-2 rounded-xl bg-white/[0.02]">
                       <span className="text-[9px] text-white/35 block">Window / Due</span>
-                      <span className="text-white/80 font-bold truncate block">
+                      <span className="text-white/80 font-bold truncate block" dir="ltr">
                         {exam.endAt
-                          ? String(exam.endAt).slice(0, 10)
+                          ? formatLocalDate(exam.endAt)
                           : exam.dueDate || "Flexible"}
                       </span>
                     </div>
@@ -624,8 +647,17 @@ export default function StudentExamWorkspace({
       {selectedExamId &&
         typeof document !== "undefined" &&
         createPortal(
-          <div className="fixed inset-0 z-[85] flex items-center justify-center p-4 bg-black/85 backdrop-blur-sm">
-            <div className="w-full max-w-2xl max-h-[90vh] bg-[#090a0e] border border-white/10 rounded-3xl shadow-2xl flex flex-col overflow-hidden text-left font-sans">
+          <div
+            {...createSafeBackdropProps(() => {
+              setSelectedExamId(null);
+              setExamDetail(null);
+            }, detailBackdropRef)}
+            className="fixed inset-0 z-[85] flex items-center justify-center p-4 bg-black/85 backdrop-blur-sm"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-2xl max-h-[90vh] bg-[#090a0e] border border-white/10 rounded-3xl shadow-2xl flex flex-col overflow-hidden text-left font-sans"
+            >
               <div className="px-6 py-4 border-b border-white/[0.08] flex items-center justify-between">
                 <div className="min-w-0">
                   <span className="text-[10px] font-mono uppercase text-indigo-400 font-bold block">
@@ -1132,8 +1164,18 @@ export default function StudentExamWorkspace({
 
             {/* Submit Confirmation Modal */}
             {showSubmitConfirm && (
-              <div className="fixed inset-0 z-[98] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm">
-                <div className="w-full max-w-md bg-[#0b0c12] border border-white/15 rounded-3xl p-6 space-y-4 shadow-2xl">
+              <div
+                {...createSafeBackdropProps(
+                  () => setShowSubmitConfirm(false),
+                  submitConfirmBackdropRef,
+                  isSubmittingAttempt
+                )}
+                className="fixed inset-0 z-[98] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm"
+              >
+                <div
+                  onClick={(e) => e.stopPropagation()}
+                  className="w-full max-w-md bg-[#0b0c12] border border-white/15 rounded-3xl p-6 space-y-4 shadow-2xl"
+                >
                   {(() => {
                     const totalQ = activeSession.questions.length;
                     const answeredCount = activeSession.questions.filter((q) =>
@@ -1199,8 +1241,14 @@ export default function StudentExamWorkspace({
       {(reviewDetail || isLoadingReview) &&
         typeof document !== "undefined" &&
         createPortal(
-          <div className="fixed inset-0 z-[96] flex items-center justify-center p-4 bg-black/85 backdrop-blur-sm">
-            <div className="w-full max-w-3xl max-h-[90vh] bg-[#090a0e] border border-white/10 rounded-3xl shadow-2xl flex flex-col overflow-hidden text-left font-sans">
+          <div
+            {...createSafeBackdropProps(() => setReviewDetail(null), reviewBackdropRef, isLoadingReview)}
+            className="fixed inset-0 z-[96] flex items-center justify-center p-4 bg-black/85 backdrop-blur-sm"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-3xl max-h-[90vh] bg-[#090a0e] border border-white/10 rounded-3xl shadow-2xl flex flex-col overflow-hidden text-left font-sans"
+            >
               <div className="px-6 py-4 border-b border-white/[0.08] flex items-center justify-between">
                 <div className="min-w-0">
                   <span className="text-[10px] font-mono uppercase text-indigo-400 font-bold block">

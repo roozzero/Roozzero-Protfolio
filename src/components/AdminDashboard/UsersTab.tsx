@@ -9,6 +9,7 @@ import { AdminUser, AdminUserProfile } from "./types";
 import { Student, Course } from "../../types/teacher";
 import { adminApi } from "../../lib/api";
 import DeleteConfirmModal from "../common/DeleteConfirmModal";
+import { createSafeBackdropProps, useGlobalModalEscape, useModalDismiss, UnsavedChangesDialog } from "../common/modalDismiss";
 
 interface UsersTabProps {
   users: AdminUser[];
@@ -138,6 +139,20 @@ export default function UsersTab({
   const [newUserEmail, setNewUserEmail] = useState("");
   const [newUserPhone, setNewUserPhone] = useState("");
   const [newUserRole, setNewUserRole] = useState<"User" | "Student" | "Teacher">("User");
+
+  const profileViewerBackdropRef = React.useRef(false);
+  useGlobalModalEscape(Boolean(viewingUserId), () => handleCloseProfileViewer());
+  const roleModalDismiss = useModalDismiss({
+    isOpen: Boolean(selectedUserForRole),
+    onClose: () => setSelectedUserForRole(null),
+    isDirty: Boolean(selectedUserForRole && targetRole !== selectedUserForRole.role),
+    disabled: isSavingRole,
+  });
+  const addUserDismiss = useModalDismiss({
+    isOpen: showAddModal,
+    onClose: () => setShowAddModal(false),
+    isDirty: Boolean(newUserName.trim() || newUserEmail.trim() || newUserPhone.trim()),
+  });
 
   // Tab counts
   const totalCount = users.length;
@@ -597,13 +612,13 @@ export default function UsersTab({
         {viewingUserId && (
           <div
             className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm"
-            onClick={handleCloseProfileViewer}
+            {...createSafeBackdropProps(handleCloseProfileViewer, profileViewerBackdropRef)}
           >
             <motion.div
+              onClick={(e) => e.stopPropagation()}
               initial={{ opacity: 0, scale: 0.95 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.95 }}
-              onClick={(e) => e.stopPropagation()}
               className="w-full max-w-xl bg-[#090a0d] border border-white/10 rounded-2xl p-6 space-y-5 shadow-2xl text-left max-h-[90vh] overflow-y-auto scrollbar-thin"
             >
               {/* Modal Header */}
@@ -837,8 +852,12 @@ export default function UsersTab({
       {/* Role Change Modal */}
       <AnimatePresence>
         {selectedUserForRole && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm">
+          <div
+            {...roleModalDismiss.backdropProps}
+            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm"
+          >
             <motion.div
+              {...roleModalDismiss.dialogProps}
               initial={{ opacity: 0, scale: 0.95 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.95 }}
@@ -932,8 +951,12 @@ export default function UsersTab({
       {/* Add User Modal */}
       <AnimatePresence>
         {showAddModal && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm">
+          <div
+            {...addUserDismiss.backdropProps}
+            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm"
+          >
             <motion.div
+              {...addUserDismiss.dialogProps}
               initial={{ opacity: 0, scale: 0.95 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.95 }}
@@ -1053,6 +1076,16 @@ export default function UsersTab({
             setDeleteTarget(null);
           }
         }}
+      />
+      <UnsavedChangesDialog
+        isOpen={roleModalDismiss.showDiscardConfirm}
+        onKeepEditing={roleModalDismiss.cancelDiscard}
+        onDiscard={roleModalDismiss.confirmDiscard}
+      />
+      <UnsavedChangesDialog
+        isOpen={addUserDismiss.showDiscardConfirm}
+        onKeepEditing={addUserDismiss.cancelDiscard}
+        onDiscard={addUserDismiss.confirmDiscard}
       />
     </div>
   );

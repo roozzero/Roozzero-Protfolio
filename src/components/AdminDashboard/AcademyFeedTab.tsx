@@ -22,6 +22,7 @@ import {
 } from "lucide-react";
 import { adminApi } from "../../lib/api";
 import DeleteConfirmModal from "../common/DeleteConfirmModal";
+import { createSafeBackdropProps, useGlobalModalEscape } from "../common/modalDismiss";
 
 interface AcademyFeedTabProps {
   courses: any[];
@@ -69,6 +70,8 @@ export default function AcademyFeedTab({
   const [newCourseId, setNewCourseId] = useState("all");
   const [newAudience, setNewAudience] = useState<"Everyone" | "Students" | "Teachers">("Everyone");
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const createFeedBackdropRef = useRef(false);
+  useGlobalModalEscape(isCreateModalOpen, () => setIsCreateModalOpen(false), isSubmitting);
 
   // Activity Log Category Filter
   const [logCategory, setLogCategory] = useState("all");
@@ -748,11 +751,10 @@ export default function AcademyFeedTab({
         {isCreateModalOpen && (
           <div
             className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4"
-            onClick={(e) => {
-              if (e.target === e.currentTarget && !isSubmitting) setIsCreateModalOpen(false);
-            }}
+            {...createSafeBackdropProps(() => setIsCreateModalOpen(false), createFeedBackdropRef, isSubmitting)}
           >
             <motion.div
+              onClick={(e) => e.stopPropagation()}
               initial={{ opacity: 0, scale: 0.96 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.96 }}

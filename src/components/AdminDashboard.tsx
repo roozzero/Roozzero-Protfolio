@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from "react";
 import { motion, AnimatePresence } from "motion/react";
+import { createSafeBackdropProps, useGlobalModalEscape } from "./common/modalDismiss";
 import { 
   LayoutDashboard, Users, BookOpen, GraduationCap, Award, MessageSquare, 
   FolderOpen, Megaphone, Calendar, BarChart3, Settings, LogOut, Bell, Search, 
@@ -71,6 +72,8 @@ export default function AdminDashboard({ onLogout, onGoHome }: AdminDashboardPro
   });
 
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
+  const logoutBackdropRef = useRef(false);
+  useGlobalModalEscape(showLogoutConfirm, () => setShowLogoutConfirm(false));
 
   const onLogoutRef = useRef(onLogout);
   useEffect(() => {
@@ -1235,8 +1238,12 @@ export default function AdminDashboard({ onLogout, onGoHome }: AdminDashboardPro
       {/* SECURE LOGOUT CONFIRMATION MODAL */}
       <AnimatePresence>
         {showLogoutConfirm && (
-          <div className="fixed inset-0 bg-black/85 backdrop-blur-md z-50 flex items-center justify-center p-4">
+          <div
+            {...createSafeBackdropProps(() => setShowLogoutConfirm(false), logoutBackdropRef)}
+            className="fixed inset-0 bg-black/85 backdrop-blur-md z-50 flex items-center justify-center p-4"
+          >
             <motion.div
+              onClick={(e) => e.stopPropagation()}
               initial={{ opacity: 0, scale: 0.95 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.95 }}

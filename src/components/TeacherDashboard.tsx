@@ -28,6 +28,7 @@ import ResourcesSection from "./common/ResourcesSection";
 import AssignmentsSection from "./common/AssignmentsSection";
 import AssignmentSubmissionsModal from "./common/AssignmentSubmissionsModal";
 import SaveConfirmationToast, { SaveToastPayload } from "./common/SaveConfirmationToast";
+import { createSafeBackdropProps, useGlobalModalEscape, useModalDismiss, UnsavedChangesDialog } from "./common/modalDismiss";
 import CourseWorkspaceTitle from "./common/CourseWorkspaceTitle";
 import ExamsManagementSection from "./common/ExamsManagementSection";
 
@@ -260,6 +261,39 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
     setToastMsg({ text, type });
     setTimeout(() => setToastMsg(null), 3500);
   };
+
+  const sessionModalDismiss = useModalDismiss({
+    isOpen: showCreateSessionModal,
+    onClose: () => {
+      setShowCreateSessionModal(false);
+      setEditingSessionId(null);
+      setModalAlert(null);
+    },
+    isDirty: Boolean(newSessionData.title.trim() || newSessionData.description.trim() || newSessionData.link.trim()),
+  });
+  const gradingModalDismiss = useModalDismiss({
+    isOpen: Boolean(gradingSubmission),
+    onClose: () => {
+      setGradingSubmission(null);
+      setModalAlert(null);
+    },
+    isDirty: Boolean(gradingSubmission?.feedback?.trim()),
+  });
+  const ticketModalDismiss = useModalDismiss({
+    isOpen: showCreateTicketModal,
+    onClose: () => setShowCreateTicketModal(false),
+    isDirty: Boolean(newTicketForm.subject.trim() || newTicketForm.message.trim()),
+    disabled: isCreatingTicket,
+  });
+  const courseProposalDismiss = useModalDismiss({
+    isOpen: showCourseRequestModal,
+    onClose: () => setShowCourseRequestModal(false),
+    isDirty: Boolean(courseRequestForm.title.trim() || courseRequestForm.description.trim()),
+  });
+  const assignmentBackdropRef = useRef(false);
+  const globalResourceBackdropRef = useRef(false);
+  useGlobalModalEscape(showCreateAssignmentModal, () => requestCloseAssignmentModal(), isSavingAssignment);
+  useGlobalModalEscape(Boolean(showGlobalResourceModal), () => handleAttemptCloseGlobalResourceModal());
 
   // Search query
   const [searchQuery, setSearchQuery] = useState("");
@@ -5055,8 +5089,12 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
       {/* CREATE / EDIT SESSION MODAL */}
       <AnimatePresence>
         {showCreateSessionModal && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm">
+          <div
+            {...sessionModalDismiss.backdropProps}
+            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm"
+          >
             <motion.div
+              {...sessionModalDismiss.dialogProps}
               initial={{ opacity: 0, scale: 0.95 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.95 }}
@@ -5230,11 +5268,7 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
             exit={{ opacity: 0 }}
             transition={{ duration: 0.15 }}
             data-assignment-modal-backdrop="true"
-            onClick={(e) => {
-              if (e.target === e.currentTarget) {
-                requestCloseAssignmentModal();
-              }
-            }}
+            {...createSafeBackdropProps(requestCloseAssignmentModal, assignmentBackdropRef, isSavingAssignment)}
             className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm"
           >
             <motion.div
@@ -5512,12 +5546,7 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             transition={{ duration: 0.15 }}
-            onClick={(e) => {
-              if (e.target === e.currentTarget) {
-                setGradingSubmission(null);
-                setModalAlert(null);
-              }
-            }}
+            {...gradingModalDismiss.backdropProps}
             className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm"
           >
             <motion.div
@@ -5651,11 +5680,7 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
                 exit={{ opacity: 0 }}
                 transition={{ duration: 0.14 }}
                 data-add-resource-modal="true"
-                onClick={(e) => {
-                  if (e.target === e.currentTarget) {
-                    handleAttemptCloseGlobalResourceModal();
-                  }
-                }}
+                {...createSafeBackdropProps(handleAttemptCloseGlobalResourceModal, globalResourceBackdropRef)}
                 className="fixed inset-0 z-[120] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm"
               >
             <motion.div
@@ -5856,9 +5881,7 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
       <AnimatePresence>
         {showCreateTicketModal && (
           <div
-            onClick={(e) => {
-              if (e.target === e.currentTarget && !isCreatingTicket) setShowCreateTicketModal(false);
-            }}
+            {...ticketModalDismiss.backdropProps}
             className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm"
           >
             <motion.div
@@ -6003,8 +6026,12 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
       {/* TEACHER PROPOSE NEW COURSE MODAL (Matches Admin Modal with Inline Syllabus Builder) */}
       <AnimatePresence>
         {showCourseRequestModal && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-md">
+          <div
+            {...courseProposalDismiss.backdropProps}
+            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-md"
+          >
             <motion.div
+              {...courseProposalDismiss.dialogProps}
               initial={{ opacity: 0, scale: 0.95, y: 10 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.95, y: 10 }}
@@ -6429,6 +6456,27 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
         isDeleting={isDeletingSession}
         onConfirm={handleConfirmDeleteSession}
         onClose={() => setSessionToDelete(null)}
+      />
+
+      <UnsavedChangesDialog
+        isOpen={sessionModalDismiss.showDiscardConfirm}
+        onKeepEditing={sessionModalDismiss.cancelDiscard}
+        onDiscard={sessionModalDismiss.confirmDiscard}
+      />
+      <UnsavedChangesDialog
+        isOpen={gradingModalDismiss.showDiscardConfirm}
+        onKeepEditing={gradingModalDismiss.cancelDiscard}
+        onDiscard={gradingModalDismiss.confirmDiscard}
+      />
+      <UnsavedChangesDialog
+        isOpen={ticketModalDismiss.showDiscardConfirm}
+        onKeepEditing={ticketModalDismiss.cancelDiscard}
+        onDiscard={ticketModalDismiss.confirmDiscard}
+      />
+      <UnsavedChangesDialog
+        isOpen={courseProposalDismiss.showDiscardConfirm}
+        onKeepEditing={courseProposalDismiss.cancelDiscard}
+        onDiscard={courseProposalDismiss.confirmDiscard}
       />
     </div>
   );

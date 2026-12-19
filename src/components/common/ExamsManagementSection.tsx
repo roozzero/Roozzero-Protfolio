@@ -19,9 +19,11 @@ import {
 } from "lucide-react";
 import { Exam } from "../AdminDashboard/types";
 import { adminApi, teacherApi } from "../../lib/api";
+import { formatLocalDateTime } from "../../lib/dateTimeUtils";
 import ExamBuilderModal from "./ExamBuilderModal";
 import ExamAttemptsGradingModal from "./ExamAttemptsGradingModal";
 import DeleteConfirmModal from "./DeleteConfirmModal";
+import { useModalDismiss, UnsavedChangesDialog } from "./modalDismiss";
 
 interface ExamsManagementSectionProps {
   role: "admin" | "teacher";
@@ -58,6 +60,15 @@ export default function ExamsManagementSection({
   const [rejectTarget, setRejectTarget] = useState<Exam | null>(null);
   const [rejectNotes, setRejectNotes] = useState("");
   const [isProcessingApproval, setIsProcessingApproval] = useState<string | null>(null);
+  const rejectModalDismiss = useModalDismiss({
+    isOpen: Boolean(rejectTarget),
+    onClose: () => {
+      setRejectTarget(null);
+      setRejectNotes("");
+    },
+    isDirty: Boolean(rejectNotes.trim()),
+    disabled: Boolean(isProcessingApproval),
+  });
 
   // Delete confirmation state
   const [deleteTarget, setDeleteTarget] = useState<Exam | null>(null);
@@ -364,10 +375,10 @@ export default function ExamsManagementSection({
 
                   {/* Schedule */}
                   <div className="flex flex-wrap items-center gap-3 text-[10px] font-mono text-white/45">
-                    <span className="flex items-center gap-1">
+                    <span className="flex items-center gap-1" dir="ltr">
                       <Clock size={11} />
                       {exam.endAt
-                        ? `Ends: ${String(exam.endAt).slice(0, 16).replace("T", " ")}`
+                        ? `Ends: ${formatLocalDateTime(exam.endAt)}`
                         : exam.dueDate
                           ? `Due: ${exam.dueDate}`
                           : "Flexible Window"}
@@ -541,8 +552,12 @@ export default function ExamsManagementSection({
       {rejectTarget &&
         typeof document !== "undefined" &&
         createPortal(
-          <div className="fixed inset-0 z-[95] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm">
+          <div
+            {...rejectModalDismiss.backdropProps}
+            className="fixed inset-0 z-[95] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm"
+          >
             <form
+              {...rejectModalDismiss.dialogProps}
               onSubmit={handleAdminRejectExam}
               className="w-full max-w-md bg-[#090a0e] border border-white/10 rounded-2xl p-6 space-y-4 text-left"
             >
@@ -550,7 +565,7 @@ export default function ExamsManagementSection({
                 <h4 className="text-sm font-bold text-white">Return Exam for Revision</h4>
                 <button
                   type="button"
-                  onClick={() => setRejectTarget(null)}
+                  onClick={rejectModalDismiss.requestClose}
                   className="text-white/45 hover:text-white cursor-pointer"
                 >
                   <X size={16} />
@@ -571,7 +586,7 @@ export default function ExamsManagementSection({
               <div className="flex justify-end gap-2">
                 <button
                   type="button"
-                  onClick={() => setRejectTarget(null)}
+                  onClick={rejectModalDismiss.requestClose}
                   className="px-4 py-2 rounded-xl border border-white/10 text-xs font-bold text-white/70 cursor-pointer"
                 >
                   Cancel
@@ -588,6 +603,11 @@ export default function ExamsManagementSection({
           </div>,
           document.body
         )}
+      <UnsavedChangesDialog
+        isOpen={rejectModalDismiss.showDiscardConfirm}
+        onKeepEditing={rejectModalDismiss.cancelDiscard}
+        onDiscard={rejectModalDismiss.confirmDiscard}
+      />
 
       {/* Delete Exam Confirmation */}
       <DeleteConfirmModal

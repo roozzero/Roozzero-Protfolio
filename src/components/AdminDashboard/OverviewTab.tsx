@@ -6,6 +6,7 @@ import {
 } from "lucide-react";
 import { Course, Student, Session, Certificate, Assignment, CourseSeason } from "../../types/teacher";
 import { CourseRequest, AdminUser, DashboardStats } from "./types";
+import { useModalDismiss, UnsavedChangesDialog } from "../common/modalDismiss";
 
 interface OverviewTabProps {
   courses: Course[];
@@ -58,6 +59,15 @@ export default function OverviewTab({
   } | null>(null);
   const [rejectReason, setRejectReason] = React.useState("");
   const [rejectError, setRejectError] = React.useState<string | null>(null);
+  const rejectDismiss = useModalDismiss({
+    isOpen: Boolean(rejectModalTarget),
+    onClose: () => {
+      setRejectModalTarget(null);
+      setRejectReason("");
+      setRejectError(null);
+    },
+    isDirty: Boolean(rejectReason.trim()),
+  });
 
   const handleConfirmReject = () => {
     if (!rejectModalTarget) return;
@@ -381,8 +391,8 @@ export default function OverviewTab({
       {/* Reject Request / Enrollment Modal */}
       {rejectModalTarget && (
         <div
+          {...rejectDismiss.backdropProps}
           className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
-          onClick={() => setRejectModalTarget(null)}
         >
           <div
             className="w-full max-w-md rounded-2xl bg-[#0d1015] border border-red-500/30 p-6 space-y-4 shadow-2xl"
@@ -443,6 +453,11 @@ export default function OverviewTab({
           </div>
         </div>
       )}
+      <UnsavedChangesDialog
+        isOpen={rejectDismiss.showDiscardConfirm}
+        onKeepEditing={rejectDismiss.cancelDiscard}
+        onDiscard={rejectDismiss.confirmDiscard}
+      />
     </div>
   );
 }

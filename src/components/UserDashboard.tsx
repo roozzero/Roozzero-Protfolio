@@ -7,6 +7,7 @@ import { CourseCoverImage } from "./common/CourseCoverImage";
 import CourseWorkspaceTitle from "./common/CourseWorkspaceTitle";
 import SaveConfirmationToast from "./common/SaveConfirmationToast";
 import StudentExamWorkspace from "./student/StudentExamWorkspace";
+import { createSafeBackdropProps, useGlobalModalEscape } from "./common/modalDismiss";
 import { 
   Send, Instagram, Github, Linkedin, Sparkles, ArrowRight, User, 
   Folder, CheckSquare, Inbox, Calendar as CalendarIcon, BarChart2, 
@@ -490,14 +491,8 @@ const PremiumFeedbackModal: React.FC<PremiumFeedbackModalProps> = ({
   studentName = "Student",
   onClose
 }) => {
-  // ESC key to close
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [onClose]);
+  useGlobalModalEscape(true, onClose);
+  const feedbackBackdropRef = useRef(false);
 
   const isPassed = course.progress >= 60;
   const finalGrade = course.progress >= 90 ? "A" : course.progress >= 60 ? "B" : "C";
@@ -535,12 +530,16 @@ const PremiumFeedbackModal: React.FC<PremiumFeedbackModalProps> = ({
     .toUpperCase();
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-md overflow-hidden p-4">
+    <div
+      {...createSafeBackdropProps(onClose, feedbackBackdropRef)}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-md overflow-hidden p-4"
+    >
       {/* Backdrop tap-to-close */}
       <div className="absolute inset-0 z-10" onClick={onClose} />
 
       {/* Modal content */}
       <motion.div
+        onClick={(e) => e.stopPropagation()}
         initial={{ opacity: 0, scale: 0.95, y: 20 }}
         animate={{ opacity: 1, scale: 1, y: 0 }}
         exit={{ opacity: 0, scale: 0.95, y: 20 }}
@@ -680,14 +679,8 @@ const PremiumCertificateViewerModal: React.FC<PremiumCertificateViewerModalProps
   const containerRef = useRef<HTMLDivElement>(null);
   const lastTouchDistance = useRef<number | null>(null);
 
-  // Esc key to close
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [onClose]);
+  useGlobalModalEscape(true, onClose);
+  const certBackdropRef = useRef(false);
 
   // Prevent default scroll behavior on mouse wheel over container
   useEffect(() => {
@@ -801,7 +794,12 @@ const PremiumCertificateViewerModal: React.FC<PremiumCertificateViewerModalProps
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-md overflow-hidden">
+    <div
+      {...createSafeBackdropProps(() => {
+        if (scale === 1 && !isDragging) onClose();
+      }, certBackdropRef)}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-md overflow-hidden"
+    >
       {/* Dynamic styles to print ONLY the certificate card layout */}
       <style dangerouslySetInnerHTML={{ __html: `
         @media print {
@@ -2739,6 +2737,16 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
   const [showAiModal, setShowAiModal] = useState(false);
   const [aiResponse, setAiResponse] = useState("");
   const [isAiLoading, setIsAiLoading] = useState(false);
+  const joinBackdropRef = useRef(false);
+  const ticketBackdropRef = useRef(false);
+  const cancelConfirmBackdropRef = useRef(false);
+  const aiBackdropRef = useRef(false);
+  const profileBackdropRef = useRef(false);
+
+  useGlobalModalEscape(Boolean(activeJoinSession), () => setActiveJoinSession(null));
+  useGlobalModalEscape(Boolean(showCancelConfirm), () => setShowCancelConfirm(false));
+  useGlobalModalEscape(Boolean(showAiModal), () => setShowAiModal(false));
+  useGlobalModalEscape(Boolean(isProfileModalOpen), () => setIsProfileModalOpen(false));
 
   const triggerAskAi = () => {
     setShowAiModal(true);
@@ -6806,7 +6814,7 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                       initial={{ opacity: 0 }}
                       animate={{ opacity: 1 }}
                       exit={{ opacity: 0 }}
-                      onClick={() => setActiveJoinSession(null)}
+                      {...createSafeBackdropProps(() => setActiveJoinSession(null), joinBackdropRef)}
                       className="fixed inset-0 z-[10000] flex items-center justify-center p-4 bg-black/80 backdrop-blur-md"
                     >
                       <motion.div
@@ -8389,11 +8397,7 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                     exit={{ opacity: 0 }}
                     transition={{ duration: 0.14 }}
                     data-modal-backdrop="student-create-ticket"
-                    onClick={(e) => {
-                      if (e.target === e.currentTarget) {
-                        requestCloseCreateTicketModal();
-                      }
-                    }}
+                    {...createSafeBackdropProps(requestCloseCreateTicketModal, ticketBackdropRef)}
                     className="fixed inset-0 z-[120] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm"
                   >
                 <motion.div
@@ -9188,7 +9192,7 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                     initial={{ opacity: 0 }}
                     animate={{ opacity: 1 }}
                     exit={{ opacity: 0 }}
-                    onClick={() => setShowCancelConfirm(false)}
+                    {...createSafeBackdropProps(() => setShowCancelConfirm(false), cancelConfirmBackdropRef)}
                     className="fixed inset-0 bg-black/60 backdrop-blur-md z-[100] flex items-center justify-center p-4"
                   >
                     <motion.div
@@ -9621,8 +9625,12 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
       {/* PRODIFY AI WIDGET MODAL OVERLAY */}
       <AnimatePresence>
         {showAiModal && (
-          <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-            <motion.div 
+          <div
+            {...createSafeBackdropProps(() => setShowAiModal(false), aiBackdropRef)}
+            className="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 flex items-center justify-center p-4"
+          >
+            <motion.div
+              onClick={(e) => e.stopPropagation()}
               initial={{ opacity: 0, scale: 0.95 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.95 }}
@@ -9684,8 +9692,12 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
       {/* PROFILE MODAL LIGHTBOX & FILE UPLOAD */}
       <AnimatePresence>
         {isProfileModalOpen && (
-          <div className="fixed inset-0 bg-black/90 backdrop-blur-md z-50 flex items-center justify-center p-4">
-            <motion.div 
+          <div
+            {...createSafeBackdropProps(() => setIsProfileModalOpen(false), profileBackdropRef)}
+            className="fixed inset-0 bg-black/90 backdrop-blur-md z-50 flex items-center justify-center p-4"
+          >
+            <motion.div
+              onClick={(e) => e.stopPropagation()}
               initial={{ opacity: 0, scale: 0.95 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.95 }}

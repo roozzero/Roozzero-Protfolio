@@ -6,6 +6,7 @@ import {
 } from "lucide-react";
 import { Announcement, CalendarEvent } from "../types/teacher";
 import { ActivityLog, RolePermission } from "./AdminDashboard/types";
+import { useModalDismiss, UnsavedChangesDialog } from "./common/modalDismiss";
 
 interface ServicesTabProps {
   announcements: Announcement[];
@@ -46,6 +47,17 @@ export default function ServicesTab({
   const [calDate, setCalDate] = useState("2026-07-25");
   const [calTime, setCalTime] = useState("10:00 AM");
   const [calType, setCalType] = useState("Meeting");
+
+  const annDismiss = useModalDismiss({
+    isOpen: showAnnModal,
+    onClose: () => setShowAnnModal(false),
+    isDirty: Boolean(annTitle.trim() || annDesc.trim()),
+  });
+  const calDismiss = useModalDismiss({
+    isOpen: showCalModal,
+    onClose: () => setShowCalModal(false),
+    isDirty: Boolean(calTitle.trim()),
+  });
 
   const handleCreateAnnouncement = (e: React.FormEvent) => {
     e.preventDefault();
@@ -259,8 +271,12 @@ export default function ServicesTab({
       {/* Ann Modal */}
       <AnimatePresence>
         {showAnnModal && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm">
+          <div
+            {...annDismiss.backdropProps}
+            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm"
+          >
             <motion.div
+              {...annDismiss.dialogProps}
               initial={{ opacity: 0, scale: 0.95 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.95 }}
@@ -314,8 +330,12 @@ export default function ServicesTab({
       {/* Cal Modal */}
       <AnimatePresence>
         {showCalModal && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm">
+          <div
+            {...calDismiss.backdropProps}
+            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm"
+          >
             <motion.div
+              {...calDismiss.dialogProps}
               initial={{ opacity: 0, scale: 0.95 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.95 }}
@@ -377,6 +397,16 @@ export default function ServicesTab({
           </div>
         )}
       </AnimatePresence>
+      <UnsavedChangesDialog
+        isOpen={annDismiss.showDiscardConfirm}
+        onKeepEditing={annDismiss.cancelDiscard}
+        onDiscard={annDismiss.confirmDiscard}
+      />
+      <UnsavedChangesDialog
+        isOpen={calDismiss.showDiscardConfirm}
+        onKeepEditing={calDismiss.cancelDiscard}
+        onDiscard={calDismiss.confirmDiscard}
+      />
     </div>
   );
 }

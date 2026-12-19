@@ -5,6 +5,7 @@ import {
   Calendar, Award, ShieldCheck, ArrowRight, CheckCircle2
 } from "lucide-react";
 import { coursesApi, authApi } from "../lib/api";
+import { useModalDismiss, UnsavedChangesDialog } from "./common/modalDismiss";
 
 export interface CourseRegistrationData {
   id: string;
@@ -129,20 +130,42 @@ export default function CourseRegistrationModal({
     }
   };
 
+  const isRegDirty =
+    !isSuccess &&
+    Boolean(notes.trim() || experienceLevel !== "Intermediate");
+  const {
+    backdropProps,
+    dialogProps,
+    requestClose,
+    showDiscardConfirm,
+    confirmDiscard,
+    cancelDiscard,
+  } = useModalDismiss({
+    isOpen: Boolean(isOpen && course),
+    onClose,
+    isDirty: isRegDirty && !isSubmitting,
+    disabled: isSubmitting,
+  });
+
   return (
+    <>
     <AnimatePresence>
-      <div className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 overflow-y-auto">
+      <div
+        {...backdropProps}
+        className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 overflow-y-auto"
+      >
         {/* Backdrop */}
         <motion.div
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
-          onClick={onClose}
+          onClick={requestClose}
           className="fixed inset-0 bg-black/85 backdrop-blur-xl transition-opacity"
         />
 
         {/* Modal Container */}
         <motion.div
+          {...dialogProps}
           initial={{ opacity: 0, scale: 0.95, y: 15 }}
           animate={{ opacity: 1, scale: 1, y: 0 }}
           exit={{ opacity: 0, scale: 0.95, y: 15 }}
@@ -155,7 +178,7 @@ export default function CourseRegistrationModal({
 
           {/* Close Button */}
           <button
-            onClick={onClose}
+            onClick={requestClose}
             className="absolute top-5 right-5 p-2 rounded-xl bg-white/[0.04] hover:bg-white/[0.1] text-white/60 hover:text-white transition-colors cursor-pointer border border-white/5"
             aria-label="Close"
           >
@@ -368,5 +391,11 @@ export default function CourseRegistrationModal({
         </motion.div>
       </div>
     </AnimatePresence>
+    <UnsavedChangesDialog
+      isOpen={showDiscardConfirm}
+      onKeepEditing={cancelDiscard}
+      onDiscard={confirmDiscard}
+    />
+    </>
   );
 }

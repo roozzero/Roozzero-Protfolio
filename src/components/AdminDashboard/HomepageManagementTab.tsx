@@ -1,4 +1,5 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
+import { createSafeBackdropProps, useGlobalModalEscape } from "../common/modalDismiss";
 import { motion, AnimatePresence } from "motion/react";
 import { CourseCoverImage } from "../common/CourseCoverImage";
 import {
@@ -100,6 +101,10 @@ export default function HomepageManagementTab({ showCustomToast }: HomepageManag
 
   const [showResetAllConfirm, setShowResetAllConfirm] = useState(false);
   const [isResettingAll, setIsResettingAll] = useState(false);
+  const imagePickerBackdropRef = useRef(false);
+  const deleteDialogBackdropRef = useRef(false);
+  useGlobalModalEscape(Boolean(imagePickerTarget), () => setImagePickerTarget(null));
+  useGlobalModalEscape(Boolean(deleteDialog), () => setDeleteDialog(null));
 
   // Check if draft has unsaved changes compared to published state
   const hasUnpublishedChanges = JSON.stringify(draftConfig) !== JSON.stringify(publishedConfig);
@@ -2579,8 +2584,12 @@ export default function HomepageManagementTab({ showCustomToast }: HomepageManag
          ========================================================================= */}
       <AnimatePresence>
         {imagePickerTarget && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md">
+          <div
+            {...createSafeBackdropProps(() => setImagePickerTarget(null), imagePickerBackdropRef)}
+            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md"
+          >
             <motion.div
+              onClick={(e) => e.stopPropagation()}
               initial={{ scale: 0.95, opacity: 0 }}
               animate={{ scale: 1, opacity: 1 }}
               exit={{ scale: 0.95, opacity: 0 }}
@@ -2692,8 +2701,12 @@ export default function HomepageManagementTab({ showCustomToast }: HomepageManag
          ========================================================================= */}
       <AnimatePresence>
         {deleteDialog && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md">
+          <div
+            {...createSafeBackdropProps(() => setDeleteDialog(null), deleteDialogBackdropRef)}
+            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md"
+          >
             <motion.div
+              onClick={(e) => e.stopPropagation()}
               initial={{ scale: 0.95, opacity: 0 }}
               animate={{ scale: 1, opacity: 1 }}
               exit={{ scale: 0.95, opacity: 0 }}

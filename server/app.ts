@@ -6,7 +6,7 @@ import cookieParser from "cookie-parser";
 import { isDbConnected, getDatabaseEngine, isMysql } from "./db/pool";
 import { requireAuth, requireRole } from "./middleware/auth";
 
-import authRoutes from "./routes/authRoutes";
+import authRoutes, { handleGoogleOAuthCallback } from "./routes/authRoutes";
 import courseRoutes from "./routes/courseRoutes";
 import studentRoutes from "./routes/studentRoutes";
 import teacherRoutes from "./routes/teacherRoutes";
@@ -73,6 +73,9 @@ export function createExpressApp() {
   // -----------------------------------------------------------
   // API Routes
   // -----------------------------------------------------------
+  // OAuth popup callback registered at both with and without trailing slash
+  app.get(["/auth/callback", "/auth/callback/"], handleGoogleOAuthCallback);
+
   app.use("/api/auth", authRoutes);
   app.use("/api/courses", courseRoutes);
   app.use("/api/student", studentRoutes);

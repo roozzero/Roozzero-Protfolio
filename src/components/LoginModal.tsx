@@ -1,7 +1,8 @@
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useRef, useCallback } from "react";
 import { motion, AnimatePresence } from "motion/react";
-import { Mail, Lock, Eye, EyeOff, Sparkles, Check, User, Phone, AlertCircle, X } from "lucide-react";
+import { Eye, EyeOff, Check, AlertCircle, X, ShieldCheck } from "lucide-react";
 import { authApi } from "../lib/api";
+import { createSafeBackdropProps, useGlobalModalEscape } from "./common/modalDismiss";
 
 interface LoginModalProps {
   isOpen: boolean;
@@ -31,9 +32,48 @@ export default function LoginModal({ isOpen, onClose, onLoginSuccess }: LoginMod
 
   // General States
   const [isLoading, setIsLoading] = useState(false);
+  const [googleLoading, setGoogleLoading] = useState(false);
   const [isSuccess, setIsSuccess] = useState(false);
   const [successMessage, setSuccessMessage] = useState("");
   const [errorMessage, setErrorMessage] = useState("");
+
+  // Safe Google Account Linking State
+  const [linkRequired, setLinkRequired] = useState<{
+    email: string;
+    name: string;
+    picture?: string | null;
+  } | null>(null);
+  const [linkPassword, setLinkPassword] = useState("");
+  const [showLinkPassword, setShowLinkPassword] = useState(false);
+  const [linkSubmitting, setLinkSubmitting] = useState(false);
+
+  const googlePopupRef = useRef<Window | null>(null);
+  const googlePollRef = useRef<number | null>(null);
+  const backdropMouseDownRef = useRef(false);
+
+  const mapRoleName = (roleName?: string): "user" | "student" | "admin" | "teacher" => {
+    const rawRole = (roleName || "").toLowerCase();
+    if (rawRole === "administrator" || rawRole === "admin") return "admin";
+    if (rawRole === "teacher") return "teacher";
+    if (rawRole === "student") return "student";
+    return "user";
+  };
+
+  const cleanupGooglePopup = useCallback(() => {
+    if (googlePollRef.current !== null) {
+      window.clearInterval(googlePollRef.current);
+      googlePollRef.current = null;
+    }
+    googlePopupRef.current = null;
+  }, []);
+
+  const handleClose = useCallback(() => {
+    cleanupGooglePopup();
+    if (linkRequired) {
+      authApi.cancelGoogleLink().catch(() => {});
+    }
+    onClose();
+  }, [cleanupGooglePopup, linkRequired, onClose]);
 
   // Prevent background scrolling when open
   useEffect(() => {
@@ -50,29 +90,99 @@ export default function LoginModal({ isOpen, onClose, onLoginSuccess }: LoginMod
   // Reset modal state when closed
   useEffect(() => {
     if (!isOpen) {
+      cleanupGooglePopup();
       setIsSuccess(false);
       setErrorMessage("");
       setIsLoading(false);
+      setGoogleLoading(false);
+      setLinkRequired(null);
+      setLinkPassword("");
+      setShowLinkPassword(false);
+      setLinkSubmitting(false);
     }
-  }, [isOpen]);
+  }, [isOpen, cleanupGooglePopup]);
 
-  // Handle Esc key to close
+  // Cleanup on unmount
   useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && isOpen) {
-        onClose();
+    return () => {
+      cleanupGooglePopup();
+    };
+  }, [cleanupGooglePopup]);
+
+  // Listen for Google OAuth popup postMessage responses (strict origin & source checks)
+  useEffect(() => {
+    const mapOAuthErrorMessage = (code?: string, fallback?: string): string => {
+      switch (code) {
+        case "access_denied":
+          return "ورود با گوگل توسط کاربر لغو شد.";
+        case "invalid_state":
+          return "نشست امنیتی ورود با گوگل منقضی یا نامعتبر شده است. لطفاً دوباره تلاش کنید.";
+        case "email_not_verified":
+          return "ایمیل حساب گوگل شما تایید نشده است. امکان ورود با ایمیل تاییدنشده وجود ندارد.";
+        case "account_conflict":
+          return "این حساب گوگل قبلاً به حساب کاربری دیگری متصل شده است.";
+        case "not_configured":
+          return "ورود با گوگل هنوز در سرور پیکربندی نشده است. لطفاً از ایمیل و رمز عبور استفاده کنید.";
+        default:
+          return fallback || "خطا در ورود با گوگل. لطفاً دوباره تلاش کنید.";
       }
     };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [isOpen, onClose]);
 
-  // Handle click outside to close
-  const handleBackdropClick = (e: React.MouseEvent) => {
-    if (modalRef.current && !modalRef.current.contains(e.target as Node)) {
-      onClose();
-    }
-  };
+    const handleMessage = async (event: MessageEvent) => {
+      if (event.origin !== window.location.origin) return;
+      if (!googlePopupRef.current || event.source !== googlePopupRef.current) return;
+      const data = event.data;
+      if (!data || typeof data !== "object") return;
+
+      if (data.type === "OAUTH_AUTH_SUCCESS") {
+        cleanupGooglePopup();
+        setErrorMessage("");
+        setGoogleLoading(true);
+        try {
+          const meRes = await authApi.getMe();
+          const user = meRes?.data?.user;
+          if (!user) {
+            throw new Error("اطلاعات حساب کاربری دریافت نشد.");
+          }
+          const role = mapRoleName(user.roleName);
+          setGoogleLoading(false);
+          setIsSuccess(true);
+          setSuccessMessage(`خوش آمدید، ${user.name}!`);
+          setTimeout(() => {
+            if (onLoginSuccess) {
+              onLoginSuccess(role, user);
+            }
+          }, 900);
+        } catch (err: any) {
+          setGoogleLoading(false);
+          setErrorMessage(err?.message || "دریافت اطلاعات حساب پس از ورود با گوگل ناموفق بود.");
+        }
+      } else if (data.type === "OAUTH_LINK_REQUIRED") {
+        cleanupGooglePopup();
+        setGoogleLoading(false);
+        setErrorMessage("");
+        setLinkPassword("");
+        setShowLinkPassword(false);
+        setLinkRequired({
+          email: typeof data.email === "string" ? data.email : "",
+          name: typeof data.name === "string" ? data.name : "",
+          picture: typeof data.picture === "string" ? data.picture : null
+        });
+      } else if (data.type === "OAUTH_AUTH_ERROR") {
+        cleanupGooglePopup();
+        setGoogleLoading(false);
+        setErrorMessage(mapOAuthErrorMessage(data.code || data.error, data.message));
+      }
+    };
+
+    window.addEventListener("message", handleMessage);
+    return () => window.removeEventListener("message", handleMessage);
+  }, [cleanupGooglePopup, onLoginSuccess]);
+
+  // Nested-stack-aware Escape handling
+  useGlobalModalEscape(isOpen, handleClose);
+
+  const backdropProps = createSafeBackdropProps(handleClose, backdropMouseDownRef);
 
   const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -183,9 +293,113 @@ export default function LoginModal({ isOpen, onClose, onLoginSuccess }: LoginMod
     }
   };
 
-  const handleGoogleLogin = () => {
-    // Real OAuth redirection
-    window.location.href = "/api/auth/google";
+  const handleGoogleLogin = async (mode: "login" | "signup") => {
+    if (googleLoading || isLoading || linkSubmitting) return;
+    setErrorMessage("");
+
+    // Open blank popup synchronously inside the user gesture to avoid popup blockers
+    const width = 520;
+    const height = 640;
+    const left = Math.max(0, window.screenX + (window.outerWidth - width) / 2);
+    const top = Math.max(0, window.screenY + (window.outerHeight - height) / 2);
+    const popup = window.open(
+      "about:blank",
+      "roozzero_google_oauth",
+      `width=${width},height=${height},left=${left},top=${top},scrollbars=yes,resizable=yes`
+    );
+
+    if (!popup) {
+      setErrorMessage("پنجره بازشو (Popup) توسط مرورگر مسدود شد. لطفاً اجازه باز شدن پنجره را بدهید و دوباره تلاش کنید.");
+      return;
+    }
+
+    cleanupGooglePopup();
+    googlePopupRef.current = popup;
+    setGoogleLoading(true);
+
+    try {
+      const res = await authApi.getGoogleAuthUrl(mode);
+      const authUrl = res?.data?.url;
+      if (!authUrl) {
+        throw new Error("آدرس احراز هویت گوگل دریافت نشد.");
+      }
+
+      if (popup.closed) {
+        cleanupGooglePopup();
+        setGoogleLoading(false);
+        return;
+      }
+
+      popup.location.href = authUrl;
+
+      googlePollRef.current = window.setInterval(() => {
+        if (!googlePopupRef.current || googlePopupRef.current.closed) {
+          cleanupGooglePopup();
+          setGoogleLoading(false);
+        }
+      }, 500);
+    } catch (err: any) {
+      try {
+        if (!popup.closed) popup.close();
+      } catch {
+        // Ignore cross-origin close errors
+      }
+      cleanupGooglePopup();
+      setGoogleLoading(false);
+      const code = err?.code || "";
+      if (code === "OAUTH_NOT_CONFIGURED" || err?.status === 501 || err?.status === 503) {
+        setErrorMessage("ورود با گوگل هنوز در سرور پیکربندی نشده است. لطفاً با ایمیل و رمز عبور وارد شوید.");
+      } else {
+        setErrorMessage(err?.message || "شروع فرآیند ورود با گوگل با خطا مواجه شد.");
+      }
+    }
+  };
+
+  const handleConfirmGoogleLink = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (linkSubmitting) return;
+    setErrorMessage("");
+
+    if (!linkPassword) {
+      setErrorMessage("برای اتصال حساب گوگل، لطفاً رمز عبور فعلی حساب خود را وارد کنید.");
+      return;
+    }
+
+    setLinkSubmitting(true);
+    try {
+      const res = await authApi.confirmGoogleLink(linkPassword);
+      const user = res?.data?.user;
+      if (!user) {
+        throw new Error("اطلاعات حساب کاربری دریافت نشد.");
+      }
+      const role = mapRoleName(user.roleName);
+      setLinkSubmitting(false);
+      setLinkRequired(null);
+      setLinkPassword("");
+      setIsSuccess(true);
+      setSuccessMessage("حساب گوگل با موفقیت متصل شد!");
+      setTimeout(() => {
+        if (onLoginSuccess) {
+          onLoginSuccess(role, user);
+        }
+      }, 900);
+    } catch (err: any) {
+      setLinkSubmitting(false);
+      setErrorMessage(err?.message || "رمز عبور وارد شده نادرست است.");
+    }
+  };
+
+  const handleCancelGoogleLink = async () => {
+    setLinkRequired(null);
+    setLinkPassword("");
+    setShowLinkPassword(false);
+    setErrorMessage("");
+    setActiveTab("login");
+    try {
+      await authApi.cancelGoogleLink();
+    } catch {
+      // Ignore cleanup errors
+    }
   };
 
   if (!isOpen) return null;
@@ -193,7 +407,7 @@ export default function LoginModal({ isOpen, onClose, onLoginSuccess }: LoginMod
   return (
     <AnimatePresence>
       <div 
-        onClick={handleBackdropClick}
+        {...backdropProps}
         className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md overflow-y-auto"
       >
         <motion.div
@@ -206,7 +420,8 @@ export default function LoginModal({ isOpen, onClose, onLoginSuccess }: LoginMod
         >
           {/* Close Button */}
           <button 
-            onClick={onClose}
+            type="button"
+            onClick={handleClose}
             className="absolute top-5 right-5 p-1.5 rounded-full border border-white/10 bg-white/[0.02] hover:bg-white/[0.08] text-white/60 hover:text-white transition-all cursor-pointer z-20"
             aria-label="Close login modal"
           >
@@ -243,7 +458,99 @@ export default function LoginModal({ isOpen, onClose, onLoginSuccess }: LoginMod
 
             {/* TAB CONTROLS */}
             <AnimatePresence mode="wait">
-              {!isSuccess ? (
+              {linkRequired ? (
+                <motion.form
+                  key="google-link-confirm"
+                  dir="rtl"
+                  onSubmit={handleConfirmGoogleLink}
+                  noValidate
+                  initial={{ opacity: 0, y: 10 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -10 }}
+                  transition={{ duration: 0.3 }}
+                  className="space-y-4 text-right font-sans"
+                >
+                  <div className="flex items-start gap-3 p-4 rounded-2xl border border-emerald-500/20 bg-emerald-500/[0.06] text-emerald-100">
+                    <ShieldCheck size={20} className="shrink-0 mt-0.5 text-emerald-400" />
+                    <div className="space-y-1">
+                      <h3 className="text-sm font-bold text-white">تایید اتصال حساب گوگل</h3>
+                      <p className="text-xs leading-relaxed text-white/75">
+                        یک حساب کاربری با ایمیل{" "}
+                        <span dir="ltr" className="inline-block font-mono text-emerald-300 font-semibold">
+                          {linkRequired.email}
+                        </span>{" "}
+                        از قبل وجود دارد. برای حفظ امنیت و اتصال امن حساب گوگل به این حساب، رمز عبور فعلی خود را وارد کنید.
+                      </p>
+                    </div>
+                  </div>
+
+                  <AnimatePresence>
+                    {errorMessage && (
+                      <motion.div
+                        initial={{ opacity: 0, height: 0, y: -8 }}
+                        animate={{ opacity: 1, height: "auto", y: 0 }}
+                        exit={{ opacity: 0, height: 0, y: -8 }}
+                        className="flex items-start gap-2.5 p-3 rounded-2xl border border-red-500/20 bg-red-500/[0.06] text-red-300"
+                      >
+                        <AlertCircle size={15} className="shrink-0 mt-0.5 text-red-400" />
+                        <p className="text-xs font-semibold leading-relaxed">{errorMessage}</p>
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
+
+                  <div className="space-y-1.5">
+                    <label htmlFor="modal-link-password" className="block text-xs font-semibold text-white/80">
+                      رمز عبور فعلی حساب
+                    </label>
+                    <div className="relative">
+                      <input
+                        id="modal-link-password"
+                        type={showLinkPassword ? "text" : "password"}
+                        autoFocus
+                        dir="ltr"
+                        required
+                        placeholder="••••••••"
+                        value={linkPassword}
+                        onChange={(e) => {
+                          setLinkPassword(e.target.value);
+                          setErrorMessage("");
+                        }}
+                        className="w-full bg-[#0a0a0f] border border-white/10 hover:border-white/20 focus:border-emerald-500 rounded-xl pl-11 pr-4 py-2.5 text-sm text-white placeholder-white/25 focus:outline-none transition-all duration-300"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowLinkPassword(!showLinkPassword)}
+                        className="absolute left-3.5 top-1/2 -translate-y-1/2 text-white/35 hover:text-white/70 transition-colors focus:outline-none p-1 rounded cursor-pointer"
+                        aria-label={showLinkPassword ? "مخفی کردن رمز عبور" : "نمایش رمز عبور"}
+                      >
+                        {showLinkPassword ? <EyeOff size={15} /> : <Eye size={15} />}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-col-reverse sm:flex-row items-center gap-2.5 pt-1">
+                    <button
+                      type="button"
+                      onClick={handleCancelGoogleLink}
+                      disabled={linkSubmitting}
+                      className="w-full sm:w-auto px-5 py-2.5 rounded-xl border border-white/10 bg-white/[0.03] hover:bg-white/[0.07] text-white/75 hover:text-white text-xs font-semibold transition-all cursor-pointer disabled:opacity-50"
+                    >
+                      انصراف
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={linkSubmitting}
+                      className="w-full sm:flex-1 py-2.5 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shadow-[0_4px_20px_rgba(16,185,129,0.25)] transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+                    >
+                      {linkSubmitting ? (
+                        <div className="h-4 w-4 border-2 border-white/35 border-t-white rounded-full animate-spin" />
+                      ) : (
+                        <span>تایید رمز و اتصال حساب گوگل</span>
+                      )}
+                    </button>
+                  </div>
+                </motion.form>
+              ) : !isSuccess ? (
                 <motion.div
                   key="auth-container"
                   initial={{ opacity: 1 }}
@@ -423,21 +730,27 @@ export default function LoginModal({ isOpen, onClose, onLoginSuccess }: LoginMod
                           <div className="flex-grow border-t border-white/[0.06]"></div>
                         </div>
 
-                        {/* Social Login Button: Continue with Google */}
+                        {/* Social Login Button: ورود با گوگل */}
                         <motion.button
                           type="button"
-                          onClick={handleGoogleLogin}
-                          whileHover={{ scale: 1.01, y: -1 }}
-                          whileTap={{ scale: 0.99 }}
-                          className="w-full flex items-center justify-center gap-3 px-5 py-3 rounded-xl border border-white/10 bg-[#0a0a0f] text-white/80 hover:text-white hover:border-white/20 hover:bg-white/[0.02] transition-all duration-300 font-sans text-xs sm:text-sm font-semibold tracking-wide"
+                          dir="rtl"
+                          disabled={googleLoading || isLoading}
+                          onClick={() => handleGoogleLogin("login")}
+                          whileHover={googleLoading || isLoading ? undefined : { scale: 1.01, y: -1 }}
+                          whileTap={googleLoading || isLoading ? undefined : { scale: 0.99 }}
+                          className="w-full flex items-center justify-center gap-3 px-5 py-3 rounded-xl border border-white/15 bg-[#0a0a0f] text-white/90 hover:text-white hover:border-white/30 hover:bg-white/[0.04] transition-all duration-300 font-sans text-xs sm:text-sm font-semibold tracking-wide cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
                         >
-                          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" className="shrink-0">
-                            <path d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" fill="#4285F4"/>
-                            <path d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" fill="#34A853"/>
-                            <path d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z" fill="#FBBC05"/>
-                            <path d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z" fill="#EA4335"/>
-                          </svg>
-                          <span>Continue with Google</span>
+                          {googleLoading ? (
+                            <div className="h-4 w-4 border-2 border-white/30 border-t-emerald-400 rounded-full animate-spin shrink-0" />
+                          ) : (
+                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" className="shrink-0">
+                              <path d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" fill="#4285F4"/>
+                              <path d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" fill="#34A853"/>
+                              <path d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z" fill="#FBBC05"/>
+                              <path d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z" fill="#EA4335"/>
+                            </svg>
+                          )}
+                          <span>{googleLoading ? "در حال اتصال به گوگل..." : "ورود با گوگل"}</span>
                         </motion.button>
                       </motion.form>
                     ) : (
@@ -627,21 +940,27 @@ export default function LoginModal({ isOpen, onClose, onLoginSuccess }: LoginMod
                           <div className="flex-grow border-t border-white/[0.06]"></div>
                         </div>
 
-                        {/* Google Login for Sign up */}
+                        {/* Google Sign Up Button: ثبت‌نام با گوگل */}
                         <motion.button
                           type="button"
-                          onClick={handleGoogleLogin}
-                          whileHover={{ scale: 1.01, y: -1 }}
-                          whileTap={{ scale: 0.99 }}
-                          className="w-full flex items-center justify-center gap-3 px-5 py-2.5 rounded-xl border border-white/10 bg-[#0a0a0f] text-white/80 hover:text-white hover:border-white/20 hover:bg-white/[0.02] transition-all duration-300 font-sans text-xs sm:text-sm font-semibold tracking-wide"
+                          dir="rtl"
+                          disabled={googleLoading || isLoading}
+                          onClick={() => handleGoogleLogin("signup")}
+                          whileHover={googleLoading || isLoading ? undefined : { scale: 1.01, y: -1 }}
+                          whileTap={googleLoading || isLoading ? undefined : { scale: 0.99 }}
+                          className="w-full flex items-center justify-center gap-3 px-5 py-2.5 rounded-xl border border-white/15 bg-[#0a0a0f] text-white/90 hover:text-white hover:border-white/30 hover:bg-white/[0.04] transition-all duration-300 font-sans text-xs sm:text-sm font-semibold tracking-wide cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
                         >
-                          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" className="shrink-0">
-                            <path d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" fill="#4285F4"/>
-                            <path d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" fill="#34A853"/>
-                            <path d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z" fill="#FBBC05"/>
-                            <path d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z" fill="#EA4335"/>
-                          </svg>
-                          <span>Continue with Google</span>
+                          {googleLoading ? (
+                            <div className="h-4 w-4 border-2 border-white/30 border-t-emerald-400 rounded-full animate-spin shrink-0" />
+                          ) : (
+                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" className="shrink-0">
+                              <path d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" fill="#4285F4"/>
+                              <path d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" fill="#34A853"/>
+                              <path d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z" fill="#FBBC05"/>
+                              <path d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z" fill="#EA4335"/>
+                            </svg>
+                          )}
+                          <span>{googleLoading ? "در حال اتصال به گوگل..." : "ثبت‌نام با گوگل"}</span>
                         </motion.button>
                       </motion.form>
                     )}

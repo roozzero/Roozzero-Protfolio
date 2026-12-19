@@ -1,6 +1,7 @@
 import React from "react";
 import { motion, AnimatePresence } from "motion/react";
 import { AlertTriangle, Trash2, X } from "lucide-react";
+import { useModalDismiss } from "./modalDismiss";
 
 interface DeleteConfirmModalProps {
   isOpen: boolean;
@@ -23,12 +24,22 @@ export default function DeleteConfirmModal({
   onConfirm,
   onClose
 }: DeleteConfirmModalProps) {
+  const { backdropProps, dialogProps, requestClose } = useModalDismiss({
+    isOpen,
+    onClose,
+    disabled: isDeleting,
+  });
+
   if (!isOpen) return null;
 
   return (
     <AnimatePresence>
-      <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm">
+      <div
+        {...backdropProps}
+        className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm"
+      >
         <motion.div
+          {...dialogProps}
           initial={{ opacity: 0, scale: 0.95, y: 10 }}
           animate={{ opacity: 1, scale: 1, y: 0 }}
           exit={{ opacity: 0, scale: 0.95, y: 10 }}
@@ -37,7 +48,7 @@ export default function DeleteConfirmModal({
         >
           {/* Close button */}
           <button
-            onClick={onClose}
+            onClick={requestClose}
             disabled={isDeleting}
             className="absolute top-4 right-4 p-1.5 rounded-lg text-white/40 hover:text-white hover:bg-white/5 transition-colors cursor-pointer"
           >

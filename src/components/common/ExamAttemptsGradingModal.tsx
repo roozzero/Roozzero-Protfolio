@@ -12,6 +12,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { adminApi, teacherApi } from "../../lib/api";
+import { useModalDismiss, UnsavedChangesDialog } from "./modalDismiss";
 
 interface ExamAttemptsGradingModalProps {
   isOpen: boolean;
@@ -45,6 +46,7 @@ export default function ExamAttemptsGradingModal({
   const [qScores, setQScores] = useState<Record<string, string>>({});
   const [qFeedbacks, setQFeedbacks] = useState<Record<string, string>>({});
   const [teacherFeedback, setTeacherFeedback] = useState("");
+  const [initialGradeSnapshot, setInitialGradeSnapshot] = useState("");
   const [isSaving, setIsSaving] = useState(false);
   const [isPublishingAll, setIsPublishingAll] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -101,6 +103,7 @@ export default function ExamAttemptsGradingModal({
         }
         setQScores(scoresInit);
         setQFeedbacks(fbInit);
+        setInitialGradeSnapshot(JSON.stringify({ s: scoresInit, f: fbInit, t: d.teacherFeedback || "" }));
       }
     } catch (err: any) {
       setSaveError(err?.message || "Failed to load attempt answers.");
@@ -119,14 +122,25 @@ export default function ExamAttemptsGradingModal({
     loadAttemptDetail(examId, selectedAttemptId);
   }, [isOpen, examId, selectedAttemptId]);
 
-  useEffect(() => {
-    if (!isOpen) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !isSaving) onClose();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isOpen, isSaving, onClose]);
+  const currentGradeSnapshot = JSON.stringify({ s: qScores, f: qFeedbacks, t: teacherFeedback });
+  const isGradingDirty =
+    Boolean(attemptDetail) &&
+    Boolean(initialGradeSnapshot) &&
+    currentGradeSnapshot !== initialGradeSnapshot;
+
+  const {
+    backdropProps,
+    dialogProps,
+    requestClose,
+    showDiscardConfirm,
+    confirmDiscard,
+    cancelDiscard,
+  } = useModalDismiss({
+    isOpen: Boolean(isOpen && examId),
+    onClose,
+    isDirty: isGradingDirty && !isSaving,
+    disabled: isSaving,
+  });
 
   if (!isOpen || !examId) return null;
 
@@ -223,8 +237,14 @@ export default function ExamAttemptsGradingModal({
   const gradedCount = submittedAttempts.filter((a) => a.resultsReleased).length;
 
   const modal = (
-    <div className="fixed inset-0 z-[92] flex items-center justify-center p-3 sm:p-5 bg-black/85 backdrop-blur-sm">
-      <div className="w-full max-w-6xl max-h-[92vh] bg-[#090a0e] border border-white/10 rounded-3xl shadow-2xl flex flex-col overflow-hidden text-left">
+    <div
+      {...backdropProps}
+      className="fixed inset-0 z-[92] flex items-center justify-center p-3 sm:p-5 bg-black/85 backdrop-blur-sm"
+    >
+      <div
+        {...dialogProps}
+        className="w-full max-w-6xl max-h-[92vh] bg-[#090a0e] border border-white/10 rounded-3xl shadow-2xl flex flex-col overflow-hidden text-left"
+      >
         {/* Header */}
         <div className="px-6 py-4 border-b border-white/[0.08] flex flex-wrap items-center justify-between gap-3 bg-white/[0.015]">
           <div className="min-w-0">
@@ -253,7 +273,7 @@ export default function ExamAttemptsGradingModal({
             )}
             <button
               type="button"
-              onClick={onClose}
+              onClick={requestClose}
               className="p-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] text-white/60 hover:text-white cursor-pointer"
             >
               <X size={16} />
@@ -602,5 +622,14 @@ export default function ExamAttemptsGradingModal({
     </div>
   );
 
-  return typeof document !== "undefined" ? createPortal(modal, document.body) : null;
+  return (
+    <>
+      {typeof document !== "undefined" ? createPortal(modal, document.body) : null}
+      <UnsavedChangesDialog
+        isOpen={showDiscardConfirm}
+        onKeepEditing={cancelDiscard}
+        onDiscard={confirmDiscard}
+      />
+    </>
+  );
 }

@@ -5,6 +5,7 @@ import {
   ListOrdered, ChevronDown, ChevronRight, Save, AlertCircle, CheckCircle2
 } from "lucide-react";
 import { adminApi, teacherApi } from "../../lib/api";
+import { useModalDismiss, UnsavedChangesDialog } from "./modalDismiss";
 
 export interface SyllabusItem {
   id: string;
@@ -246,12 +247,33 @@ export default function CourseSyllabusModal({
     }
   };
 
+  const isSyllabusDirty =
+    JSON.stringify(syllabus) !== JSON.stringify(initialSyllabus || []);
+  const {
+    backdropProps,
+    dialogProps,
+    requestClose,
+    showDiscardConfirm,
+    confirmDiscard,
+    cancelDiscard,
+  } = useModalDismiss({
+    isOpen,
+    onClose,
+    isDirty: isSyllabusDirty && !isSaving,
+    disabled: isSaving,
+  });
+
   if (!isOpen) return null;
 
   return (
+    <>
     <AnimatePresence>
-      <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md">
+      <div
+        {...backdropProps}
+        className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md"
+      >
         <motion.div
+          {...dialogProps}
           initial={{ opacity: 0, scale: 0.95, y: 10 }}
           animate={{ opacity: 1, scale: 1, y: 0 }}
           exit={{ opacity: 0, scale: 0.95, y: 10 }}
@@ -271,7 +293,7 @@ export default function CourseSyllabusModal({
               </div>
             </div>
             <button
-              onClick={onClose}
+              onClick={requestClose}
               className="p-1.5 rounded-lg text-white/40 hover:text-white hover:bg-white/5 transition-colors cursor-pointer"
             >
               <X size={18} />
@@ -571,5 +593,11 @@ export default function CourseSyllabusModal({
         </motion.div>
       </div>
     </AnimatePresence>
+    <UnsavedChangesDialog
+      isOpen={showDiscardConfirm}
+      onKeepEditing={cancelDiscard}
+      onDiscard={confirmDiscard}
+    />
+    </>
   );
 }

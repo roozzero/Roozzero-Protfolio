@@ -50,17 +50,87 @@ export function parseJsonSafe<T>(val: any, fallback: T): T {
   }
 }
 
+function isValidDateTimeParts(y: number, m: number, d: number, hh = 0, mm = 0, ss = 0): boolean {
+  if (m < 1 || m > 12 || d < 1 || d > 31 || hh < 0 || hh > 23 || mm < 0 || mm > 59 || ss < 0 || ss > 59) {
+    return false;
+  }
+  const check = new Date(Date.UTC(y, m - 1, d, hh, mm, ss));
+  return (
+    !isNaN(check.getTime()) &&
+    check.getUTCFullYear() === y &&
+    check.getUTCMonth() === m - 1 &&
+    check.getUTCDate() === d &&
+    check.getUTCHours() === hh &&
+    check.getUTCMinutes() === mm &&
+    check.getUTCSeconds() === ss
+  );
+}
+
+/**
+ * Extracts the wall-clock calendar date (YYYY-MM-DD) from an offset-aware ISO timestamp
+ * (e.g. `2026-12-20T23:30:00+03:30` -> `2026-12-20`) so fallback due_date does not shift
+ * across midnight when converted to UTC.
+ */
+export function extractOffsetDateYmd(input: any): string | null {
+  if (input === null || input === undefined) return null;
+  const raw = String(input).trim();
+  const m = raw.match(/^(\d{4})-(\d{2})-(\d{2})[T ]\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?$/i);
+  if (!m) return null;
+  const y = Number(m[1]);
+  const mo = Number(m[2]);
+  const d = Number(m[3]);
+  if (!isValidDateTimeParts(y, mo, d)) return null;
+  return `${m[1]}-${m[2]}-${m[3]}`;
+}
+
 export function toSqlDateTime(input: any): string | null {
   if (input === null || input === undefined || String(input).trim() === "") return null;
+  if (input instanceof Date) {
+    return isNaN(input.getTime()) ? null : input.toISOString().slice(0, 19).replace("T", " ");
+  }
   const raw = String(input).trim();
-  // If date-only YYYY-MM-DD, keep midnight or parse safely
-  const d = /^\d{4}-\d{2}-\d{2}$/.test(raw)
-    ? new Date(`${raw}T00:00:00.000Z`)
-    : /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(:\d{2})?$/.test(raw)
-      ? new Date(raw.replace(" ", "T") + (raw.length === 16 ? ":00Z" : "Z"))
-      : new Date(raw);
-  if (isNaN(d.getTime())) return null;
-  return d.toISOString().slice(0, 19).replace("T", " ");
+
+  // Date-only YYYY-MM-DD
+  const dateOnlyMatch = raw.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (dateOnlyMatch) {
+    const [, y, mo, d] = dateOnlyMatch;
+    if (!isValidDateTimeParts(Number(y), Number(mo), Number(d))) return null;
+    return `${y}-${mo}-${d} 00:00:00`;
+  }
+
+  // Naive YYYY-MM-DD HH:MM(:SS)? or YYYY-MM-DDTHH:MM(:SS)? (no offset -> treat strictly as UTC)
+  const naiveMatch = raw.match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?$/);
+  if (naiveMatch) {
+    const [, y, mo, d, hh, mm, ss = "00"] = naiveMatch;
+    if (!isValidDateTimeParts(Number(y), Number(mo), Number(d), Number(hh), Number(mm), Number(ss))) {
+      return null;
+    }
+    return `${y}-${mo}-${d} ${hh}:${mm}:${ss}`;
+  }
+
+  // Offset-aware ISO 8601 (e.g. 2026-12-20T14:30:00+03:30 or 2026-12-20T11:00:00.000Z)
+  const isoMatch = raw.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?(Z|[+-]\d{2}:?\d{2})$/i);
+  if (isoMatch) {
+    const [, y, mo, d, hh, mm, ss = "00"] = isoMatch;
+    if (!isValidDateTimeParts(Number(y), Number(mo), Number(d), Number(hh), Number(mm), Number(ss))) {
+      return null;
+    }
+    const offsetRaw = isoMatch[7].toUpperCase();
+    const normalizedOffset = offsetRaw === "Z"
+      ? "Z"
+      : offsetRaw.includes(":")
+        ? offsetRaw
+        : `${offsetRaw.slice(0, 3)}:${offsetRaw.slice(3)}`;
+    if (normalizedOffset !== "Z") {
+      const offH = Number(normalizedOffset.slice(1, 3));
+      const offM = Number(normalizedOffset.slice(4, 6));
+      if (offH > 14 || offM > 59) return null;
+    }
+    const dt = new Date(`${y}-${mo}-${d}T${hh}:${mm}:${ss}${normalizedOffset}`);
+    return isNaN(dt.getTime()) ? null : dt.toISOString().slice(0, 19).replace("T", " ");
+  }
+
+  return null;
 }
 
 export function dbDateTimeToIso(val: any): string | null {
@@ -70,12 +140,17 @@ export function dbDateTimeToIso(val: any): string | null {
   }
   const s = String(val).trim();
   if (!s) return null;
-  if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(s)) {
-    const d = new Date(`${s.replace(" ", "T")}Z`);
-    return isNaN(d.getTime()) ? null : d.toISOString();
+  const sqlMatch = s.match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?$/);
+  if (sqlMatch) {
+    const [, y, mo, d, hh, mm, ss = "00"] = sqlMatch;
+    if (!isValidDateTimeParts(Number(y), Number(mo), Number(d), Number(hh), Number(mm), Number(ss))) {
+      return null;
+    }
+    const dt = new Date(`${y}-${mo}-${d}T${hh}:${mm}:${ss}.000Z`);
+    return isNaN(dt.getTime()) ? null : dt.toISOString();
   }
-  const d = new Date(s);
-  return isNaN(d.getTime()) ? s : d.toISOString();
+  const dt = new Date(s);
+  return isNaN(dt.getTime()) ? null : dt.toISOString();
 }
 
 export function dbDateToYmd(val: any): string {
@@ -564,9 +639,7 @@ export function validateExamPayload(
   const dueDate =
     payload?.dueDate && String(payload.dueDate).trim()
       ? String(payload.dueDate).trim().slice(0, 10)
-      : endAtSql
-        ? endAtSql.slice(0, 10)
-        : null;
+      : extractOffsetDateYmd(payload?.endAt) || (endAtSql ? endAtSql.slice(0, 10) : null);
 
   return {
     valid: true,

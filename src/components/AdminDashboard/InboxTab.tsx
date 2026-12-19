@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import { adminApi, downloadProtectedFile } from "../../lib/api";
 import DeleteConfirmModal from "../common/DeleteConfirmModal";
+import { createSafeBackdropProps, useGlobalModalEscape } from "../common/modalDismiss";
 
 // Types
 export interface AdminMessage {
@@ -65,6 +66,8 @@ export default function InboxTab({
 }: InboxTabProps) {
   const [activeTab, setActiveTab] = useState<"inbox" | "tickets" | "announcements">("inbox");
   const [isComposeModalOpen, setIsComposeModalOpen] = useState(false);
+  const composeBackdropRef = useRef(false);
+  useGlobalModalEscape(isComposeModalOpen, () => setIsComposeModalOpen(false));
 
   // Backend-backed conversations state
   const [conversations, setConversations] = useState<Conversation[]>([]);
@@ -1806,8 +1809,12 @@ export default function InboxTab({
       {/* ==================== COMPOSE MESSAGE MODAL ==================== */}
       <AnimatePresence>
         {isComposeModalOpen && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md">
+          <div
+            {...createSafeBackdropProps(() => setIsComposeModalOpen(false), composeBackdropRef)}
+            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md"
+          >
             <motion.div
+              onClick={(e) => e.stopPropagation()}
               initial={{ opacity: 0, scale: 0.95, y: 12 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.95, y: 12 }}

@@ -1955,7 +1955,15 @@ export default function ProjectsSection() {
          ========================================================================= */}
       {showTicketModal && (
         <div
-          onClick={() => setShowTicketModal(false)}
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) e.currentTarget.dataset.backdropDown = "1";
+          }}
+          onClick={(e) => {
+            if (e.target === e.currentTarget && e.currentTarget.dataset.backdropDown === "1") {
+              setShowTicketModal(false);
+            }
+            delete e.currentTarget.dataset.backdropDown;
+          }}
           className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md"
         >
           <motion.div

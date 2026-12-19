@@ -19,6 +19,7 @@ import { CourseCoverImage } from "./common/CourseCoverImage";
 import AssignmentsSection from "./common/AssignmentsSection";
 import ResourcesSection from "./common/ResourcesSection";
 import AssignmentSubmissionsModal from "./common/AssignmentSubmissionsModal";
+import { createSafeBackdropProps, useGlobalModalEscape, useModalDismiss, UnsavedChangesDialog } from "./common/modalDismiss";
 import {
   ResourceFilterBar,
   ResourceFileCategory,
@@ -570,6 +571,53 @@ export default function AcademicTab({
   const [studentSearchTerm, setStudentSearchTerm] = useState("");
   const [enrollingStudentId, setEnrollingStudentId] = useState<string | null>(null);
   const [studentModalAlert, setStudentModalAlert] = useState<{ type: "error" | "success"; text: string } | null>(null);
+
+  const courseModalDismiss = useModalDismiss({
+    isOpen: showCourseModal,
+    onClose: () => setShowCourseModal(false),
+    isDirty: Boolean(courseForm?.title?.trim?.() || courseForm?.description?.trim?.()),
+  });
+  const sessionModalDismiss = useModalDismiss({
+    isOpen: showSessionModal,
+    onClose: () => setShowSessionModal(false),
+    isDirty: Boolean(sessionForm?.title?.trim?.() || sessionForm?.description?.trim?.()),
+  });
+  const rejectProposalDismiss = useModalDismiss({
+    isOpen: rejectProposalModal.isOpen,
+    onClose: () => setRejectProposalModal((p) => ({ ...p, isOpen: false })),
+    isDirty: Boolean(rejectProposalModal.reason?.trim?.()),
+    disabled: Boolean(rejectProposalModal.isSubmitting),
+  });
+  const proposalDetailBackdropRef = React.useRef(false);
+  const rejectEnrollmentBackdropRef = React.useRef(false);
+  const academicResourceBackdropRef = React.useRef(false);
+  useGlobalModalEscape(
+    proposalDetailModal.isOpen,
+    () => setProposalDetailModal({ isOpen: false, proposal: null, isLoading: false, error: null })
+  );
+  useGlobalModalEscape(
+    rejectEnrollmentModal.isOpen,
+    () => setRejectEnrollmentModal((prev) => ({ ...prev, isOpen: false })),
+    Boolean(rejectEnrollmentModal.isSubmitting)
+  );
+  const assignmentModalDismiss = useModalDismiss({
+    isOpen: showAssignmentModal,
+    onClose: () => setShowAssignmentModal(false),
+    isDirty: Boolean(assignmentForm?.title?.trim?.() || assignmentForm?.description?.trim?.()),
+  });
+  const discussionModalDismiss = useModalDismiss({
+    isOpen: showDiscussionModal,
+    onClose: () => setShowDiscussionModal(false),
+    isDirty: Boolean(discussionForm?.title?.trim?.() || discussionForm?.text?.trim?.()),
+  });
+  const feedbackModalDismiss = useModalDismiss({
+    isOpen: showFeedbackModal,
+    onClose: () => setShowFeedbackModal(false),
+    isDirty: Boolean(feedbackForm.title.trim() || feedbackForm.content.trim()),
+    disabled: isSavingFeedback,
+  });
+  const addStudentBackdropRef = React.useRef(false);
+  useGlobalModalEscape(showAddStudentModal, () => setShowAddStudentModal(false));
 
   // Open Add Course Modal
   const handleOpenAddCourse = () => {
@@ -3210,8 +3258,12 @@ export default function AcademicTab({
       {/* CREATE & EDIT COURSE MODAL */}
       <AnimatePresence>
         {showCourseModal && (
-          <div className="fixed inset-0 bg-black/85 backdrop-blur-md flex items-center justify-center z-50 p-4">
+          <div
+            {...courseModalDismiss.backdropProps}
+            className="fixed inset-0 bg-black/85 backdrop-blur-md flex items-center justify-center z-50 p-4"
+          >
             <motion.div
+              {...courseModalDismiss.dialogProps}
               initial={{ opacity: 0, scale: 0.95, y: 10 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.95, y: 10 }}
@@ -3589,8 +3641,12 @@ export default function AcademicTab({
       {/* SCHEDULE / EDIT SESSION MODAL */}
       <AnimatePresence>
         {showSessionModal && (
-          <div className="fixed inset-0 bg-black/85 backdrop-blur-md flex items-center justify-center z-50 p-4">
+          <div
+            {...sessionModalDismiss.backdropProps}
+            className="fixed inset-0 bg-black/85 backdrop-blur-md flex items-center justify-center z-50 p-4"
+          >
             <motion.div
+              {...sessionModalDismiss.dialogProps}
               initial={{ opacity: 0, scale: 0.95, y: 10 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.95, y: 10 }}
@@ -3795,8 +3851,12 @@ export default function AcademicTab({
       {/* REJECT COURSE PROPOSAL MODAL (REQUIRED REASON — PHASE 6) */}
       <AnimatePresence>
         {rejectProposalModal.isOpen && (
-          <div className="fixed inset-0 bg-black/85 backdrop-blur-md flex items-center justify-center z-50 p-4">
+          <div
+            {...rejectProposalDismiss.backdropProps}
+            className="fixed inset-0 bg-black/85 backdrop-blur-md flex items-center justify-center z-50 p-4"
+          >
             <motion.div
+              {...rejectProposalDismiss.dialogProps}
               initial={{ opacity: 0, scale: 0.95 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.95 }}
@@ -3884,11 +3944,10 @@ export default function AcademicTab({
           return (
             <div
               data-proposal-detail-modal="true"
-              onClick={(e) => {
-                if (e.target === e.currentTarget) {
-                  setProposalDetailModal({ isOpen: false, proposal: null, isLoading: false, error: null });
-                }
-              }}
+              {...createSafeBackdropProps(
+                () => setProposalDetailModal({ isOpen: false, proposal: null, isLoading: false, error: null }),
+                proposalDetailBackdropRef
+              )}
               className="fixed inset-0 bg-black/85 backdrop-blur-md flex items-center justify-center z-50 p-4"
             >
               <motion.div
@@ -4100,11 +4159,11 @@ export default function AcademicTab({
         {rejectEnrollmentModal.isOpen && (
           <div
             data-reject-enrollment-modal="true"
-            onClick={(e) => {
-              if (e.target === e.currentTarget && !rejectEnrollmentModal.isSubmitting) {
-                setRejectEnrollmentModal((prev) => ({ ...prev, isOpen: false }));
-              }
-            }}
+            {...createSafeBackdropProps(
+              () => setRejectEnrollmentModal((prev) => ({ ...prev, isOpen: false })),
+              rejectEnrollmentBackdropRef,
+              Boolean(rejectEnrollmentModal.isSubmitting)
+            )}
             className="fixed inset-0 bg-black/85 backdrop-blur-md flex items-center justify-center z-50 p-4"
           >
             <motion.div
@@ -4192,11 +4251,7 @@ export default function AcademicTab({
                 exit={{ opacity: 0 }}
                 transition={{ duration: 0.14 }}
                 data-add-resource-modal="true"
-                onClick={(e) => {
-                  if (e.target === e.currentTarget) {
-                    handleAttemptCloseResourceModal();
-                  }
-                }}
+                {...createSafeBackdropProps(handleAttemptCloseResourceModal, academicResourceBackdropRef)}
                 className="fixed inset-0 bg-black/85 backdrop-blur-md flex items-center justify-center z-[120] p-4"
               >
             <motion.div
@@ -4369,8 +4424,12 @@ export default function AcademicTab({
       {/* COURSE ASSIGNMENT MODAL (CREATE / EDIT) */}
       <AnimatePresence>
         {showAssignmentModal && (
-          <div className="fixed inset-0 bg-black/85 backdrop-blur-md flex items-center justify-center z-50 p-4">
+          <div
+            {...assignmentModalDismiss.backdropProps}
+            className="fixed inset-0 bg-black/85 backdrop-blur-md flex items-center justify-center z-50 p-4"
+          >
             <motion.div
+              {...assignmentModalDismiss.dialogProps}
               initial={{ opacity: 0, scale: 0.95 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.95 }}
@@ -4545,8 +4604,12 @@ export default function AcademicTab({
       {/* COURSE DISCUSSION TOPIC MODAL */}
       <AnimatePresence>
         {showDiscussionModal && (
-          <div className="fixed inset-0 bg-black/85 backdrop-blur-md flex items-center justify-center z-50 p-4">
+          <div
+            {...discussionModalDismiss.backdropProps}
+            className="fixed inset-0 bg-black/85 backdrop-blur-md flex items-center justify-center z-50 p-4"
+          >
             <motion.div
+              {...discussionModalDismiss.dialogProps}
               initial={{ opacity: 0, scale: 0.95 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.95 }}
@@ -4627,8 +4690,12 @@ export default function AcademicTab({
       {/* COURSE FEEDBACK MODAL (ADMIN FEEDBACK / NOTE) */}
       <AnimatePresence>
         {showFeedbackModal && (
-          <div className="fixed inset-0 bg-black/85 backdrop-blur-md flex items-center justify-center z-50 p-4">
+          <div
+            {...feedbackModalDismiss.backdropProps}
+            className="fixed inset-0 bg-black/85 backdrop-blur-md flex items-center justify-center z-50 p-4"
+          >
             <motion.div
+              {...feedbackModalDismiss.dialogProps}
               initial={{ opacity: 0, scale: 0.95 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.95 }}
@@ -4720,8 +4787,12 @@ export default function AcademicTab({
       {/* ENROLL STUDENT MODAL */}
       <AnimatePresence>
         {showAddStudentModal && (
-          <div className="fixed inset-0 bg-black/85 backdrop-blur-md flex items-center justify-center z-50 p-4">
+          <div
+            {...createSafeBackdropProps(() => setShowAddStudentModal(false), addStudentBackdropRef)}
+            className="fixed inset-0 bg-black/85 backdrop-blur-md flex items-center justify-center z-50 p-4"
+          >
             <motion.div
+              onClick={(e) => e.stopPropagation()}
               initial={{ opacity: 0, scale: 0.95 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.95 }}
@@ -4844,6 +4915,37 @@ export default function AcademicTab({
           if (selectedCourseId) loadSelectedCourseDetail(selectedCourseId);
         }}
         onNotify={(msg, type) => showCustomToast?.(msg, type === "error" ? "warning" : "success")}
+      />
+
+      <UnsavedChangesDialog
+        isOpen={courseModalDismiss.showDiscardConfirm}
+        onKeepEditing={courseModalDismiss.cancelDiscard}
+        onDiscard={courseModalDismiss.confirmDiscard}
+      />
+      <UnsavedChangesDialog
+        isOpen={sessionModalDismiss.showDiscardConfirm}
+        onKeepEditing={sessionModalDismiss.cancelDiscard}
+        onDiscard={sessionModalDismiss.confirmDiscard}
+      />
+      <UnsavedChangesDialog
+        isOpen={rejectProposalDismiss.showDiscardConfirm}
+        onKeepEditing={rejectProposalDismiss.cancelDiscard}
+        onDiscard={rejectProposalDismiss.confirmDiscard}
+      />
+      <UnsavedChangesDialog
+        isOpen={assignmentModalDismiss.showDiscardConfirm}
+        onKeepEditing={assignmentModalDismiss.cancelDiscard}
+        onDiscard={assignmentModalDismiss.confirmDiscard}
+      />
+      <UnsavedChangesDialog
+        isOpen={discussionModalDismiss.showDiscardConfirm}
+        onKeepEditing={discussionModalDismiss.cancelDiscard}
+        onDiscard={discussionModalDismiss.confirmDiscard}
+      />
+      <UnsavedChangesDialog
+        isOpen={feedbackModalDismiss.showDiscardConfirm}
+        onKeepEditing={feedbackModalDismiss.cancelDiscard}
+        onDiscard={feedbackModalDismiss.confirmDiscard}
       />
     </div>
   );

@@ -92,6 +92,15 @@ function translateMysqlToSqliteStatements(rawSql: string): string[] {
     return [sql];
   }
 
+  // Handle CREATE [UNIQUE] INDEX statements idempotently on SQLite
+  if (/^CREATE\s+(?:UNIQUE\s+)?INDEX\b/i.test(trimmed)) {
+    const idxSql = trimmed.replace(
+      /^CREATE\s+(UNIQUE\s+)?INDEX\s+(?!IF\s+NOT\s+EXISTS\b)/i,
+      (_, uniq) => `CREATE ${uniq || ""}INDEX IF NOT EXISTS `
+    );
+    return [idxSql];
+  }
+
   // Handle DML statements (SELECT, INSERT, UPDATE, DELETE)
   let dml = trimmed
     .replace(/\bNOW\(\)/gi, "CURRENT_TIMESTAMP")
@@ -204,7 +213,7 @@ export function getMysqlPool(): mysql.Pool {
     enableKeepAlive: true,
     keepAliveInitialDelay: 10000,
     namedPlaceholders: true,
-    dateStrings: ["DATE"]
+    dateStrings: ["DATE", "DATETIME"]
   });
 
   return mysqlPool;

@@ -5,6 +5,20 @@ import { z } from "zod";
 import { query } from "../db/pool";
 import { createSession, destroySession, requireAuth, AuthenticatedUser, SESSION_COOKIE_NAME } from "../middleware/auth";
 import { rateLimiter } from "../middleware/rateLimiter";
+import {
+  clearPendingGoogleLink,
+  consumeOAuthState,
+  consumePendingGoogleLink,
+  createGoogleAuthorizationRequest,
+  exchangeAndVerifyGoogleCode,
+  getGoogleRedirectUri,
+  isAllowedOrigin,
+  isGoogleOAuthConfigured,
+  peekPendingGoogleLink,
+  renderOAuthPopupHtml,
+  resolveGoogleIdentityAndAccount,
+  storePendingGoogleLink,
+} from "../utils/googleOAuth";
 
 const router = Router();
 
@@ -419,30 +433,311 @@ router.post("/change-password", requireAuth, async (req: Request, res: Response)
 });
 
 // -------------------------------------------------------------
-// Google OAuth Endpoints
+// Google OAuth 2.0 / OpenID Connect Endpoints
 // -------------------------------------------------------------
-router.get("/google", (req: Request, res: Response) => {
-  if (!process.env.GOOGLE_CLIENT_ID || !process.env.GOOGLE_CLIENT_SECRET) {
+router.get("/google/status", (req: Request, res: Response) => {
+  return res.json({
+    success: true,
+    data: {
+      configured: isGoogleOAuthConfigured(),
+      redirectUri: getGoogleRedirectUri(),
+    },
+  });
+});
+
+router.get("/google/url", (req: Request, res: Response) => {
+  if (!isGoogleOAuthConfigured()) {
     return res.status(501).json({
       success: false,
       error: {
         code: "OAUTH_NOT_CONFIGURED",
-        message: "Google OAuth is not configured on this server. Please use email and password."
-      }
+        message: "ورود با گوگل در این سرور پیکربندی نشده است. لطفاً از ایمیل و رمز عبور استفاده کنید.",
+      },
     });
   }
 
-  const callbackUrl = process.env.GOOGLE_CALLBACK_URL || `${process.env.APP_URL || "http://localhost:3000"}/api/auth/google/callback`;
-  const googleAuthUrl = `https://accounts.google.com/o/oauth2/v2/auth?client_id=${process.env.GOOGLE_CLIENT_ID}&redirect_uri=${encodeURIComponent(callbackUrl)}&response_type=code&scope=openid%20profile%20email`;
-  res.redirect(googleAuthUrl);
+  const mode = req.query.mode === "signup" ? "signup" : "login";
+  const { url } = createGoogleAuthorizationRequest(req, res, mode);
+  return res.json({
+    success: true,
+    data: { url },
+  });
 });
 
-router.get("/google/callback", async (req: Request, res: Response) => {
-  if (!process.env.GOOGLE_CLIENT_ID || !process.env.GOOGLE_CLIENT_SECRET) {
-    return res.status(501).send("Google OAuth is not configured on this server.");
+router.get("/google", (req: Request, res: Response) => {
+  if (!isGoogleOAuthConfigured()) {
+    return res.status(501).json({
+      success: false,
+      error: {
+        code: "OAUTH_NOT_CONFIGURED",
+        message: "Google OAuth is not configured on this server. Please use email and password.",
+      },
+    });
   }
-  // If user implements real google token exchange
-  return res.redirect("/#login?error=Google_OAuth_Callback_Pending");
+
+  const mode = req.query.mode === "signup" ? "signup" : "login";
+  const { url } = createGoogleAuthorizationRequest(req, res, mode);
+  return res.redirect(url);
+});
+
+export async function handleGoogleOAuthCallback(req: Request, res: Response) {
+  res.setHeader("Content-Type", "text/html; charset=utf-8");
+
+  if (!isGoogleOAuthConfigured()) {
+    return res.status(200).send(
+      renderOAuthPopupHtml({
+        type: "OAUTH_AUTH_ERROR",
+        message: "ورود با گوگل روی این سرور پیکربندی نشده است.",
+      })
+    );
+  }
+
+  const oauthError = typeof req.query.error === "string" ? req.query.error : "";
+  if (oauthError) {
+    const stateStr = typeof req.query.state === "string" ? req.query.state : undefined;
+    consumeOAuthState(req, res, stateStr);
+    const message =
+      oauthError === "access_denied"
+        ? "ورود با گوگل توسط کاربر لغو شد."
+        : "درخواست احراز هویت گوگل ناموفق بود.";
+    return res.status(200).send(renderOAuthPopupHtml({ type: "OAUTH_AUTH_ERROR", message }));
+  }
+
+  const code = typeof req.query.code === "string" ? req.query.code : "";
+  const returnedState = typeof req.query.state === "string" ? req.query.state : undefined;
+
+  const pendingState = consumeOAuthState(req, res, returnedState);
+  if (!pendingState) {
+    return res.status(200).send(
+      renderOAuthPopupHtml({
+        type: "OAUTH_AUTH_ERROR",
+        message: "نشست احراز هویت نامعتبر یا منقضی شده است. لطفاً دوباره تلاش کنید.",
+      })
+    );
+  }
+
+  if (!code) {
+    return res.status(200).send(
+      renderOAuthPopupHtml({
+        type: "OAUTH_AUTH_ERROR",
+        message: "کد تأیید گوگل دریافت نشد.",
+      })
+    );
+  }
+
+  try {
+    const identity = await exchangeAndVerifyGoogleCode(
+      code,
+      pendingState.codeVerifier,
+      pendingState.redirectUri,
+      pendingState.oidcNonce
+    );
+
+    const resolution = await resolveGoogleIdentityAndAccount(identity);
+
+    if (resolution.status === "suspended") {
+      return res.status(200).send(
+        renderOAuthPopupHtml({ type: "OAUTH_AUTH_ERROR", message: resolution.message })
+      );
+    }
+
+    if (resolution.status === "conflict") {
+      return res.status(200).send(
+        renderOAuthPopupHtml({ type: "OAUTH_AUTH_ERROR", message: resolution.message })
+      );
+    }
+
+    if (resolution.status === "link_required") {
+      storePendingGoogleLink(req, res, {
+        userId: resolution.userId,
+        email: resolution.email,
+        name: resolution.name,
+        picture: resolution.picture,
+        googleSub: resolution.googleSub,
+      });
+      return res.status(200).send(
+        renderOAuthPopupHtml({
+          type: "OAUTH_LINK_REQUIRED",
+          email: resolution.email,
+          name: resolution.name,
+        })
+      );
+    }
+
+    // Successful login or new 'User' registration
+    const user = resolution.user;
+    await createSession(user.id, req, res, true);
+
+    const ip = (req.headers["x-forwarded-for"] as string) || req.socket.remoteAddress || "127.0.0.1";
+    const userAgent = req.headers["user-agent"] || "unknown";
+    try {
+      await query(
+        "INSERT INTO login_history (user_id, ip_address, user_agent, status) VALUES (?, ?, ?, 'Success')",
+        [user.id, String(ip).slice(0, 45), String(userAgent).slice(0, 255)]
+      );
+      await query(
+        "INSERT INTO activity_logs (user_id, action, details) VALUES (?, ?, ?)",
+        [
+          user.id,
+          resolution.isNewUser ? "Registration" : "Login",
+          resolution.isNewUser
+            ? "New user registered with Google OAuth"
+            : "User authenticated with Google OAuth",
+        ]
+      );
+    } catch {
+      // Non-fatal audit logging failure
+    }
+
+    return res.status(200).send(
+      renderOAuthPopupHtml({
+        type: "OAUTH_AUTH_SUCCESS",
+        isNewUser: resolution.isNewUser,
+      })
+    );
+  } catch (err: any) {
+    console.error("[Google OAuth Callback Error]:", err?.message || "Unknown OAuth error");
+    const safeMsg = /EMAIL_NOT_VERIFIED/i.test(err?.message || "")
+      ? "آدرس ایمیل حساب گوگل شما تأیید نشده است."
+      : "احراز هویت با گوگل تکمیل نشد. لطفاً دوباره تلاش کنید.";
+    return res.status(200).send(renderOAuthPopupHtml({ type: "OAUTH_AUTH_ERROR", message: safeMsg }));
+  }
+}
+
+router.get(["/google/callback", "/google/callback/"], handleGoogleOAuthCallback);
+
+const linkConfirmSchema = z.object({
+  password: z.string().min(1, "لطفاً رمز عبور حساب خود را وارد کنید."),
+});
+
+router.post(
+  "/google/link-confirm",
+  rateLimiter({ windowMs: 15 * 60 * 1000, max: 15, message: "تعداد تلاش‌ها زیاد است. لطفاً کمی بعد دوباره امتحان کنید." }),
+  async (req: Request, res: Response) => {
+    if (!isAllowedOrigin(req)) {
+      return res.status(403).json({
+        success: false,
+        error: { code: "INVALID_ORIGIN", message: "درخواست از مبدأ نامعتبر رد شد." },
+      });
+    }
+
+    const parsed = linkConfirmSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({
+        success: false,
+        error: { code: "VALIDATION_ERROR", message: parsed.error.issues[0]?.message || "رمز عبور الزامی است." },
+      });
+    }
+
+    const pendingLink = peekPendingGoogleLink(req);
+    if (!pendingLink) {
+      return res.status(400).json({
+        success: false,
+        error: {
+          code: "LINK_SESSION_EXPIRED",
+          message: "مهلت اتصال حساب گوگل به پایان رسیده است. لطفاً دوباره روی ورود با گوگل کلیک کنید.",
+        },
+      });
+    }
+
+    try {
+      const [rows]: [any[], any] = await query(
+        `SELECT u.*, r.name as role_name
+         FROM users u
+         INNER JOIN roles r ON u.role_id = r.id
+         WHERE u.id = ? AND u.deleted_at IS NULL
+         LIMIT 1`,
+        [pendingLink.userId]
+      );
+
+      if (!rows || rows.length === 0) {
+        return res.status(404).json({
+          success: false,
+          error: { code: "USER_NOT_FOUND", message: "حساب کاربری یافت نشد." },
+        });
+      }
+
+      const user = rows[0];
+      if (user.status === "Suspended") {
+        return res.status(403).json({
+          success: false,
+          error: { code: "ACCOUNT_SUSPENDED", message: "این حساب کاربری مسدود شده است." },
+        });
+      }
+
+      const passwordOk = await bcrypt.compare(parsed.data.password, user.password_hash);
+      if (!passwordOk) {
+        return res.status(401).json({
+          success: false,
+          error: {
+            code: "INVALID_PASSWORD",
+            message: "رمز عبور وارد شده صحیح نیست. اتصال حساب گوگل انجام نشد.",
+          },
+        });
+      }
+
+      // Ensure googleSub isn't already linked to another account
+      const [subOwner]: [any[], any] = await query(
+        "SELECT id FROM users WHERE google_id = ? AND id <> ? AND deleted_at IS NULL LIMIT 1",
+        [pendingLink.googleSub, user.id]
+      );
+      if (subOwner && subOwner.length > 0) {
+        return res.status(409).json({
+          success: false,
+          error: {
+            code: "GOOGLE_ALREADY_LINKED",
+            message: "این حساب گوگل قبلاً به کاربر دیگری متصل شده است.",
+          },
+        });
+      }
+
+      // Consume single-use pending link token only after proof-of-ownership succeeded
+      consumePendingGoogleLink(req, res);
+
+      // Safely link Google identity while preserving role, permissions, enrollments, and password login
+      try {
+        await query(
+          "UPDATE users SET google_id = ?, email_verified = 1, avatar_url = COALESCE(NULLIF(avatar_url, ''), ?) WHERE id = ?",
+          [pendingLink.googleSub, pendingLink.picture, user.id]
+        );
+      } catch {
+        await query(
+          "UPDATE users SET google_id = ?, avatar_url = COALESCE(NULLIF(avatar_url, ''), ?) WHERE id = ?",
+          [pendingLink.googleSub, pendingLink.picture, user.id]
+        );
+      }
+
+      const sessionToken = await createSession(user.id, req, res, true);
+      try {
+        await query(
+          "INSERT INTO activity_logs (user_id, action, details) VALUES (?, 'Google Link', 'User verified password and linked Google account')",
+          [user.id]
+        );
+      } catch {
+        // Non-fatal
+      }
+
+      return res.json({
+        success: true,
+        data: {
+          user: sanitizeUser(user),
+          token: sessionToken,
+        },
+        message: "حساب گوگل با موفقیت به حساب شما متصل شد.",
+      });
+    } catch (err: any) {
+      console.error("[Google Link Confirm Error]:", err?.message || "Unknown error");
+      return res.status(500).json({
+        success: false,
+        error: { code: "SERVER_ERROR", message: "خطا در اتصال حساب گوگل." },
+      });
+    }
+  }
+);
+
+router.post("/google/link-cancel", (req: Request, res: Response) => {
+  clearPendingGoogleLink(req, res);
+  return res.json({ success: true });
 });
 
 export default router;

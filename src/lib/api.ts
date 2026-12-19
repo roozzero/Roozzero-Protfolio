@@ -294,6 +294,34 @@ export const authApi = {
       method: "POST",
       body: JSON.stringify({ currentPassword, newPassword })
     });
+  },
+
+  async getGoogleStatus() {
+    return request<{ success: boolean; data: { configured: boolean; redirectUri: string } }>("/auth/google/status");
+  },
+
+  async getGoogleAuthUrl(mode: "login" | "signup" = "login") {
+    return request<{ success: boolean; data: { url: string } }>(`/auth/google/url?mode=${mode}`);
+  },
+
+  async confirmGoogleLink(password: string) {
+    const res = await request<{ success: boolean; data: { user: any; token?: string }; message?: string }>(
+      "/auth/google/link-confirm",
+      {
+        method: "POST",
+        body: JSON.stringify({ password })
+      }
+    );
+    if (res.data?.token) {
+      setAuthToken(res.data.token, true);
+    }
+    return res;
+  },
+
+  async cancelGoogleLink() {
+    return request<{ success: boolean }>("/auth/google/link-cancel", {
+      method: "POST"
+    });
   }
 };
 

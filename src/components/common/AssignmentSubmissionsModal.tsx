@@ -61,6 +61,7 @@ export default function AssignmentSubmissionsModal({
     result: null
   });
   const activeBlobUrlRef = useRef<string | null>(null);
+  const backdropMouseDownRef = useRef(false);
 
   const revokePreviewBlob = () => {
     if (activeBlobUrlRef.current) {
@@ -278,10 +279,15 @@ export default function AssignmentSubmissionsModal({
           transition={{ duration: 0.15 }}
           className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-md"
           data-modal-backdrop="assignment-submissions"
+          onMouseDown={(e) => {
+            backdropMouseDownRef.current = e.target === e.currentTarget;
+          }}
           onClick={(e) => {
-            if (e.target === e.currentTarget) {
+            if (e.target === e.currentTarget && backdropMouseDownRef.current) {
+              e.stopPropagation();
               requestClose();
             }
+            backdropMouseDownRef.current = false;
           }}
         >
           <motion.div

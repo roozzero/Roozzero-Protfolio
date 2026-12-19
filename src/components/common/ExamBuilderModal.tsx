@@ -23,6 +23,7 @@ import {
   X,
 } from "lucide-react";
 import { adminApi, teacherApi } from "../../lib/api";
+import { getLocalTimezoneLabel, isoToLocalInput, localInputToOffsetIso } from "../../lib/dateTimeUtils";
 import { ExamQuestion, ExamQuestionType } from "../AdminDashboard/types";
 
 interface ExamBuilderModalProps {
@@ -68,19 +69,7 @@ const QUESTION_TYPE_META: Record<
   },
 };
 
-function isoToLocalInput(iso?: string | null): string {
-  if (!iso) return "";
-  const d = new Date(iso);
-  if (isNaN(d.getTime())) return "";
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-}
-
-function localInputToIso(val: string): string | null {
-  if (!val || !val.trim()) return null;
-  const d = new Date(val);
-  return isNaN(d.getTime()) ? null : d.toISOString();
-}
+const EXAM_TIMEZONE_LABEL = getLocalTimezoneLabel();
 
 function createEmptyQuestion(type: ExamQuestionType, index: number): ExamQuestion {
   const uid = `tmp-q-${Date.now()}-${index}-${Math.random().toString(36).slice(2, 6)}`;
@@ -677,8 +666,18 @@ export default function ExamBuilderModal({
       return;
     }
 
-    const startIso = localInputToIso(startAtLocal);
-    const endIso = localInputToIso(endAtLocal);
+    const startIso = startAtLocal.trim() ? localInputToOffsetIso(startAtLocal) : null;
+    const endIso = endAtLocal.trim() ? localInputToOffsetIso(endAtLocal) : null;
+    if (startAtLocal.trim() && !startIso) {
+      setErrorMessage("Please enter a valid availability start date and time.");
+      setActiveTab("info");
+      return;
+    }
+    if (endAtLocal.trim() && !endIso) {
+      setErrorMessage("Please enter a valid availability end date and time.");
+      setActiveTab("info");
+      return;
+    }
     if (startIso && endIso && new Date(endIso).getTime() <= new Date(startIso).getTime()) {
       setErrorMessage("Availability end date/time must be after the start date/time.");
       setActiveTab("info");
@@ -1003,26 +1002,38 @@ export default function ExamBuilderModal({
                   </div>
 
                   <div className="md:col-span-6 space-y-1.5">
-                    <label className="text-[10px] font-mono uppercase tracking-wider text-white/55 font-bold block">
-                      Availability Start (Optional)
-                    </label>
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="text-[10px] font-mono uppercase tracking-wider text-white/55 font-bold block">
+                        Availability Start (Optional)
+                      </label>
+                      <span className="text-[9px] font-mono text-white/35" dir="ltr">
+                        {EXAM_TIMEZONE_LABEL}
+                      </span>
+                    </div>
                     <input
                       type="datetime-local"
                       value={startAtLocal}
                       onChange={(e) => setStartAtLocal(e.target.value)}
-                      className="w-full h-10 bg-white/[0.03] border border-white/10 rounded-xl px-3 text-white font-mono focus:outline-none focus:border-indigo-500"
+                      dir="ltr"
+                      className="w-full h-10 bg-white/[0.03] border border-white/10 rounded-xl px-3 text-white font-mono focus:outline-none focus:border-indigo-500 [color-scheme:dark]"
                     />
                   </div>
 
                   <div className="md:col-span-6 space-y-1.5">
-                    <label className="text-[10px] font-mono uppercase tracking-wider text-white/55 font-bold block">
-                      Availability End / Deadline (Optional)
-                    </label>
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="text-[10px] font-mono uppercase tracking-wider text-white/55 font-bold block">
+                        Availability End / Deadline (Optional)
+                      </label>
+                      <span className="text-[9px] font-mono text-white/35" dir="ltr">
+                        {EXAM_TIMEZONE_LABEL}
+                      </span>
+                    </div>
                     <input
                       type="datetime-local"
                       value={endAtLocal}
                       onChange={(e) => setEndAtLocal(e.target.value)}
-                      className="w-full h-10 bg-white/[0.03] border border-white/10 rounded-xl px-3 text-white font-mono focus:outline-none focus:border-indigo-500"
+                      dir="ltr"
+                      className="w-full h-10 bg-white/[0.03] border border-white/10 rounded-xl px-3 text-white font-mono focus:outline-none focus:border-indigo-500 [color-scheme:dark]"
                     />
                   </div>
 
