@@ -6,6 +6,7 @@ import { requireAuth, requireRole } from "../middleware/auth";
 import path from "path";
 import { uploadProfile, uploadMedia, uploadResourceFile, uploadAssignmentFile, uploadTicketAttachment, handleUpload, cleanupUploadedFiles, formatBytesLabel } from "../middleware/upload";
 import { evaluateSessionAvailability } from "../utils/sessionWindow";
+import { formatDateOnly } from "../utils/dateUtils";
 import { repairMojibakeFilename, classifyResourceFileType } from "../utils/filenameUtils";
 import {
   formatExamRowBase,
@@ -3451,7 +3452,7 @@ router.get("/courses/:id", async (req: Request, res: Response) => {
         endDate: course.end_date ? (course.end_date instanceof Date ? course.end_date.toISOString().split("T")[0] : String(course.end_date).split("T")[0]) : "",
         students,
         sessions: (courseSessions || []).map((s: any) => {
-          const dateStr = s.date ? (s.date instanceof Date ? s.date.toISOString().split("T")[0] : String(s.date).split("T")[0]) : "";
+          const dateStr = formatDateOnly(s.date);
           const availability = evaluateSessionAvailability({
             date: dateStr,
             time: s.time,

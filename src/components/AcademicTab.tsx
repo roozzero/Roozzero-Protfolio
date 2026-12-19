@@ -11,7 +11,7 @@ import {
 import { CourseRequest, Enrollment, AdminUser } from "./AdminDashboard/types";
 import { Course, Student } from "../types/teacher";
 import { adminApi, teacherApi, downloadProtectedFile } from "../lib/api";
-import { getSessionAvailability } from "../lib/sessionWindow";
+import { getSessionAvailability, getLocalTodayDateOnly, normalizeDateOnlyInput } from "../lib/sessionWindow";
 import ImageCropperModal from "./common/ImageCropperModal";
 import CourseSyllabusModal, { SyllabusItem } from "./common/CourseSyllabusModal";
 import DeleteConfirmModal from "./common/DeleteConfirmModal";
@@ -812,7 +812,7 @@ export default function AcademicTab({
   const handleOpenAddSession = (defaultCourseId?: string) => {
     setEditingSessionId(null);
     setSessionModalAlert(null);
-    const today = new Date().toISOString().split("T")[0];
+    const today = getLocalTodayDateOnly();
     setSessionForm({
       courseId: defaultCourseId || selectedCourseId || courses[0]?.id || "",
       title: "",
@@ -831,7 +831,7 @@ export default function AcademicTab({
     setSessionForm({
       courseId: sess.courseId || sess.course_id || "",
       title: sess.title || "",
-      date: sess.date ? String(sess.date).split("T")[0] : "",
+      date: normalizeDateOnlyInput(sess.date),
       time: sess.time || "18:00",
       duration: sess.duration || "2 hours",
       link: sess.link || "",

@@ -1,11 +1,12 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   AlertCircle,
   ArrowDown,
   ArrowUp,
-  BookOpen,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   ClipboardList,
   Copy,
   Eye,
@@ -183,6 +184,12 @@ export default function ExamBuilderModal({
 
   // Questions
   const [questions, setQuestions] = useState<ExamQuestion[]>([]);
+  const [selectedQuestionIdx, setSelectedQuestionIdx] = useState(0);
+
+  // Unsaved-changes guard & safe backdrop close
+  const [showDiscardConfirm, setShowDiscardConfirm] = useState(false);
+  const [initialSnapshot, setInitialSnapshot] = useState<string>("");
+  const backdropMouseDownRef = useRef(false);
 
   // Client-only preview answers state (never saved to DB)
   const [previewAnswers, setPreviewAnswers] = useState<Record<string, any>>({});
@@ -190,9 +197,74 @@ export default function ExamBuilderModal({
 
   const api = role === "admin" ? adminApi : teacherApi;
 
+  const buildSnapshot = (data: {
+    title: string;
+    courseId: string;
+    examType: string;
+    description: string;
+    instructions: string;
+    durationMinutes: string;
+    maxPoints: string;
+    passingScore: string;
+    maxAttempts: string;
+    startAtLocal: string;
+    endAtLocal: string;
+    randomizeQuestions: boolean;
+    randomizeOptions: boolean;
+    allowBackNavigation: boolean;
+    showCorrectAnswers: boolean;
+    showImmediateResults: boolean;
+    requireTeacherGrading: boolean;
+    allowLateSubmissions: boolean;
+    partialCreditMultiSelect: boolean;
+    questions: ExamQuestion[];
+  }) =>
+    JSON.stringify({
+      title: data.title,
+      courseId: String(data.courseId || ""),
+      examType: data.examType,
+      description: data.description,
+      instructions: data.instructions,
+      durationMinutes: String(data.durationMinutes),
+      maxPoints: String(data.maxPoints),
+      passingScore: String(data.passingScore),
+      maxAttempts: String(data.maxAttempts),
+      startAtLocal: data.startAtLocal,
+      endAtLocal: data.endAtLocal,
+      randomizeQuestions: Boolean(data.randomizeQuestions),
+      randomizeOptions: Boolean(data.randomizeOptions),
+      allowBackNavigation: Boolean(data.allowBackNavigation),
+      showCorrectAnswers: Boolean(data.showCorrectAnswers),
+      showImmediateResults: Boolean(data.showImmediateResults),
+      requireTeacherGrading: Boolean(data.requireTeacherGrading),
+      allowLateSubmissions: Boolean(data.allowLateSubmissions),
+      partialCreditMultiSelect: Boolean(data.partialCreditMultiSelect),
+      questions: (data.questions || []).map((q) => ({
+        id: q.id,
+        questionType: q.questionType,
+        prompt: q.prompt || "",
+        points: Number(q.points) || 0,
+        isRequired: q.isRequired !== false,
+        correctBoolean: Boolean(q.correctBoolean),
+        acceptedAnswers: q.acceptedAnswers || [],
+        shortAnswerAutoGrade: q.shortAnswerAutoGrade !== false,
+        shortAnswerCaseSensitive: Boolean(q.shortAnswerCaseSensitive),
+        partialCredit: Boolean(q.partialCredit),
+        gradingRubric: q.gradingRubric || "",
+        explanation: q.explanation || "",
+        options: (q.options || []).map((o) => ({
+          id: o.id,
+          optionText: o.optionText || "",
+          isCorrect: Boolean(o.isCorrect),
+        })),
+      })),
+    });
+
   const resetForCreate = () => {
+    const initCourse = defaultCourseId || courses[0]?.id || "";
+    const initQuestions = [createEmptyQuestion("multiple_choice", 0)];
     setTitle("");
-    setCourseId(defaultCourseId || courses[0]?.id || "");
+    setCourseId(initCourse);
     setExamType("Quiz");
     setDescription("");
     setInstructions("");
@@ -214,10 +286,36 @@ export default function ExamBuilderModal({
     setRequireTeacherGrading(false);
     setAllowLateSubmissions(false);
     setPartialCreditMultiSelect(false);
-    setQuestions([createEmptyQuestion("multiple_choice", 0)]);
+    setQuestions(initQuestions);
+    setSelectedQuestionIdx(0);
     setPreviewAnswers({});
     setPreviewIdx(0);
     setErrorMessage(null);
+    setShowDiscardConfirm(false);
+    setInitialSnapshot(
+      buildSnapshot({
+        title: "",
+        courseId: initCourse,
+        examType: "Quiz",
+        description: "",
+        instructions: "",
+        durationMinutes: "45",
+        maxPoints: "100",
+        passingScore: "60",
+        maxAttempts: "1",
+        startAtLocal: "",
+        endAtLocal: "",
+        randomizeQuestions: false,
+        randomizeOptions: false,
+        allowBackNavigation: true,
+        showCorrectAnswers: false,
+        showImmediateResults: true,
+        requireTeacherGrading: false,
+        allowLateSubmissions: false,
+        partialCreditMultiSelect: false,
+        questions: initQuestions,
+      })
+    );
   };
 
   useEffect(() => {
@@ -226,6 +324,8 @@ export default function ExamBuilderModal({
     setErrorMessage(null);
     setPreviewAnswers({});
     setPreviewIdx(0);
+    setSelectedQuestionIdx(0);
+    setShowDiscardConfirm(false);
 
     if (!examId) {
       resetForCreate();
@@ -262,7 +362,7 @@ export default function ExamBuilderModal({
         setRequireTeacherGrading(Boolean(e.requireTeacherGrading));
         setAllowLateSubmissions(Boolean(e.allowLateSubmissions));
         setPartialCreditMultiSelect(Boolean(e.partialCreditMultiSelect));
-        setQuestions(
+        const loadedQuestions: ExamQuestion[] =
           Array.isArray(e.questions) && e.questions.length > 0
             ? e.questions.map((q: any) => ({
                 id: q.id,
@@ -279,7 +379,39 @@ export default function ExamBuilderModal({
                 explanation: q.explanation || "",
                 options: Array.isArray(q.options) ? q.options : [],
               }))
-            : []
+            : [];
+        const loadedStart = isoToLocalInput(e.startAt);
+        const loadedEnd = isoToLocalInput(e.endAt);
+        const loadedCourseId = e.courseId || courses[0]?.id || "";
+        const loadedDur = String(e.durationMinutes ?? 60);
+        const loadedMaxP = String(e.maxPoints ?? 100);
+        const loadedPassS = String(e.passingScore ?? 60);
+        const loadedMaxAtt = String(e.maxAttempts ?? 1);
+        setQuestions(loadedQuestions);
+        setSelectedQuestionIdx(0);
+        setInitialSnapshot(
+          buildSnapshot({
+            title: e.title || "",
+            courseId: loadedCourseId,
+            examType: e.examType || "Quiz",
+            description: e.description || "",
+            instructions: e.instructions || "",
+            durationMinutes: loadedDur,
+            maxPoints: loadedMaxP,
+            passingScore: loadedPassS,
+            maxAttempts: loadedMaxAtt,
+            startAtLocal: loadedStart,
+            endAtLocal: loadedEnd,
+            randomizeQuestions: Boolean(e.randomizeQuestions),
+            randomizeOptions: Boolean(e.randomizeOptions),
+            allowBackNavigation: e.allowBackNavigation !== false,
+            showCorrectAnswers: Boolean(e.showCorrectAnswers),
+            showImmediateResults: e.showImmediateResults !== false,
+            requireTeacherGrading: Boolean(e.requireTeacherGrading),
+            allowLateSubmissions: Boolean(e.allowLateSubmissions),
+            partialCreditMultiSelect: Boolean(e.partialCreditMultiSelect),
+            questions: loadedQuestions,
+          })
         );
       })
       .catch((err: any) => {
@@ -296,16 +428,80 @@ export default function ExamBuilderModal({
     };
   }, [isOpen, examId, initialTab]);
 
+  const currentSnapshot = useMemo(
+    () =>
+      buildSnapshot({
+        title,
+        courseId,
+        examType,
+        description,
+        instructions,
+        durationMinutes,
+        maxPoints,
+        passingScore,
+        maxAttempts,
+        startAtLocal,
+        endAtLocal,
+        randomizeQuestions,
+        randomizeOptions,
+        allowBackNavigation,
+        showCorrectAnswers,
+        showImmediateResults,
+        requireTeacherGrading,
+        allowLateSubmissions,
+        partialCreditMultiSelect,
+        questions,
+      }),
+    [
+      title,
+      courseId,
+      examType,
+      description,
+      instructions,
+      durationMinutes,
+      maxPoints,
+      passingScore,
+      maxAttempts,
+      startAtLocal,
+      endAtLocal,
+      randomizeQuestions,
+      randomizeOptions,
+      allowBackNavigation,
+      showCorrectAnswers,
+      showImmediateResults,
+      requireTeacherGrading,
+      allowLateSubmissions,
+      partialCreditMultiSelect,
+      questions,
+    ]
+  );
+
+  const isDirty = Boolean(isOpen && !isLoading && initialSnapshot && currentSnapshot !== initialSnapshot);
+
+  const requestClose = () => {
+    if (isSaving) return;
+    if (isDirty) {
+      setShowDiscardConfirm(true);
+      return;
+    }
+    setShowDiscardConfirm(false);
+    onClose();
+  };
+
   useEffect(() => {
     if (!isOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape" && !isSaving) {
-        onClose();
+        if (showDiscardConfirm) {
+          setShowDiscardConfirm(false);
+        } else {
+          requestClose();
+        }
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isOpen, isSaving, onClose]);
+  }, [isOpen, isSaving, isDirty, showDiscardConfirm, onClose]);
 
   const totalQuestionPoints = useMemo(() => {
     const sum = questions.reduce((acc, q) => acc + (Number(q.points) || 0), 0);
@@ -324,7 +520,11 @@ export default function ExamBuilderModal({
 
   const addQuestion = (type: ExamQuestionType) => {
     if (hasAttempts) return;
-    setQuestions((prev) => [...prev, createEmptyQuestion(type, prev.length)]);
+    setQuestions((prev) => {
+      const next = [...prev, createEmptyQuestion(type, prev.length)];
+      setSelectedQuestionIdx(next.length - 1);
+      return next;
+    });
   };
 
   const updateQuestion = (index: number, patch: Partial<ExamQuestion>) => {
@@ -343,6 +543,7 @@ export default function ExamBuilderModal({
       next.splice(target, 0, item);
       return next;
     });
+    setSelectedQuestionIdx(target);
   };
 
   const duplicateQuestion = (index: number) => {
@@ -363,11 +564,16 @@ export default function ExamBuilderModal({
       next.splice(index + 1, 0, copy);
       return next;
     });
+    setSelectedQuestionIdx(index + 1);
   };
 
   const deleteQuestion = (index: number) => {
     if (hasAttempts) return;
-    setQuestions((prev) => prev.filter((_, idx) => idx !== index));
+    setQuestions((prev) => {
+      const next = prev.filter((_, idx) => idx !== index);
+      setSelectedQuestionIdx((curr) => Math.max(0, Math.min(curr, next.length - 1)));
+      return next;
+    });
   };
 
   const addOption = (qIndex: number) => {
@@ -544,8 +750,24 @@ export default function ExamBuilderModal({
     courses.find((c) => String(c.id) === String(courseId))?.title || "Selected Course";
 
   const modalContent = (
-    <div className="fixed inset-0 z-[90] flex items-center justify-center p-3 sm:p-5 bg-black/85 backdrop-blur-sm">
-      <div className="w-full max-w-5xl max-h-[92vh] bg-[#090a0e] border border-white/10 rounded-3xl shadow-2xl flex flex-col overflow-hidden text-left">
+    <div
+      data-exam-builder-backdrop="true"
+      onMouseDown={(e) => {
+        backdropMouseDownRef.current = e.target === e.currentTarget;
+      }}
+      onClick={(e) => {
+        if (e.target === e.currentTarget && backdropMouseDownRef.current) {
+          requestClose();
+        }
+        backdropMouseDownRef.current = false;
+      }}
+      className="fixed inset-0 z-[90] flex items-center justify-center p-3 sm:p-5 bg-black/85 backdrop-blur-sm"
+    >
+      <div
+        data-exam-builder-dialog="true"
+        onClick={(e) => e.stopPropagation()}
+        className="relative w-full max-w-6xl max-h-[92vh] bg-[#090a0e] border border-white/10 rounded-3xl shadow-2xl flex flex-col overflow-hidden text-left"
+      >
         {/* Header */}
         <div className="px-6 py-4 border-b border-white/[0.08] flex flex-wrap items-center justify-between gap-3 bg-white/[0.015]">
           <div className="min-w-0">
@@ -562,6 +784,11 @@ export default function ExamBuilderModal({
             </p>
           </div>
           <div className="flex items-center gap-2 shrink-0">
+            {isDirty && (
+              <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                Unsaved changes
+              </span>
+            )}
             <span
               className={`px-2.5 py-1 rounded-full text-[10px] font-mono font-bold border ${
                 status === "Published"
@@ -577,8 +804,9 @@ export default function ExamBuilderModal({
             </span>
             <button
               type="button"
-              onClick={onClose}
+              onClick={requestClose}
               disabled={isSaving}
+              aria-label="Close Exam Builder"
               className="p-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] text-white/60 hover:text-white cursor-pointer"
             >
               <X size={16} />
@@ -590,10 +818,10 @@ export default function ExamBuilderModal({
         <div className="px-6 pt-3 border-b border-white/[0.06] flex flex-wrap items-center justify-between gap-3 bg-black/20">
           <div className="flex items-center gap-1 overflow-x-auto pb-2 sm:pb-0">
             {[
-              { id: "info", label: "1. Exam Info & Schedule", icon: FileText },
+              { id: "info", label: "1. Basic Information", icon: FileText },
               { id: "questions", label: `2. Questions (${questions.length})`, icon: ClipboardList },
               { id: "settings", label: "3. Exam Settings", icon: Settings },
-              { id: "preview", label: "4. Preview Exam", icon: Eye },
+              { id: "preview", label: "4. Preview", icon: Eye },
             ].map((t) => {
               const Icon = t.icon;
               const isAct = activeTab === t.id;
@@ -884,83 +1112,187 @@ export default function ExamBuilderModal({
                       <p>No questions added yet. Choose a question type above to start building your exam.</p>
                     </div>
                   ) : (
-                    <div className="space-y-4">
-                      {questions.map((q, qIndex) => {
-                        const meta = QUESTION_TYPE_META[q.questionType];
-                        return (
-                          <div
-                            key={q.id || qIndex}
-                            className="p-4 sm:p-5 rounded-2xl bg-black/35 border border-white/[0.08] space-y-4"
-                          >
-                            {/* Question Top Bar */}
-                            <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-white/[0.06]">
-                              <div className="flex flex-wrap items-center gap-2">
-                                <span className="w-6 h-6 rounded-lg bg-white/[0.06] text-white text-xs font-mono font-bold flex items-center justify-center">
-                                  {qIndex + 1}
-                                </span>
-                                <span
-                                  className={`px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold border ${meta.badgeClass}`}
-                                >
-                                  {meta.label}
-                                </span>
-                                <span className="text-[11px] text-white/40 hidden sm:inline">
-                                  {meta.hint}
-                                </span>
-                              </div>
+                    <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+                      {/* Question Navigator Sidebar */}
+                      <div
+                        data-exam-question-navigator="true"
+                        className="lg:col-span-4 rounded-2xl bg-black/30 border border-white/[0.07] overflow-hidden flex flex-col max-h-[54vh] lg:max-h-[60vh]"
+                      >
+                        <div className="px-3.5 py-2.5 border-b border-white/[0.06] bg-white/[0.02] flex items-center justify-between text-[11px] font-mono">
+                          <span className="text-white/65 font-bold uppercase tracking-wider">
+                            Questions ({questions.length})
+                          </span>
+                          <span className="text-indigo-300 font-bold">
+                            {totalQuestionPoints} pts
+                          </span>
+                        </div>
+                        <div className="overflow-y-auto divide-y divide-white/[0.05] p-2 space-y-1.5">
+                          {questions.map((item, idx) => {
+                            const active = idx === Math.min(selectedQuestionIdx, questions.length - 1);
+                            const qMeta = QUESTION_TYPE_META[item.questionType];
+                            const missingPrompt = !String(item.prompt || "").trim();
+                            const missingKey =
+                              (item.questionType === "multiple_choice" || item.questionType === "multiple_select") &&
+                              !(item.options || []).some((o) => o.isCorrect);
+                            const hasWarn = missingPrompt || missingKey;
 
-                              <div className="flex items-center gap-2">
-                                <div className="flex items-center gap-1.5 bg-white/[0.03] border border-white/10 rounded-xl px-2.5 py-1">
-                                  <span className="text-[10px] font-mono text-white/45">Pts</span>
-                                  <input
-                                    type="number"
-                                    min={0.5}
-                                    step="any"
-                                    value={q.points}
-                                    onChange={(e) =>
-                                      updateQuestion(qIndex, { points: Number(e.target.value) || 0 })
-                                    }
-                                    className="no-number-spinner w-12 bg-transparent text-xs font-mono font-bold text-white focus:outline-none text-center"
-                                  />
+                            return (
+                              <button
+                                key={item.id || idx}
+                                type="button"
+                                onClick={() => setSelectedQuestionIdx(idx)}
+                                className={`w-full text-left p-2.5 rounded-xl border transition-all cursor-pointer space-y-1.5 ${
+                                  active
+                                    ? "bg-indigo-500/15 border-indigo-400/60 text-white"
+                                    : "bg-white/[0.02] hover:bg-white/[0.05] border-white/[0.05] text-white/75"
+                                }`}
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <div className="flex items-center gap-1.5 min-w-0">
+                                    <span
+                                      className={`w-5 h-5 rounded-md text-[10px] font-mono font-bold flex items-center justify-center shrink-0 ${
+                                        active
+                                          ? "bg-indigo-500 text-white"
+                                          : "bg-white/[0.08] text-white/80"
+                                      }`}
+                                    >
+                                      {idx + 1}
+                                    </span>
+                                    <span
+                                      className={`px-1.5 py-0.5 rounded text-[9px] font-mono font-bold border truncate ${qMeta.badgeClass}`}
+                                    >
+                                      {qMeta.label}
+                                    </span>
+                                  </div>
+                                  <div className="flex items-center gap-1 shrink-0">
+                                    {hasWarn && (
+                                      <AlertCircle
+                                        size={12}
+                                        className="text-amber-400"
+                                        aria-label={missingPrompt ? "Missing question prompt" : "Missing correct answer"}
+                                      />
+                                    )}
+                                    <span className="text-[10px] font-mono font-bold text-white/70">
+                                      {item.points} pts
+                                    </span>
+                                  </div>
+                                </div>
+                                <p
+                                  dir="auto"
+                                  className={`text-[11px] truncate ${
+                                    missingPrompt ? "text-amber-300/75 italic" : "text-white/65"
+                                  }`}
+                                >
+                                  {item.prompt?.trim() || "Untitled question prompt..."}
+                                </p>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      {/* Focused Active Question Editor */}
+                      <div className="lg:col-span-8 min-w-0">
+                        {(() => {
+                          const qIndex = Math.min(selectedQuestionIdx, questions.length - 1);
+                          const q = questions[qIndex];
+                          if (!q) return null;
+                          const meta = QUESTION_TYPE_META[q.questionType];
+                          return (
+                            <div
+                              key={q.id || qIndex}
+                              className="p-4 sm:p-5 rounded-2xl bg-black/35 border border-white/[0.08] space-y-4"
+                            >
+                              {/* Question Top Bar */}
+                              <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-white/[0.06]">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="w-6 h-6 rounded-lg bg-indigo-500/20 border border-indigo-400/40 text-indigo-200 text-xs font-mono font-bold flex items-center justify-center">
+                                    {qIndex + 1}
+                                  </span>
+                                  <span
+                                    className={`px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold border ${meta.badgeClass}`}
+                                  >
+                                    {meta.label}
+                                  </span>
+                                  <span className="text-[11px] text-white/40 hidden sm:inline">
+                                    {meta.hint}
+                                  </span>
                                 </div>
 
-                                <button
-                                  type="button"
-                                  disabled={hasAttempts || qIndex === 0}
-                                  onClick={() => moveQuestion(qIndex, -1)}
-                                  title="Move Up"
-                                  className="p-1.5 rounded-lg bg-white/[0.04] hover:bg-white/10 disabled:opacity-30 text-white/70 cursor-pointer"
-                                >
-                                  <ArrowUp size={13} />
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={hasAttempts || qIndex === questions.length - 1}
-                                  onClick={() => moveQuestion(qIndex, 1)}
-                                  title="Move Down"
-                                  className="p-1.5 rounded-lg bg-white/[0.04] hover:bg-white/10 disabled:opacity-30 text-white/70 cursor-pointer"
-                                >
-                                  <ArrowDown size={13} />
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={hasAttempts}
-                                  onClick={() => duplicateQuestion(qIndex)}
-                                  title="Duplicate Question"
-                                  className="p-1.5 rounded-lg bg-white/[0.04] hover:bg-white/10 disabled:opacity-30 text-white/70 cursor-pointer"
-                                >
-                                  <Copy size={13} />
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={hasAttempts}
-                                  onClick={() => deleteQuestion(qIndex)}
-                                  title="Delete Question"
-                                  className="p-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 disabled:opacity-30 text-rose-300 cursor-pointer"
-                                >
-                                  <Trash2 size={13} />
-                                </button>
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <div className="flex items-center gap-1 bg-white/[0.03] border border-white/10 rounded-xl px-2 py-1">
+                                    <span className="text-[10px] font-mono text-white/45">Pts</span>
+                                    <input
+                                      type="number"
+                                      min={0.5}
+                                      step="any"
+                                      value={q.points}
+                                      onChange={(e) =>
+                                        updateQuestion(qIndex, { points: Number(e.target.value) || 0 })
+                                      }
+                                      className="no-number-spinner w-12 bg-transparent text-xs font-mono font-bold text-white focus:outline-none text-center"
+                                    />
+                                  </div>
+
+                                  <button
+                                    type="button"
+                                    disabled={qIndex === 0}
+                                    onClick={() => setSelectedQuestionIdx((i) => Math.max(0, i - 1))}
+                                    title="Previous Question"
+                                    className="p-1.5 rounded-lg bg-white/[0.04] hover:bg-white/10 disabled:opacity-30 text-white/75 cursor-pointer"
+                                  >
+                                    <ChevronLeft size={13} />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={qIndex >= questions.length - 1}
+                                    onClick={() =>
+                                      setSelectedQuestionIdx((i) => Math.min(questions.length - 1, i + 1))
+                                    }
+                                    title="Next Question"
+                                    className="p-1.5 rounded-lg bg-white/[0.04] hover:bg-white/10 disabled:opacity-30 text-white/75 cursor-pointer"
+                                  >
+                                    <ChevronRight size={13} />
+                                  </button>
+
+                                  <button
+                                    type="button"
+                                    disabled={hasAttempts || qIndex === 0}
+                                    onClick={() => moveQuestion(qIndex, -1)}
+                                    title="Move Up"
+                                    className="p-1.5 rounded-lg bg-white/[0.04] hover:bg-white/10 disabled:opacity-30 text-white/70 cursor-pointer"
+                                  >
+                                    <ArrowUp size={13} />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={hasAttempts || qIndex === questions.length - 1}
+                                    onClick={() => moveQuestion(qIndex, 1)}
+                                    title="Move Down"
+                                    className="p-1.5 rounded-lg bg-white/[0.04] hover:bg-white/10 disabled:opacity-30 text-white/70 cursor-pointer"
+                                  >
+                                    <ArrowDown size={13} />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={hasAttempts}
+                                    onClick={() => duplicateQuestion(qIndex)}
+                                    title="Duplicate Question"
+                                    className="p-1.5 rounded-lg bg-white/[0.04] hover:bg-white/10 disabled:opacity-30 text-white/70 cursor-pointer"
+                                  >
+                                    <Copy size={13} />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={hasAttempts}
+                                    onClick={() => deleteQuestion(qIndex)}
+                                    title="Delete Question"
+                                    className="p-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 disabled:opacity-30 text-rose-300 cursor-pointer"
+                                  >
+                                    <Trash2 size={13} />
+                                  </button>
+                                </div>
                               </div>
-                            </div>
 
                             {/* Prompt */}
                             <div className="space-y-1.5">
@@ -1164,8 +1496,9 @@ export default function ExamBuilderModal({
                               />
                             </div>
                           </div>
-                        );
-                      })}
+                          );
+                        })()}
+                      </div>
                     </div>
                   )}
                 </div>
@@ -1426,7 +1759,7 @@ export default function ExamBuilderModal({
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={onClose}
+              onClick={requestClose}
               disabled={isSaving}
               className="px-4 py-2 rounded-xl border border-white/10 text-xs font-bold text-white/70 hover:text-white cursor-pointer"
             >
@@ -1482,6 +1815,48 @@ export default function ExamBuilderModal({
             )}
           </div>
         </div>
+
+        {/* Unsaved Changes Discard Confirmation */}
+        {showDiscardConfirm && (
+          <div
+            data-exam-discard-confirm="true"
+            className="absolute inset-0 z-20 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="w-full max-w-sm rounded-2xl bg-[#101219] border border-white/15 p-5 space-y-4 shadow-2xl">
+              <div className="flex items-start gap-3">
+                <div className="p-2 rounded-xl bg-amber-500/15 text-amber-400 shrink-0">
+                  <AlertCircle size={18} />
+                </div>
+                <div className="space-y-1">
+                  <h4 className="text-sm font-bold text-white">Discard Unsaved Changes?</h4>
+                  <p className="text-xs text-white/60 leading-relaxed">
+                    You have unsaved changes in this exam. Closing now will discard them.
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setShowDiscardConfirm(false)}
+                  className="px-4 py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-xs font-bold text-white cursor-pointer"
+                >
+                  Keep Editing
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowDiscardConfirm(false);
+                    onClose();
+                  }}
+                  className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-xs font-bold text-white cursor-pointer"
+                >
+                  Discard Changes
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

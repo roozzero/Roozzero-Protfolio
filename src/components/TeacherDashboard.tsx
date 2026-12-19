@@ -13,7 +13,7 @@ import {
 } from "lucide-react";
 import { Course, Student, Session, Assignment, Resource } from "../types/teacher";
 import { teacherApi, authApi, getAuthToken, downloadProtectedFile } from "../lib/api";
-import { getSessionAvailability } from "../lib/sessionWindow";
+import { getSessionAvailability, getLocalTodayDateOnly } from "../lib/sessionWindow";
 import ImageCropperModal from "./common/ImageCropperModal";
 import CourseSyllabusModal, { SyllabusItem, SyllabusSaveMeta } from "./common/CourseSyllabusModal";
 import DeleteConfirmModal from "./common/DeleteConfirmModal";
@@ -2578,22 +2578,6 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
           {/* TAB 1: OVERVIEW */}
           {activeTab === "overview" && (
             <div className="space-y-6">
-              {/* Welcome banner matching student style */}
-              <div className="p-6 md:p-8 rounded-3xl bg-gradient-to-br from-indigo-500/10 via-emerald-500/5 to-cyan-500/10 border border-white/[0.08] backdrop-blur-xl relative overflow-hidden">
-                <div className="relative z-10 space-y-2">
-                  <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/[0.04] border border-white/[0.08] text-[11px] text-indigo-400 font-bold">
-                    <Sparkles size={13} />
-                    <span>Instructor Portal</span>
-                  </div>
-                  <h1 className="text-xl md:text-2xl font-black text-white tracking-tight">
-                    Welcome back, {teacherDisplayName}
-                  </h1>
-                  <p className="text-xs md:text-sm text-white/70 leading-relaxed max-w-2xl">
-                    Teaching management system for monitoring student progress, scheduling online sessions, and grading coursework.
-                  </p>
-                </div>
-              </div>
-
               {/* Statistics Metrics Cards */}
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                 <div
@@ -2904,7 +2888,7 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
                                 courseId: activeCourse.id,
                                 title: `${activeCourse.title} - Live Lecture`,
                                 description: "",
-                                date: new Date().toISOString().split("T")[0],
+                                date: getLocalTodayDateOnly(),
                                 time: "18:00",
                                 duration: "1.5 hours",
                                 link: "https://meet.google.com/new",
@@ -3256,7 +3240,7 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
                                   courseId: activeCourse.id,
                                   title: `${activeCourse.title} - Session #${courseSessions.length + 1}`,
                                   description: "",
-                                  date: new Date().toISOString().split("T")[0],
+                                  date: getLocalTodayDateOnly(),
                                   time: "18:00",
                                   duration: "1.5 hours",
                                   link: "https://meet.google.com/new",
@@ -3297,7 +3281,7 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
                                       courseId: activeCourse.id,
                                       title: `${activeCourse.title} - Session #1`,
                                       description: "",
-                                      date: new Date().toISOString().split("T")[0],
+                                      date: getLocalTodayDateOnly(),
                                       time: "18:00",
                                       duration: "1.5 hours",
                                       link: "https://meet.google.com/new",
@@ -3977,7 +3961,7 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
                       courseId: courses[0]?.id || "",
                       title: "",
                       description: "",
-                      date: new Date().toISOString().split("T")[0],
+                      date: getLocalTodayDateOnly(),
                       time: "18:00",
                       duration: "1.5 hours",
                       link: "https://meet.google.com/new",

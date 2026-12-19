@@ -20,6 +20,45 @@ export interface SessionAvailability {
 
 export const DEFAULT_ACADEMY_TIMEZONE = "Asia/Tehran";
 
+export function normalizeDateOnlyInput(value?: string | Date | null): string {
+  if (!value) return "";
+  if (value instanceof Date) {
+    if (Number.isNaN(value.getTime())) return "";
+    const y = value.getFullYear();
+    const m = String(value.getMonth() + 1).padStart(2, "0");
+    const d = String(value.getDate()).padStart(2, "0");
+    return `${y}-${m}-${d}`;
+  }
+  const match = String(value).trim().match(/^(\d{4}-\d{2}-\d{2})/);
+  return match ? match[1] : "";
+}
+
+export function getLocalTodayDateOnly(timezone?: string): string {
+  const now = new Date();
+  if (timezone) {
+    try {
+      const formatter = new Intl.DateTimeFormat("en-CA", {
+        timeZone: timezone,
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+      });
+      const parts = formatter.formatToParts(now);
+      const map: Record<string, string> = {};
+      for (const p of parts) map[p.type] = p.value;
+      if (map.year && map.month && map.day) {
+        return `${map.year}-${map.month}-${map.day}`;
+      }
+    } catch {
+      // Fall back to local calendar fields
+    }
+  }
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, "0");
+  const d = String(now.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
 export function parseDurationMinutes(duration?: string | null): number {
   if (!duration) return 90;
   const raw = String(duration).trim().toLowerCase();

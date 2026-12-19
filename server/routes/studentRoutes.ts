@@ -5,6 +5,7 @@ import { query, getDbPool } from "../db/pool";
 import { requireAuth, requireRole } from "../middleware/auth";
 import { uploadSubmission, uploadProfile, uploadTicketAttachment, handleUpload, cleanupUploadedFiles, formatBytesLabel } from "../middleware/upload";
 import { evaluateSessionAvailability } from "../utils/sessionWindow";
+import { formatDateOnly } from "../utils/dateUtils";
 import { repairMojibakeFilename, classifyResourceFileType } from "../utils/filenameUtils";
 import {
   buildAttemptOrder,
@@ -466,9 +467,7 @@ router.get("/sessions", async (req: Request, res: Response) => {
     `, [studentId, studentId]);
 
     const formatted = rows.map(r => {
-      const dateStr = r.date
-        ? (r.date instanceof Date ? r.date.toISOString().split("T")[0] : String(r.date).split("T")[0])
-        : "";
+      const dateStr = formatDateOnly(r.date);
       const availability = evaluateSessionAvailability({
         date: dateStr,
         time: r.time,
@@ -529,7 +528,7 @@ router.get("/sessions/:id/join", async (req: Request, res: Response) => {
     }
 
     const availability = evaluateSessionAvailability({
-      date: sess.date,
+      date: formatDateOnly(sess.date),
       time: sess.time,
       duration: sess.duration,
       status: sess.status,

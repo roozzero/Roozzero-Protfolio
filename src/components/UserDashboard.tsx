@@ -5330,37 +5330,22 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                                   </div>
                                 </div>
 
-                                {/* SECTION 1: Assignment Summary & Compact Above-the-Fold 6-Metric Grid */}
+                                {/* SECTION 1: Assignment Summary & Compact Balanced Metric Grid */}
                                 <div className="rounded-2xl border border-white/[0.07] bg-[#08080c] p-4 sm:p-5 space-y-4 shadow-lg min-w-0">
-                                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                                    <div className="space-y-1 min-w-0">
-                                      <span className="block text-[10px] font-mono uppercase tracking-widest text-indigo-400 font-bold truncate">
-                                        {selectedCourse.title} • Assignment {currentAssignment.assignmentNum}
-                                      </span>
-                                      <h2 dir="auto" className="text-lg sm:text-xl font-extrabold text-white leading-snug break-words">
-                                        {currentAssignment.title}
-                                      </h2>
-                                    </div>
-                                    {isGraded && currentAssignment.grade !== null && currentAssignment.grade !== undefined && (
-                                      <div className="inline-flex items-center gap-2.5 px-3.5 py-2 rounded-xl bg-emerald-500/15 border border-emerald-500/30 shrink-0 self-start sm:self-center">
-                                        <Award size={16} className="text-emerald-400 shrink-0" />
-                                        <div className="leading-tight">
-                                          <span className="block text-[9px] font-mono uppercase tracking-wider text-emerald-300/80">
-                                            Final Score
-                                          </span>
-                                          <span className="font-mono text-sm font-black text-emerald-300">
-                                            {currentAssignment.grade}
-                                          </span>
-                                        </div>
-                                      </div>
-                                    )}
+                                  <div className="space-y-1 min-w-0">
+                                    <span className="block text-[10px] font-mono uppercase tracking-widest text-indigo-400 font-bold truncate">
+                                      {selectedCourse.title} • Assignment {currentAssignment.assignmentNum}
+                                    </span>
+                                    <h2 dir="auto" className="text-lg sm:text-xl font-extrabold text-white leading-snug break-words">
+                                      {currentAssignment.title}
+                                    </h2>
                                   </div>
 
                                   <div
                                     data-assignment-summary-metrics="true"
                                     className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-2.5 pt-3 border-t border-white/[0.06] items-stretch"
                                   >
-                                    <div className="h-full flex flex-col justify-between p-3 rounded-xl bg-white/[0.02] border border-white/[0.06] min-w-0">
+                                    <div className="h-full min-h-[68px] flex flex-col justify-between p-3 rounded-xl bg-white/[0.02] border border-white/[0.06] min-w-0">
                                       <span className="block text-[9px] uppercase tracking-wider text-white/40 font-mono font-bold">
                                         Assignment Status
                                       </span>
@@ -5370,29 +5355,35 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                                     </div>
 
                                     <div
-                                      className={`h-full flex flex-col justify-between p-3 rounded-xl border min-w-0 ${
-                                        isGraded && currentAssignment.grade !== null
-                                          ? "bg-emerald-500/10 border-emerald-500/25"
+                                      data-assignment-score-card="true"
+                                      className={`h-full min-h-[68px] flex flex-col justify-between p-3 rounded-xl border min-w-0 ${
+                                        isGraded && currentAssignment.grade !== null && currentAssignment.grade !== undefined
+                                          ? "bg-emerald-500/10 border-emerald-500/30"
+                                          : hasSubmitted
+                                          ? "bg-amber-500/5 border-amber-500/20"
                                           : "bg-white/[0.02] border-white/[0.06]"
                                       }`}
                                     >
-                                      <span className="block text-[9px] uppercase tracking-wider text-white/40 font-mono font-bold">
-                                        Score
+                                      <span className="block text-[9px] uppercase tracking-wider text-white/45 font-mono font-bold flex items-center gap-1">
+                                        <Award size={10} className={isGraded && currentAssignment.grade !== null ? "text-emerald-400" : "text-white/35"} />
+                                        <span>Score</span>
                                       </span>
                                       <span
                                         className={`text-xs font-mono font-black mt-1.5 break-words ${
-                                          isGraded && currentAssignment.grade !== null
+                                          isGraded && currentAssignment.grade !== null && currentAssignment.grade !== undefined
                                             ? "text-emerald-300"
                                             : hasSubmitted
                                             ? "text-amber-300"
                                             : "text-white/60"
                                         }`}
                                       >
-                                        {displayScore}
+                                        {isGraded && currentAssignment.grade !== null && currentAssignment.grade !== undefined
+                                          ? `${currentAssignment.grade} / ${currentAssignment.maxPoints || 100}`
+                                          : displayScore}
                                       </span>
                                     </div>
 
-                                    <div className="h-full flex flex-col justify-between p-3 rounded-xl bg-white/[0.02] border border-white/[0.06] min-w-0">
+                                    <div className="h-full min-h-[68px] flex flex-col justify-between p-3 rounded-xl bg-white/[0.02] border border-white/[0.06] min-w-0">
                                       <span className="block text-[9px] uppercase tracking-wider text-white/40 font-mono font-bold">
                                         Maximum Score
                                       </span>
@@ -5401,7 +5392,7 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                                       </span>
                                     </div>
 
-                                    <div className="h-full flex flex-col justify-between p-3 rounded-xl bg-white/[0.02] border border-white/[0.06] min-w-0">
+                                    <div className="h-full min-h-[68px] flex flex-col justify-between p-3 rounded-xl bg-white/[0.02] border border-white/[0.06] min-w-0">
                                       <span className="block text-[9px] uppercase tracking-wider text-white/40 font-mono font-bold">
                                         Due Date
                                       </span>
@@ -5411,7 +5402,7 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                                     </div>
 
                                     <div
-                                      className="h-full flex flex-col justify-between p-3 rounded-xl bg-white/[0.02] border border-white/[0.06] min-w-0"
+                                      className="h-full min-h-[68px] flex flex-col justify-between p-3 rounded-xl bg-white/[0.02] border border-white/[0.06] min-w-0"
                                       title={submittedFullDate}
                                     >
                                       <span className="block text-[9px] uppercase tracking-wider text-white/40 font-mono font-bold">
@@ -5422,7 +5413,7 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                                       </span>
                                     </div>
 
-                                    <div className="h-full flex flex-col justify-between p-3 rounded-xl bg-white/[0.02] border border-white/[0.06] min-w-0">
+                                    <div className="h-full min-h-[68px] flex flex-col justify-between p-3 rounded-xl bg-white/[0.02] border border-white/[0.06] min-w-0">
                                       <span className="block text-[9px] uppercase tracking-wider text-white/40 font-mono font-bold">
                                         Grading Status
                                       </span>
@@ -5441,97 +5432,107 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                                   </div>
                                 </div>
 
-                                {/* Main Responsive 2-Column Content */}
-                                <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start min-w-0">
-                                  {/* Left 7 columns: Instructions, Reference Attachments, Grade & Instructor Feedback */}
-                                  <div className="lg:col-span-7 space-y-5 min-w-0">
-                                    {/* SECTION 2: Instructions & Requirements */}
-                                    <div className="rounded-2xl border border-white/[0.06] bg-white/[0.02] p-5 space-y-3 min-w-0">
-                                      <h3 className="text-xs font-bold uppercase tracking-widest text-white/55 flex items-center gap-2">
-                                        <FileText size={14} className="text-indigo-400 shrink-0" />
-                                        <span>Instructions &amp; Requirements</span>
-                                      </h3>
-                                      <p dir="auto" className="text-sm text-white/80 leading-relaxed whitespace-pre-line break-words">
-                                        {currentAssignment.description || "No detailed instructions were provided for this assignment."}
-                                      </p>
-                                    </div>
-
-                                    {/* SECTION 3: Reference Attachments */}
-                                    <div className="rounded-2xl border border-white/[0.06] bg-white/[0.02] p-5 space-y-3 min-w-0">
-                                      <h3 className="text-xs font-bold uppercase tracking-widest text-white/55 flex items-center gap-2">
-                                        <Paperclip size={14} className="text-indigo-400 shrink-0" />
-                                        <span>Reference Attachments ({currentAssignment.instructorFiles?.length || 0})</span>
-                                      </h3>
-                                      {currentAssignment.instructorFiles && currentAssignment.instructorFiles.length > 0 ? (
-                                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                                          {currentAssignment.instructorFiles.map((file, idx) => (
-                                            <div
-                                              key={file.id || idx}
-                                              className="flex items-center justify-between gap-3 p-3 rounded-xl bg-[#08080c] border border-white/[0.06] hover:border-indigo-500/30 transition-all min-w-0"
-                                            >
-                                              <div className="flex items-center gap-2.5 min-w-0">
-                                                <div className="h-9 w-9 rounded-lg bg-white/[0.04] border border-white/10 flex items-center justify-center shrink-0">
-                                                  {getFileIcon(file.type)}
-                                                </div>
-                                                <div className="min-w-0">
-                                                  <span dir="auto" className="block text-xs font-bold text-white/90 truncate" title={file.name}>
-                                                    {file.name}
-                                                  </span>
-                                                  <span className="text-[10px] text-white/40 font-mono">
-                                                    {file.size} • {file.type}
-                                                  </span>
-                                                </div>
-                                              </div>
-                                              <button
-                                                type="button"
-                                                onClick={async () => {
-                                                  try {
-                                                    if (file.url) {
-                                                      await downloadProtectedFile(file.url, file.name);
-                                                      showCustomToast(`Downloading: ${file.name}`, "success");
-                                                    } else {
-                                                      showCustomToast(`No download link available for ${file.name}`, "warning");
-                                                    }
-                                                  } catch (err: any) {
-                                                    showCustomToast(err?.message || `Failed to download ${file.name}`, "warning");
-                                                  }
-                                                }}
-                                                className="px-2.5 py-1.5 rounded-lg bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/25 text-indigo-300 text-[11px] font-bold flex items-center gap-1 shrink-0 cursor-pointer transition-colors"
-                                              >
-                                                <Download size={12} />
-                                                <span>Download</span>
-                                              </button>
-                                            </div>
-                                          ))}
+                                {/* Main Responsive Side-by-Side Row (Equal Height Cards) */}
+                                <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch min-w-0">
+                                  {/* Left 7 columns: Unified Instructor Message + Embedded Attachments + Compact Grade/Feedback */}
+                                  <div className="lg:col-span-7 flex flex-col gap-5 min-w-0 h-full">
+                                    {/* SECTION 2: Instructor Message (includes connected instructor attachments) */}
+                                    <div
+                                      data-instructor-message-card="true"
+                                      className="rounded-2xl border border-white/[0.06] bg-white/[0.02] p-5 flex flex-col justify-between gap-4 min-w-0 flex-1"
+                                    >
+                                      <div className="space-y-3 min-w-0">
+                                        <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-white/[0.06]">
+                                          <h3 className="text-xs font-bold uppercase tracking-widest text-white/65 flex items-center gap-2">
+                                            <FileText size={14} className="text-indigo-400 shrink-0" />
+                                            <span>Instructor Message &amp; Instructions</span>
+                                          </h3>
+                                          {currentAssignment.instructorFiles && currentAssignment.instructorFiles.length > 0 && (
+                                            <span className="inline-flex items-center gap-1 text-[10px] font-mono text-indigo-300">
+                                              <Paperclip size={11} />
+                                              <span>{currentAssignment.instructorFiles.length} attachment{currentAssignment.instructorFiles.length > 1 ? "s" : ""}</span>
+                                            </span>
+                                          )}
                                         </div>
-                                      ) : (
-                                        <p className="text-xs text-white/40 italic">
-                                          No reference files attached by the instructor.
+                                        <p dir="auto" className="text-sm text-white/80 leading-relaxed whitespace-pre-line break-words">
+                                          {currentAssignment.description || "No detailed instructions were provided for this assignment."}
                                         </p>
+                                      </div>
+
+                                      {/* Connected Instructor Attachments inside the Instructor Message card */}
+                                      {currentAssignment.instructorFiles && currentAssignment.instructorFiles.length > 0 && (
+                                        <div
+                                          data-instructor-attachments-inline="true"
+                                          className="pt-3.5 border-t border-white/[0.06] space-y-2.5 min-w-0"
+                                        >
+                                          <span className="flex items-center gap-1.5 text-[10px] font-mono uppercase tracking-wider text-white/45 font-bold">
+                                            <Paperclip size={11} className="text-indigo-400 shrink-0" />
+                                            <span>Attached Files</span>
+                                          </span>
+                                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                            {currentAssignment.instructorFiles.map((file, idx) => (
+                                              <div
+                                                key={file.id || idx}
+                                                className="flex items-center justify-between gap-2.5 p-2.5 rounded-xl bg-[#08080c] border border-white/[0.07] hover:border-indigo-500/35 transition-all min-w-0"
+                                              >
+                                                <div className="flex items-center gap-2 min-w-0">
+                                                  <div className="h-8 w-8 rounded-lg bg-white/[0.04] border border-white/10 flex items-center justify-center shrink-0">
+                                                    {getFileIcon(file.type)}
+                                                  </div>
+                                                  <div className="min-w-0">
+                                                    <span dir="auto" className="block text-xs font-bold text-white/90 truncate" title={file.name}>
+                                                      {file.name}
+                                                    </span>
+                                                    <span className="text-[10px] text-white/40 font-mono block truncate">
+                                                      {file.size} • {file.type}
+                                                    </span>
+                                                  </div>
+                                                </div>
+                                                <button
+                                                  type="button"
+                                                  onClick={async () => {
+                                                    try {
+                                                      if (file.url) {
+                                                        await downloadProtectedFile(file.url, file.name);
+                                                        showCustomToast(`Downloading: ${file.name}`, "success");
+                                                      } else {
+                                                        showCustomToast(`No download link available for ${file.name}`, "warning");
+                                                      }
+                                                    } catch (err: any) {
+                                                      showCustomToast(err?.message || `Failed to download ${file.name}`, "warning");
+                                                    }
+                                                  }}
+                                                  className="px-2.5 py-1.5 rounded-lg bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/25 text-indigo-300 text-[11px] font-bold flex items-center gap-1 shrink-0 cursor-pointer transition-colors"
+                                                >
+                                                  <Download size={12} />
+                                                  <span>Download</span>
+                                                </button>
+                                              </div>
+                                            ))}
+                                          </div>
+                                        </div>
                                       )}
                                     </div>
 
-                                    {/* SECTION 5: Grade & Instructor Feedback */}
+                                    {/* SECTION 3: Compact Grade & Instructor Feedback Card */}
                                     {isGraded && currentAssignment.grade !== null ? (
-                                      <div className="rounded-2xl border border-emerald-500/25 bg-emerald-950/15 p-5 space-y-4 shadow-lg min-w-0">
-                                        <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-emerald-500/15">
+                                      <div
+                                        data-assignment-feedback-card="true"
+                                        className="rounded-2xl border border-emerald-500/25 bg-emerald-950/15 p-4 space-y-3 shadow-lg min-w-0"
+                                      >
+                                        <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-emerald-500/15">
                                           <h3 className="text-xs font-bold uppercase tracking-widest text-emerald-400 flex items-center gap-2">
-                                            <Award size={15} className="shrink-0" />
+                                            <Award size={14} className="shrink-0" />
                                             <span>Grade &amp; Instructor Feedback</span>
                                           </h3>
-                                          <div className="flex items-center gap-2">
-                                            <span className="text-[10px] font-mono uppercase text-white/50">Score:</span>
-                                            <span className="px-3 py-1 rounded-lg bg-emerald-500/20 border border-emerald-500/35 font-mono text-sm font-black text-emerald-300">
-                                              {currentAssignment.grade}
-                                            </span>
+                                          <div className="flex items-center gap-2 px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/30 font-mono text-xs font-black text-emerald-300">
+                                            <span>{currentAssignment.grade}</span>
+                                            <span className="text-emerald-300/60 font-semibold">/ {currentAssignment.maxPoints || 100}</span>
                                           </div>
                                         </div>
 
                                         {currentAssignment.feedback ? (
-                                          <div className="rounded-xl bg-black/30 border border-white/[0.06] p-4 min-w-0">
-                                            <span className="block text-[10px] font-mono uppercase text-white/40 mb-1.5">
-                                              Instructor Feedback
-                                            </span>
+                                          <div className="rounded-xl bg-black/30 border border-white/[0.06] p-3 min-w-0">
                                             <p dir="auto" className="text-xs text-white/85 leading-relaxed whitespace-pre-line break-words">
                                               {currentAssignment.feedback}
                                             </p>
@@ -5541,9 +5542,9 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                                         )}
 
                                         {currentAssignment.correctedFile && (
-                                          <div className="flex items-center justify-between bg-black/25 border border-white/[0.06] rounded-xl p-3.5 gap-3 min-w-0">
+                                          <div className="flex items-center justify-between bg-black/25 border border-white/[0.06] rounded-xl p-3 gap-3 min-w-0">
                                             <div className="flex items-center gap-2.5 min-w-0">
-                                              <FileArchive size={16} className="text-amber-400 shrink-0" />
+                                              <FileArchive size={15} className="text-amber-400 shrink-0" />
                                               <div className="min-w-0">
                                                 <span dir="auto" className="block text-xs font-bold text-white/90 truncate">
                                                   {currentAssignment.correctedFile.name}
@@ -5559,7 +5560,7 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                                                     .then(() => showCustomToast(`Downloading: ${currentAssignment.correctedFile!.name}`, "success"))
                                                     .catch((e: any) => showCustomToast(e?.message || "Failed to download file.", "warning"))
                                                 }
-                                                className="px-3 py-1.5 bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/25 text-emerald-300 rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer shrink-0"
+                                                className="px-2.5 py-1.5 bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/25 text-emerald-300 rounded-lg text-[11px] font-bold flex items-center gap-1.5 cursor-pointer shrink-0"
                                               >
                                                 <Download size={12} />
                                                 <span>Download</span>
@@ -5569,9 +5570,12 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                                         )}
                                       </div>
                                     ) : hasSubmitted ? (
-                                      <div className="rounded-2xl border border-amber-500/20 bg-amber-950/10 p-5 flex items-start gap-3 min-w-0">
-                                        <AlertCircle className="text-amber-400 shrink-0 mt-0.5" size={16} />
-                                        <div className="space-y-1 min-w-0">
+                                      <div
+                                        data-assignment-feedback-card="true"
+                                        className="rounded-2xl border border-amber-500/20 bg-amber-950/10 p-4 flex items-start gap-3 min-w-0"
+                                      >
+                                        <AlertCircle className="text-amber-400 shrink-0 mt-0.5" size={15} />
+                                        <div className="space-y-0.5 min-w-0">
                                           <h4 className="text-xs font-bold text-amber-300 uppercase tracking-wider">
                                             Grade &amp; Feedback — Pending Evaluation
                                           </h4>
@@ -5581,9 +5585,12 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                                         </div>
                                       </div>
                                     ) : (
-                                      <div className="rounded-2xl border border-white/[0.06] bg-white/[0.015] p-5 flex items-start gap-3 min-w-0">
-                                        <Award className="text-white/30 shrink-0 mt-0.5" size={16} />
-                                        <div className="space-y-1 min-w-0">
+                                      <div
+                                        data-assignment-feedback-card="true"
+                                        className="rounded-2xl border border-white/[0.06] bg-white/[0.015] p-4 flex items-start gap-3 min-w-0"
+                                      >
+                                        <Award className="text-white/30 shrink-0 mt-0.5" size={15} />
+                                        <div className="space-y-0.5 min-w-0">
                                           <h4 className="text-xs font-bold text-white/60 uppercase tracking-wider">
                                             Grade &amp; Instructor Feedback
                                           </h4>
@@ -5596,8 +5603,8 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                                   </div>
 
                                   {/* Right 5 columns: SECTION 4 — Student Submission Status & Submission/Edit Form */}
-                                  <div className="lg:col-span-5 space-y-5 min-w-0">
-                                    <div className="rounded-2xl border border-white/[0.06] bg-[#08080c] p-5 space-y-4 shadow-lg min-w-0">
+                                  <div className="lg:col-span-5 flex flex-col min-w-0 h-full">
+                                    <div className="rounded-2xl border border-white/[0.06] bg-[#08080c] p-5 space-y-4 shadow-lg min-w-0 h-full flex flex-col">
                                       <div className="flex items-center justify-between gap-2 pb-3 border-b border-white/[0.05]">
                                         <h3 className="text-xs font-bold uppercase tracking-widest text-white/55">
                                           Your Submission

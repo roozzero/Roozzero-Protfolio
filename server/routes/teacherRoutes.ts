@@ -6,6 +6,7 @@ import { requireAuth, requireRole } from "../middleware/auth";
 import path from "path";
 import { uploadResourceFile, uploadAssignmentFile, uploadCorrectedFile, uploadProfile, uploadMedia, uploadTicketAttachment, handleUpload, cleanupUploadedFiles, formatBytesLabel } from "../middleware/upload";
 import { evaluateSessionAvailability } from "../utils/sessionWindow";
+import { formatDateOnly, isValidDateOnly } from "../utils/dateUtils";
 import { repairMojibakeFilename, classifyResourceFileType } from "../utils/filenameUtils";
 import {
   formatExamRowBase,
@@ -1087,7 +1088,7 @@ router.get("/courses/:id/workspace", async (req: Request, res: Response) => {
           joinedDate: s.joinedDate ? (s.joinedDate instanceof Date ? s.joinedDate.toISOString().split("T")[0] : String(s.joinedDate).split("T")[0]) : ""
         })),
         sessions: (sessionRows || []).map((s: any) => {
-          const dateStr = s.date ? (s.date instanceof Date ? s.date.toISOString().split("T")[0] : String(s.date).split("T")[0]) : "";
+          const dateStr = formatDateOnly(s.date);
           const availability = evaluateSessionAvailability({
             date: dateStr,
             time: s.time,
@@ -1268,7 +1269,7 @@ router.get("/sessions", async (req: Request, res: Response) => {
     `, isSuperAdmin ? [] : [teacherId]);
 
     const formatted = rows.map(sess => {
-      const dateStr = sess.date ? (sess.date instanceof Date ? sess.date.toISOString().split("T")[0] : String(sess.date).split("T")[0]) : "";
+      const dateStr = formatDateOnly(sess.date);
       const availability = evaluateSessionAvailability({
         date: dateStr,
         time: sess.time,
@@ -1377,6 +1378,14 @@ router.post("/courses/:id/sessions", async (req: Request, res: Response) => {
       });
     }
 
+    const normalizedDate = formatDateOnly(date);
+    if (!isValidDateOnly(normalizedDate)) {
+      return res.status(400).json({
+        success: false,
+        error: { code: "INVALID_DATE", message: "Session date must be a valid calendar date (YYYY-MM-DD)." }
+      });
+    }
+
     const [courseRows]: [any[], any] = await query(
       "SELECT id, teacher_id, requested_by, approval_status FROM courses WHERE id = ? AND deleted_at IS NULL",
       [courseId]
@@ -1416,10 +1425,10 @@ router.post("/courses/:id/sessions", async (req: Request, res: Response) => {
     await query(`
       INSERT INTO sessions (id, course_id, teacher_id, title, description, date, time, duration, timezone, link, status)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `, [sessionId, courseId, effectiveTeacherId, String(title).trim(), description ? String(description).trim() : null, date, time, resolvedDuration, resolvedTimezone, link || null, resolvedStatus]);
+    `, [sessionId, courseId, effectiveTeacherId, String(title).trim(), description ? String(description).trim() : null, normalizedDate, time, resolvedDuration, resolvedTimezone, link || null, resolvedStatus]);
 
     const availability = evaluateSessionAvailability({
-      date,
+      date: normalizedDate,
       time,
       duration: resolvedDuration,
       status: resolvedStatus,
@@ -1433,7 +1442,7 @@ router.post("/courses/:id/sessions", async (req: Request, res: Response) => {
         courseId,
         title: String(title).trim(),
         description: description ? String(description).trim() : "",
-        date,
+        date: normalizedDate,
         time,
         duration: resolvedDuration,
         timezone: availability.timezone,
@@ -1482,7 +1491,17 @@ router.put("/sessions/:id", async (req: Request, res: Response) => {
       return res.status(400).json({ success: false, error: { code: "MISSING_TITLE", message: "Session title cannot be empty." } });
     }
     const nextDesc = description !== undefined ? (String(description).trim() || null) : existing.description;
-    const nextDate = date !== undefined && String(date).trim() ? String(date).trim() : existing.date;
+    let nextDateStr = formatDateOnly(existing.date);
+    if (date !== undefined && String(date).trim()) {
+      const parsedNextDate = formatDateOnly(date);
+      if (!isValidDateOnly(parsedNextDate)) {
+        return res.status(400).json({
+          success: false,
+          error: { code: "INVALID_DATE", message: "Session date must be a valid calendar date (YYYY-MM-DD)." }
+        });
+      }
+      nextDateStr = parsedNextDate;
+    }
     const nextTime = time !== undefined && String(time).trim() ? String(time).trim() : existing.time;
     const nextDuration = duration !== undefined && String(duration).trim() ? String(duration).trim() : existing.duration;
     const nextTz = timezone !== undefined && String(timezone).trim() ? String(timezone).trim() : existing.timezone;
@@ -1500,9 +1519,9 @@ router.put("/sessions/:id", async (req: Request, res: Response) => {
           link = ?,
           status = ?
       WHERE id = ?
-    `, [nextTitle, nextDesc, nextDate, nextTime, nextDuration, nextTz, nextLink, nextStatus, sessionId]);
+    `, [nextTitle, nextDesc, nextDateStr, nextTime, nextDuration, nextTz, nextLink, nextStatus, sessionId]);
 
-    const dateStr = nextDate instanceof Date ? nextDate.toISOString().split("T")[0] : String(nextDate || "").split("T")[0];
+    const dateStr = nextDateStr;
     const availability = evaluateSessionAvailability({
       date: dateStr,
       time: nextTime,

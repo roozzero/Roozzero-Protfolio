@@ -388,7 +388,7 @@ export default function StudentExamWorkspace({
     if (ex.submission?.status === "Pending Evaluation") {
       return (
         <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-indigo-500/15 text-indigo-300 border border-indigo-500/30">
-          Pending Evaluation
+          Waiting for Teacher Evaluation
         </span>
       );
     }
@@ -467,7 +467,7 @@ export default function StudentExamWorkspace({
           >
             <option value="all">All Statuses</option>
             <option value="open">Available / In Progress</option>
-            <option value="pending">Pending Evaluation</option>
+            <option value="pending">Waiting for Teacher Evaluation</option>
             <option value="graded">Graded Results</option>
           </select>
         </div>
@@ -579,7 +579,7 @@ export default function StudentExamWorkspace({
                   ) : sub?.status === "Pending Evaluation" ? (
                     <div className="flex items-center justify-between text-xs">
                       <span className="text-[11px] text-indigo-300 font-semibold">
-                        Submitted · Awaiting Grading
+                        Waiting for Teacher Evaluation
                       </span>
                       <button
                         type="button"
@@ -775,7 +775,7 @@ export default function StudentExamWorkspace({
                                   </span>
                                 ) : att.status === "Pending Evaluation" ? (
                                   <span className="text-[11px] text-indigo-300">
-                                    Pending Evaluation
+                                    Waiting for Teacher Evaluation
                                   </span>
                                 ) : null}
 
@@ -1265,10 +1265,10 @@ export default function StudentExamWorkspace({
                         <Clock size={18} className="text-indigo-300 shrink-0 mt-0.5" />
                         <div className="space-y-1 text-xs">
                           <h4 className="font-bold text-indigo-200 text-sm">
-                            Submitted — Pending Evaluation
+                            Waiting for Teacher Evaluation
                           </h4>
                           <p className="text-white/75 leading-relaxed">
-                            Your attempt has been recorded and is awaiting instructor evaluation / result release. Your final score and pass status will appear here once published.
+                            Your attempt has been recorded and is waiting for teacher evaluation and result release. Your final score and pass status will appear here once published.
                           </p>
                         </div>
                       </div>
