@@ -7,6 +7,7 @@ import { CourseCoverImage } from "./common/CourseCoverImage";
 import CourseWorkspaceTitle from "./common/CourseWorkspaceTitle";
 import SaveConfirmationToast from "./common/SaveConfirmationToast";
 import StudentExamWorkspace from "./student/StudentExamWorkspace";
+import StudentEvaluationSummary from "./student/StudentEvaluationSummary";
 import { createSafeBackdropProps, useGlobalModalEscape } from "./common/modalDismiss";
 import { 
   Send, Instagram, Github, Linkedin, Sparkles, ArrowRight, User, 
@@ -7634,6 +7635,11 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                             </div>
                           </div>
                         </div>
+
+                        {/* Official Course Evaluations, Final Results & Completion Status */}
+                        <StudentEvaluationSummary
+                          onOpenCertificate={(cert) => openCertificatePreview(cert)}
+                        />
 
                         {/* Organized Summary Cards — Strictly Real Records Only */}
                         <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">

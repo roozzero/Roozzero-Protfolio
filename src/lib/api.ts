@@ -1691,3 +1691,110 @@ export const certificateApi = {
     return request<{ success: boolean; data: any }>(`/certificates/verify/${token}`);
   }
 };
+
+// -------------------------------------------------------------
+// Course Final Evaluation, Attendance & Certification API
+// -------------------------------------------------------------
+export const evaluationApi = {
+  async getCourseOverview(courseId: string) {
+    return request<{ success: boolean; data: any }>(`/evaluations/courses/${courseId}/overview`);
+  },
+
+  async getCourseConfig(courseId: string) {
+    return request<{ success: boolean; data: any }>(`/evaluations/courses/${courseId}/config`);
+  },
+
+  async updateCourseConfig(
+    courseId: string,
+    payload: {
+      examWeight: number;
+      assignmentWeight: number;
+      attendanceWeight: number;
+      passingScore: number;
+      certificateMinScore: number;
+      allowMissingComponentOverride: boolean;
+      gradeScale: Array<{ letter: string; minScore: number; gpa: number }>;
+    }
+  ) {
+    return request<{ success: boolean; data: any; message?: string }>(
+      `/evaluations/courses/${courseId}/config`,
+      {
+        method: "PUT",
+        body: JSON.stringify(payload)
+      }
+    );
+  },
+
+  async getAttendance(courseId: string) {
+    return request<{ success: boolean; data: any }>(`/evaluations/courses/${courseId}/attendance`);
+  },
+
+  async saveSessionAttendance(
+    courseId: string,
+    sessionId: string,
+    records: Array<{ studentId: string; status: "Present" | "Absent" | "Late" | "Excused"; notes?: string }>
+  ) {
+    return request<{ success: boolean; data: any; message?: string }>(
+      `/evaluations/courses/${courseId}/sessions/${sessionId}/attendance`,
+      {
+        method: "PUT",
+        body: JSON.stringify({ records })
+      }
+    );
+  },
+
+  async getStudentDetail(courseId: string, studentId: string) {
+    return request<{ success: boolean; data: any }>(
+      `/evaluations/courses/${courseId}/students/${studentId}/detail`
+    );
+  },
+
+  async submitTeacherEvaluation(
+    courseId: string,
+    studentId: string,
+    payload: {
+      proposedScore?: number | null;
+      teacherNotes?: string;
+      overrideReason?: string;
+    }
+  ) {
+    return request<{ success: boolean; data: any; message?: string }>(
+      `/evaluations/courses/${courseId}/students/${studentId}/submit`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload)
+      }
+    );
+  },
+
+  async reviewStudentEvaluation(
+    courseId: string,
+    studentId: string,
+    payload: {
+      action: "approve" | "reject" | "request_revision" | "correct_approved";
+      approvedScore?: number | null;
+      adminNotes?: string;
+      issueCertificate?: boolean;
+    }
+  ) {
+    return request<{ success: boolean; data: any; message?: string }>(
+      `/evaluations/courses/${courseId}/students/${studentId}/review`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload)
+      }
+    );
+  },
+
+  async issueCertificate(courseId: string, studentId: string) {
+    return request<{ success: boolean; data: any; message?: string }>(
+      `/evaluations/courses/${courseId}/students/${studentId}/issue-certificate`,
+      { method: "POST" }
+    );
+  },
+
+  async getMyEvaluations() {
+    return request<{ success: boolean; data: any[] }>("/evaluations/student/me");
+  }
+};
+

@@ -27,6 +27,7 @@ import {
   getResourceIconBadge
 } from "./common/ResourceFilterBar";
 import CourseWorkspaceTitle from "./common/CourseWorkspaceTitle";
+import FinalEvaluationSection from "./common/FinalEvaluationSection";
 
 interface AcademicTabProps {
   courses: any[];
@@ -105,7 +106,7 @@ export default function AcademicTab({
   const [isLoadingDetail, setIsLoadingDetail] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
   const [courseWorkspaceTab, setCourseWorkspaceTab] = useState<
-    "overview" | "students" | "syllabus" | "sessions" | "resources" | "assignments" | "discussions" | "feedback"
+    "overview" | "students" | "syllabus" | "sessions" | "resources" | "assignments" | "discussions" | "feedback" | "evaluation"
   >("overview");
   const [resourceSearch, setResourceSearch] = useState("");
   const [resourceTypeFilter, setResourceTypeFilter] = useState<ResourceFileCategory>("all");
@@ -1578,7 +1579,8 @@ export default function AcademicTab({
               { id: "resources" as const, label: `Resources (${currentCourseResources.length})`, icon: FileText, alertBadge: false },
               { id: "assignments" as const, label: `Assignments (${currentCourseAssignments.length})`, icon: ClipboardList, alertBadge: false },
               { id: "discussions" as const, label: `Support Tickets (${currentCourseDiscussions.length})`, icon: MessageSquare, alertBadge: false },
-              { id: "feedback" as const, label: `Feedback (${currentCourseAdminFeedback.length + currentCourseStudentFeedback.length})`, icon: MessageCircle, alertBadge: false }
+              { id: "feedback" as const, label: `Feedback (${currentCourseAdminFeedback.length + currentCourseStudentFeedback.length})`, icon: MessageCircle, alertBadge: false },
+              { id: "evaluation" as const, label: "Final Evaluation & Certification", icon: Award, alertBadge: false }
             ].map((tab) => {
               const Icon = tab.icon;
               const isActive = courseWorkspaceTab === tab.id;
@@ -2602,6 +2604,15 @@ export default function AcademicTab({
                 </div>
               </div>
             </div>
+          )}
+
+          {/* TAB 9: FINAL EVALUATION & CERTIFICATION */}
+          {courseWorkspaceTab === "evaluation" && (
+            <FinalEvaluationSection
+              courseId={selectedCourseId}
+              role="admin"
+              courseTitle={currentCourse?.title}
+            />
           )}
         </div>
       ) : (

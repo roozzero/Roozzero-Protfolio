@@ -10,7 +10,9 @@ router.get("/verify/:token", async (req: Request, res: Response) => {
   try {
     const { token } = req.params;
     const [rows]: [any[], any] = await query(`
-      SELECT c.certificate_number, c.student_name, c.course_title, c.gpa, c.issue_date, c.status, c.created_at
+      SELECT c.certificate_number, c.student_name, c.course_title,
+             c.final_grade, c.final_letter_grade, c.gpa,
+             c.completion_date, c.issue_date, c.status, c.created_at
       FROM certificates c
       WHERE c.verification_token = ? OR c.certificate_number = ?
       LIMIT 1
@@ -34,7 +36,10 @@ router.get("/verify/:token", async (req: Request, res: Response) => {
         certificateNumber: cert.certificate_number,
         studentName: cert.student_name,
         courseTitle: cert.course_title,
+        finalGrade: cert.final_grade !== null && cert.final_grade !== undefined ? Number(cert.final_grade) : null,
+        finalLetterGrade: cert.final_letter_grade || null,
         gpa: cert.gpa,
+        completionDate: cert.completion_date || null,
         issueDate: cert.issue_date,
         status: cert.status
       }

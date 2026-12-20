@@ -15,6 +15,7 @@ import cmsRoutes from "./routes/cmsRoutes";
 import contactRoutes from "./routes/contactRoutes";
 import certificateRoutes from "./routes/certificateRoutes";
 import fileRoutes from "./routes/fileRoutes";
+import evaluationRoutes from "./routes/evaluationRoutes";
 
 export function createExpressApp() {
   const app = express();
@@ -85,6 +86,7 @@ export function createExpressApp() {
   app.use("/api/contact", contactRoutes);
   app.use("/api/certificates", certificateRoutes);
   app.use("/api/files", fileRoutes);
+  app.use("/api/evaluations", evaluationRoutes);
 
   // Health check endpoint
   app.get("/api/health", (req, res) => {

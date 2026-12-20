@@ -31,6 +31,7 @@ import SaveConfirmationToast, { SaveToastPayload } from "./common/SaveConfirmati
 import { createSafeBackdropProps, useGlobalModalEscape, useModalDismiss, UnsavedChangesDialog } from "./common/modalDismiss";
 import CourseWorkspaceTitle from "./common/CourseWorkspaceTitle";
 import ExamsManagementSection from "./common/ExamsManagementSection";
+import FinalEvaluationSection from "./common/FinalEvaluationSection";
 
 interface TeacherDashboardProps {
   currentUser?: any;
@@ -48,7 +49,7 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
   // Selected Course Workspace state (when teacher clicks on a course)
   const [selectedCourseId, setSelectedCourseId] = useState<string | null>(null);
   const [selectedCourseSubTab, setSelectedCourseSubTab] = useState<
-    "info" | "students" | "syllabus" | "sessions" | "resources" | "assignments" | "discussions" | "feedback"
+    "info" | "students" | "syllabus" | "sessions" | "resources" | "assignments" | "discussions" | "feedback" | "evaluation"
   >("info");
   const [courseWorkspaceData, setCourseWorkspaceData] = useState<any | null>(null);
   const [isLoadingWorkspace, setIsLoadingWorkspace] = useState(false);
@@ -2979,7 +2980,8 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
                           { id: "resources" as const, label: `Resources (${courseResources.length})`, icon: FileText, badge: false },
                           { id: "assignments" as const, label: `Assignments (${courseAssignments.length})`, icon: ClipboardList, badge: false },
                           { id: "discussions" as const, label: `Support Tickets (${courseTickets.length})`, icon: Ticket, badge: false },
-                          { id: "feedback" as const, label: `Feedback (${courseStudentFeedback.length + courseAdminFeedback.length})`, icon: MessageCircle, badge: false }
+                          { id: "feedback" as const, label: `Feedback (${courseStudentFeedback.length + courseAdminFeedback.length})`, icon: MessageCircle, badge: false },
+                          { id: "evaluation" as const, label: "Final Evaluation", icon: Award, badge: false }
                         ].map((tab) => {
                           const Icon = tab.icon;
                           const isActive = selectedCourseSubTab === tab.id;
@@ -3610,6 +3612,15 @@ export default function TeacherDashboard({ currentUser, onLogout, onGoHome }: Te
                             </div>
                           </div>
                         </div>
+                      )}
+
+                      {/* SUB-TAB 9: FINAL EVALUATION (Teacher submission, Admin approval required) */}
+                      {selectedCourseSubTab === "evaluation" && (
+                        <FinalEvaluationSection
+                          courseId={selectedCourseId}
+                          role="teacher"
+                          courseTitle={activeCourse?.title}
+                        />
                       )}
                     </div>
                   );

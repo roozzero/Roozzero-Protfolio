@@ -1195,7 +1195,7 @@ router.get("/students", async (req: Request, res: Response) => {
       courseId: s.courseId,
       courseTitle: s.courseTitle,
       progress: s.progress || 0,
-      attendance: s.attendance || 100,
+      attendance: s.attendance !== null && s.attendance !== undefined ? Number(s.attendance) : null,
       avgGrade: s.avgGrade || 0,
       status: s.status,
       joinedDate: s.joinedDate ? (s.joinedDate instanceof Date ? s.joinedDate.toISOString().split("T")[0] : String(s.joinedDate).split("T")[0]) : ""
@@ -1237,7 +1237,7 @@ router.get("/courses/:id/students", async (req: Request, res: Response) => {
       courseId: s.courseId,
       courseTitle: s.courseTitle,
       progress: s.progress || 0,
-      attendance: s.attendance || 100,
+      attendance: s.attendance !== null && s.attendance !== undefined ? Number(s.attendance) : null,
       avgGrade: s.avgGrade || 0,
       status: s.status,
       joinedDate: s.joinedDate ? (s.joinedDate instanceof Date ? s.joinedDate.toISOString().split("T")[0] : String(s.joinedDate).split("T")[0]) : ""
