@@ -31,6 +31,7 @@ interface FinalEvaluationSectionProps {
   role: "admin" | "teacher";
   courseTitle?: string;
   onNotify?: (msg: string, type?: "success" | "error" | "info") => void;
+  onEvaluationUpdated?: () => void;
 }
 
 type SubView = "overview" | "attendance" | "config" | "certificates";
@@ -71,11 +72,65 @@ function fmtScore(val: number | null | undefined, suffix = "%"): string {
   return `${rounded}${suffix}`;
 }
 
+function resolvePreviewGrade(score: number | null, gradeScale: any[]): string | null {
+  if (score === null || !Number.isFinite(score)) return null;
+  const bands = Array.isArray(gradeScale) && gradeScale.length > 0
+    ? [...gradeScale].sort((a, b) => Number(b.minScore) - Number(a.minScore))
+    : [
+        { letter: "A", minScore: 90 },
+        { letter: "B", minScore: 80 },
+        { letter: "C", minScore: 70 },
+        { letter: "D", minScore: 60 },
+        { letter: "F", minScore: 0 },
+      ];
+  for (const band of bands) {
+    if (score >= Number(band.minScore)) return String(band.letter);
+  }
+  return bands.length > 0 ? String(bands[bands.length - 1].letter) : null;
+}
+
+function recomputeSummary(students: any[]) {
+  const completedStudents = students.filter(
+    (s) => s.enrollmentStatus === "Completed" || s.evaluation?.status === "Approved"
+  ).length;
+  const pendingApprovalCount = students.filter(
+    (s) => s.evaluation?.status === "Pending Admin Approval"
+  ).length;
+  const revisionRequestedCount = students.filter(
+    (s) => s.evaluation?.status === "Revision Requested"
+  ).length;
+  const certificatesIssuedCount = students.filter(
+    (s) => s.certificate && s.certificate.status === "Approved"
+  ).length;
+  const missingAttendanceStudentsCount = students.filter((s) => !s.attendance?.hasData).length;
+  const provScores = students
+    .map((s) => s.provisional?.finalScore)
+    .filter((v): v is number => v !== null && v !== undefined && Number.isFinite(Number(v)));
+  const appScores = students
+    .map((s) => s.evaluation?.approvedScore)
+    .filter((v): v is number => v !== null && v !== undefined && Number.isFinite(Number(v)));
+  const round2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
+
+  return {
+    totalStudents: students.length,
+    completedStudents,
+    pendingApprovalCount,
+    revisionRequestedCount,
+    certificatesIssuedCount,
+    missingAttendanceStudentsCount,
+    averageProvisionalScore:
+      provScores.length > 0 ? round2(provScores.reduce((a, b) => a + b, 0) / provScores.length) : null,
+    averageApprovedScore:
+      appScores.length > 0 ? round2(appScores.reduce((a, b) => a + b, 0) / appScores.length) : null,
+  };
+}
+
 export const FinalEvaluationSection: React.FC<FinalEvaluationSectionProps> = ({
   courseId,
   role,
   courseTitle,
   onNotify,
+  onEvaluationUpdated,
 }) => {
   const isAdmin = role === "admin";
   const [subView, setSubView] = useState<SubView>("overview");
@@ -123,11 +178,15 @@ export const FinalEvaluationSection: React.FC<FinalEvaluationSectionProps> = ({
   const [correctionReason, setCorrectionReason] = useState("");
   const [isSubmittingAction, setIsSubmittingAction] = useState(false);
   const [confirmApproveOpen, setConfirmApproveOpen] = useState(false);
+  const [modalError, setModalError] = useState<string | null>(null);
+  const [confirmError, setConfirmError] = useState<string | null>(null);
   const [verifyResult, setVerifyResult] = useState<any | null>(null);
 
   const detailBackdropRef = useRef(false);
   const confirmBackdropRef = useRef(false);
   const verifyBackdropRef = useRef(false);
+  const actionInFlightRef = useRef(false);
+  const latestRequestIdRef = useRef(0);
 
   const notify = useCallback(
     (text: string, type: "success" | "error" | "info" = "success") => {
@@ -154,34 +213,63 @@ export const FinalEvaluationSection: React.FC<FinalEvaluationSectionProps> = ({
     );
   }, []);
 
-  const loadAll = useCallback(async () => {
-    if (!courseId) return;
-    setLoading(true);
-    setError(null);
-    try {
-      const [ovRes, attRes] = await Promise.all([
-        evaluationApi.getCourseOverview(courseId),
-        evaluationApi.getAttendance(courseId),
-      ]);
-      if (ovRes.success && ovRes.data) {
-        setOverview(ovRes.data);
-        syncConfigForm(ovRes.data.config);
+  const loadAll = useCallback(
+    async (opts?: { silent?: boolean }) => {
+      if (!courseId) return;
+      const silent = Boolean(opts?.silent);
+      const reqId = ++latestRequestIdRef.current;
+      if (!silent) {
+        setLoading(true);
+        setError(null);
       }
-      if (attRes.success && attRes.data) {
-        setAttendanceData(attRes.data);
-        const sessions = attRes.data.sessions || [];
-        if (sessions.length > 0 && !sessions.some((s: any) => s.id === selectedSessionId)) {
-          setSelectedSessionId(sessions[0].id);
+      try {
+        const [ovResult, attResult] = await Promise.allSettled([
+          evaluationApi.getCourseOverview(courseId),
+          evaluationApi.getAttendance(courseId),
+        ]);
+        if (reqId !== latestRequestIdRef.current) return;
+
+        let loadedOverview = false;
+        if (ovResult.status === "fulfilled" && ovResult.value?.success && ovResult.value?.data) {
+          setOverview(ovResult.value.data);
+          syncConfigForm(ovResult.value.data.config);
+          loadedOverview = true;
+        }
+        if (attResult.status === "fulfilled" && attResult.value?.success && attResult.value?.data) {
+          setAttendanceData(attResult.value.data);
+          const sessions = attResult.value.data.sessions || [];
+          setSelectedSessionId((prev) =>
+            sessions.length > 0 && !sessions.some((s: any) => s.id === prev) ? sessions[0].id : prev
+          );
+        }
+
+        if (!loadedOverview && !silent) {
+          const reason =
+            ovResult.status === "rejected"
+              ? ovResult.reason?.message
+              : (ovResult.value as any)?.error?.message;
+          setError(reason || "Failed to load course evaluation data.");
+        }
+      } catch (err: any) {
+        if (reqId !== latestRequestIdRef.current) return;
+        if (!silent) {
+          setError(err?.message || "Failed to load course evaluation data.");
+        }
+      } finally {
+        if (reqId === latestRequestIdRef.current && !silent) {
+          setLoading(false);
         }
       }
-    } catch (err: any) {
-      setError(err?.message || "Failed to load course evaluation data.");
-    } finally {
-      setLoading(false);
-    }
-  }, [courseId, selectedSessionId, syncConfigForm]);
+    },
+    [courseId, syncConfigForm]
+  );
 
   useEffect(() => {
+    setActiveStudent(null);
+    setConfirmApproveOpen(false);
+    setShowCorrectionForm(false);
+    setModalError(null);
+    setConfirmError(null);
     loadAll();
   }, [courseId]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -208,41 +296,55 @@ export const FinalEvaluationSection: React.FC<FinalEvaluationSectionProps> = ({
   }, [attendanceData, selectedSessionId]);
 
   const closeDetailModal = useCallback(() => {
-    if (isSubmittingAction) return;
+    if (isSubmittingAction || actionInFlightRef.current) return;
     setActiveStudent(null);
     setConfirmApproveOpen(false);
     setShowCorrectionForm(false);
+    setModalError(null);
+    setConfirmError(null);
+  }, [isSubmittingAction]);
+
+  const closeConfirmModal = useCallback(() => {
+    if (isSubmittingAction || actionInFlightRef.current) return;
+    setConfirmApproveOpen(false);
+    setConfirmError(null);
   }, [isSubmittingAction]);
 
   useGlobalModalEscape(Boolean(activeStudent) && !confirmApproveOpen, closeDetailModal, isSubmittingAction);
-  useGlobalModalEscape(confirmApproveOpen, () => setConfirmApproveOpen(false), isSubmittingAction);
+  useGlobalModalEscape(confirmApproveOpen, closeConfirmModal, isSubmittingAction);
   useGlobalModalEscape(Boolean(verifyResult), () => setVerifyResult(null));
 
   const openStudentModal = (st: any) => {
-    setActiveStudent(st);
+    const latest =
+      (overview?.students || []).find(
+        (row: any) => String(row.studentId) === String(st.studentId)
+      ) || st;
+    setActiveStudent(latest);
     setShowCorrectionForm(false);
     setConfirmApproveOpen(false);
+    setModalError(null);
+    setConfirmError(null);
     setTeacherProposedScore(
-      st.evaluation?.proposedScore !== null && st.evaluation?.proposedScore !== undefined
-        ? String(st.evaluation.proposedScore)
-        : st.provisional?.finalScore !== null && st.provisional?.finalScore !== undefined
-          ? String(st.provisional.finalScore)
+      latest.evaluation?.proposedScore !== null && latest.evaluation?.proposedScore !== undefined
+        ? String(latest.evaluation.proposedScore)
+        : latest.provisional?.finalScore !== null && latest.provisional?.finalScore !== undefined
+          ? String(latest.provisional.finalScore)
           : ""
     );
-    setTeacherNotes(st.evaluation?.teacherNotes || "");
-    setTeacherOverrideReason(st.evaluation?.overrideReason || "");
+    setTeacherNotes(latest.evaluation?.teacherNotes || "");
+    setTeacherOverrideReason(latest.evaluation?.overrideReason || "");
     setAdminApprovedScore(
-      st.evaluation?.proposedScore !== null && st.evaluation?.proposedScore !== undefined
-        ? String(st.evaluation.proposedScore)
-        : st.provisional?.finalScore !== null && st.provisional?.finalScore !== undefined
-          ? String(st.provisional.finalScore)
+      latest.evaluation?.proposedScore !== null && latest.evaluation?.proposedScore !== undefined
+        ? String(latest.evaluation.proposedScore)
+        : latest.provisional?.finalScore !== null && latest.provisional?.finalScore !== undefined
+          ? String(latest.provisional.finalScore)
           : ""
     );
-    setAdminNotes(st.evaluation?.adminNotes || "");
+    setAdminNotes(latest.evaluation?.adminNotes || "");
     setAdminAutoCert(true);
     setCorrectionScore(
-      st.evaluation?.approvedScore !== null && st.evaluation?.approvedScore !== undefined
-        ? String(st.evaluation.approvedScore)
+      latest.evaluation?.approvedScore !== null && latest.evaluation?.approvedScore !== undefined
+        ? String(latest.evaluation.approvedScore)
         : ""
     );
     setCorrectionReason("");
@@ -381,7 +483,9 @@ export const FinalEvaluationSection: React.FC<FinalEvaluationSectionProps> = ({
 
   // Teacher submit final evaluation
   const handleTeacherSubmit = async () => {
-    if (!activeStudent) return;
+    if (!activeStudent || actionInFlightRef.current) return;
+    setModalError(null);
+    actionInFlightRef.current = true;
     setIsSubmittingAction(true);
     try {
       const parsedScore = teacherProposedScore.trim() === "" ? null : Number(teacherProposedScore);
@@ -390,21 +494,111 @@ export const FinalEvaluationSection: React.FC<FinalEvaluationSectionProps> = ({
         teacherNotes: teacherNotes.trim(),
         overrideReason: teacherOverrideReason.trim(),
       });
+      if (!res?.success) {
+        throw new Error((res as any)?.error?.message || "Failed to submit final evaluation.");
+      }
       notify(res.message || "Evaluation submitted for administrator approval.", "success");
       setActiveStudent(null);
-      await loadAll();
+      setModalError(null);
+      await loadAll({ silent: true });
+      onEvaluationUpdated?.();
     } catch (err: any) {
-      notify(err?.message || "Failed to submit final evaluation.", "error");
+      const msg = err?.message || "Failed to submit final evaluation.";
+      setModalError(msg);
+      notify(msg, "error");
     } finally {
+      actionInFlightRef.current = false;
       setIsSubmittingAction(false);
     }
+  };
+
+  // Validate final approval before opening confirmation modal or sending request
+  const getApprovalValidationError = useCallback((): string | null => {
+    if (!courseId || !activeStudent?.studentId) {
+      return "Missing course or student identifier. Please close and reopen this evaluation.";
+    }
+    const missingComponents: string[] = activeStudent.provisional?.missingComponents || [];
+    if (missingComponents.length > 0 && !overview?.config?.allowMissingComponentOverride) {
+      return `Cannot approve final score because required data is missing for: ${missingComponents.join(", ")}. Complete the missing records or enable "Allow missing component override" in Weights & Grading Scale.`;
+    }
+    const rawInput = adminApprovedScore.trim();
+    const candidate =
+      rawInput !== ""
+        ? Number(rawInput)
+        : activeStudent.evaluation?.proposedScore !== null &&
+            activeStudent.evaluation?.proposedScore !== undefined
+          ? Number(activeStudent.evaluation.proposedScore)
+          : activeStudent.provisional?.finalScore !== null &&
+              activeStudent.provisional?.finalScore !== undefined
+            ? Number(activeStudent.provisional.finalScore)
+            : NaN;
+    if (!Number.isFinite(candidate) || candidate < 0 || candidate > 100) {
+      return "Approved final score must be a valid number between 0 and 100.";
+    }
+    return null;
+  }, [courseId, activeStudent, adminApprovedScore, overview?.config?.allowMissingComponentOverride]);
+
+  const handleOpenConfirmApprove = () => {
+    if (isSubmittingAction || actionInFlightRef.current) return;
+    setModalError(null);
+    setConfirmError(null);
+    const validationError = getApprovalValidationError();
+    if (validationError) {
+      setModalError(validationError);
+      notify(validationError, "error");
+      return;
+    }
+    setConfirmApproveOpen(true);
   };
 
   // Admin review action
   const handleAdminReview = async (
     action: "approve" | "reject" | "request_revision" | "correct_approved"
   ) => {
-    if (!activeStudent || !isAdmin) return;
+    if (!activeStudent || !isAdmin || actionInFlightRef.current) return;
+
+    if (action === "approve") {
+      setConfirmError(null);
+      setModalError(null);
+      const validationError = getApprovalValidationError();
+      if (validationError) {
+        setConfirmError(validationError);
+        setModalError(validationError);
+        notify(validationError, "error");
+        return;
+      }
+    } else if (action === "reject" || action === "request_revision") {
+      setModalError(null);
+      if (!adminNotes.trim()) {
+        const msg =
+          action === "reject"
+            ? "Please provide a reason for rejecting this evaluation."
+            : "Please explain what revisions are needed from the instructor.";
+        setModalError(msg);
+        notify(msg, "error");
+        return;
+      }
+    } else if (action === "correct_approved") {
+      setModalError(null);
+      const num = Number(correctionScore);
+      if (!correctionReason.trim()) {
+        const msg = "A detailed justification is required to correct an already-approved final score.";
+        setModalError(msg);
+        notify(msg, "error");
+        return;
+      }
+      if (!Number.isFinite(num) || num < 0 || num > 100) {
+        const msg = "Corrected final score must be a valid number between 0 and 100.";
+        setModalError(msg);
+        notify(msg, "error");
+        return;
+      }
+    }
+
+    const targetCourseId = courseId;
+    const targetStudentId = String(activeStudent.studentId);
+
+    actionInFlightRef.current = true;
     setIsSubmittingAction(true);
     try {
       const payload: any = {
@@ -418,33 +612,138 @@ export const FinalEvaluationSection: React.FC<FinalEvaluationSectionProps> = ({
       } else if (action === "correct_approved") {
         payload.approvedScore = Number(correctionScore);
       }
+
       const res = await evaluationApi.reviewStudentEvaluation(
-        courseId,
-        activeStudent.studentId,
+        targetCourseId,
+        targetStudentId,
         payload
       );
+
+      if (!res || res.success !== true || !res.data) {
+        throw new Error(res?.error?.message || "Server did not confirm the evaluation update.");
+      }
+
+      // Immediately reflect confirmed backend result in local overview state (no page reload needed)
+      const data = res.data;
+      setOverview((prev: any) => {
+        if (!prev || !Array.isArray(prev.students)) return prev;
+        const nextStudents = prev.students.map((st: any) => {
+          if (String(st.studentId) !== targetStudentId) return st;
+          if (action === "approve") {
+            const issuedCert = data.certificate
+              ? {
+                  id: String(data.certificate.id),
+                  certificateNumber: data.certificate.certificateNumber || "",
+                  verificationCode: data.certificate.verificationCode || "",
+                  status: data.certificate.status || "Approved",
+                  finalGrade: data.approvedScore,
+                  finalLetterGrade: data.approvedGrade,
+                  gpa:
+                    data.approvedGpa !== undefined && data.approvedGpa !== null
+                      ? String(data.approvedGpa)
+                      : null,
+                  issueDate: data.certificate.issueDate || null,
+                  completionDate: data.completedAt || null,
+                }
+              : st.certificate;
+            return {
+              ...st,
+              enrollmentStatus: data.enrollmentStatus || "Completed",
+              displayStatus: data.displayStatus || "Completed",
+              completedAt: data.completedAt || st.completedAt,
+              progress: 100,
+              evaluation: {
+                ...st.evaluation,
+                id: data.evaluationId || st.evaluation?.id || null,
+                status: data.status || "Approved",
+                approvedScore: data.approvedScore,
+                approvedGrade: data.approvedGrade,
+                approvedGpa: data.approvedGpa ?? st.evaluation?.approvedGpa ?? null,
+                adminNotes: data.adminNotes ?? st.evaluation?.adminNotes ?? null,
+                reviewedAt: data.reviewedAt || st.evaluation?.reviewedAt || null,
+                approvedAt: data.approvedAt || st.evaluation?.approvedAt || null,
+                completedAt: data.completedAt || st.evaluation?.completedAt || null,
+                version: data.version ?? st.evaluation?.version ?? 1,
+              },
+              certificate: issuedCert,
+            };
+          }
+          if (action === "reject" || action === "request_revision") {
+            return {
+              ...st,
+              displayStatus:
+                action === "request_revision" ? "Awaiting Instructor Evaluation" : "In Progress",
+              evaluation: {
+                ...st.evaluation,
+                status: data.status || (action === "reject" ? "Rejected" : "Revision Requested"),
+                adminNotes: adminNotes.trim() || st.evaluation?.adminNotes || null,
+              },
+            };
+          }
+          if (action === "correct_approved") {
+            return {
+              ...st,
+              evaluation: {
+                ...st.evaluation,
+                approvedScore: data.approvedScore,
+                approvedGrade: data.approvedGrade,
+                approvedGpa: data.approvedGpa ?? st.evaluation?.approvedGpa ?? null,
+                adminNotes: correctionReason.trim() || st.evaluation?.adminNotes || null,
+              },
+            };
+          }
+          return st;
+        });
+        return {
+          ...prev,
+          students: nextStudents,
+          summary: recomputeSummary(nextStudents),
+        };
+      });
+
       notify(res.message || "Evaluation review saved.", "success");
+      setConfirmError(null);
+      setModalError(null);
       setConfirmApproveOpen(false);
       setActiveStudent(null);
-      await loadAll();
+      setShowCorrectionForm(false);
+
+      // Re-sync full server-computed data & audit history silently without blocking closure
+      await loadAll({ silent: true });
+      onEvaluationUpdated?.();
     } catch (err: any) {
-      notify(err?.message || "Review action failed.", "error");
+      const msg = err?.message || "Review action failed. Please try again.";
+      if (action === "approve") {
+        setConfirmError(msg);
+      }
+      setModalError(msg);
+      notify(msg, "error");
     } finally {
+      actionInFlightRef.current = false;
       setIsSubmittingAction(false);
     }
   };
 
   const handleManualIssueCertificate = async (studentId: string) => {
-    if (!isAdmin) return;
+    if (!isAdmin || actionInFlightRef.current) return;
+    actionInFlightRef.current = true;
     setIsSubmittingAction(true);
     try {
       const res = await evaluationApi.issueCertificate(courseId, studentId);
+      if (!res || res.success !== true || !res.data) {
+        throw new Error((res as any)?.error?.message || "Failed to issue certificate.");
+      }
       notify(res.message || "Certificate issued.", "success");
       setActiveStudent(null);
-      await loadAll();
+      setModalError(null);
+      await loadAll({ silent: true });
+      onEvaluationUpdated?.();
     } catch (err: any) {
-      notify(err?.message || "Failed to issue certificate.", "error");
+      const msg = err?.message || "Failed to issue certificate.";
+      setModalError(msg);
+      notify(msg, "error");
     } finally {
+      actionInFlightRef.current = false;
       setIsSubmittingAction(false);
     }
   };
@@ -1334,12 +1633,30 @@ export const FinalEvaluationSection: React.FC<FinalEvaluationSectionProps> = ({
               </div>
               <button
                 type="button"
+                disabled={isSubmittingAction}
                 onClick={closeDetailModal}
-                className="p-2 rounded-xl border border-white/10 text-white/50 hover:text-white cursor-pointer"
+                className="p-2 rounded-xl border border-white/10 text-white/50 hover:text-white cursor-pointer disabled:opacity-40"
               >
                 <X size={16} />
               </button>
             </div>
+
+            {modalError && (
+              <div
+                role="alert"
+                className="flex items-start gap-2.5 p-3 rounded-xl border border-rose-500/30 bg-rose-500/10 text-rose-200 text-xs"
+              >
+                <AlertTriangle size={15} className="shrink-0 mt-0.5 text-rose-300" />
+                <span className="flex-1 leading-relaxed">{modalError}</span>
+                <button
+                  type="button"
+                  onClick={() => setModalError(null)}
+                  className="opacity-70 hover:opacity-100 cursor-pointer shrink-0"
+                >
+                  <X size={13} />
+                </button>
+              </div>
+            )}
 
             {/* Weighted Calculation Breakdown */}
             <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
@@ -1547,7 +1864,11 @@ export const FinalEvaluationSection: React.FC<FinalEvaluationSectionProps> = ({
                       max={100}
                       step="0.01"
                       value={adminApprovedScore}
-                      onChange={(e) => setAdminApprovedScore(e.target.value)}
+                      onChange={(e) => {
+                        setAdminApprovedScore(e.target.value);
+                        if (modalError) setModalError(null);
+                        if (confirmError) setConfirmError(null);
+                      }}
                       className="w-full px-3 py-2 rounded-xl bg-[#07080d] border border-white/10 text-sm text-white"
                     />
                   </div>
@@ -1567,7 +1888,10 @@ export const FinalEvaluationSection: React.FC<FinalEvaluationSectionProps> = ({
                   <textarea
                     rows={2}
                     value={adminNotes}
-                    onChange={(e) => setAdminNotes(e.target.value)}
+                    onChange={(e) => {
+                      setAdminNotes(e.target.value);
+                      if (modalError) setModalError(null);
+                    }}
                     placeholder="Decision notes or requested revisions..."
                     className="w-full px-3 py-2 rounded-xl bg-[#07080d] border border-white/10 text-xs text-white"
                   />
@@ -1592,7 +1916,7 @@ export const FinalEvaluationSection: React.FC<FinalEvaluationSectionProps> = ({
                   <button
                     type="button"
                     disabled={isSubmittingAction}
-                    onClick={() => setConfirmApproveOpen(true)}
+                    onClick={handleOpenConfirmApprove}
                     className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                   >
                     <CheckCircle2 size={13} /> Approve &amp; Complete Course
@@ -1683,47 +2007,89 @@ export const FinalEvaluationSection: React.FC<FinalEvaluationSectionProps> = ({
       )}
 
       {/* Confirmation Dialog for Approval & Certificate Issuance */}
-      {confirmApproveOpen && activeStudent && (
-        <div
-          {...createSafeBackdropProps(() => setConfirmApproveOpen(false), confirmBackdropRef, isSubmittingAction)}
-          className="fixed inset-0 z-[140] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
-        >
+      {confirmApproveOpen && activeStudent && (() => {
+        const previewScore =
+          adminApprovedScore.trim() !== ""
+            ? Number(adminApprovedScore)
+            : activeStudent.evaluation?.proposedScore !== null &&
+                activeStudent.evaluation?.proposedScore !== undefined
+              ? Number(activeStudent.evaluation.proposedScore)
+              : activeStudent.provisional?.finalScore !== null &&
+                  activeStudent.provisional?.finalScore !== undefined
+                ? Number(activeStudent.provisional.finalScore)
+                : null;
+        const previewGrade = resolvePreviewGrade(previewScore, cfg.gradeScale);
+        const certMin = Number(cfg.certificateMinScore ?? 75);
+        const willIssueCert = adminAutoCert && previewScore !== null && previewScore >= certMin;
+
+        return (
           <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md rounded-2xl border border-white/10 bg-[#0e1018] p-6 space-y-4 shadow-2xl"
+            {...createSafeBackdropProps(closeConfirmModal, confirmBackdropRef, isSubmittingAction)}
+            className="fixed inset-0 z-[140] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
           >
-            <h4 className="text-base font-black text-white flex items-center gap-2">
-              <FileCheck2 size={18} className="text-emerald-400" />
-              Confirm Final Approval
-            </h4>
-            <p className="text-xs text-white/70 leading-relaxed">
-              Approve final score <strong className="text-white">{adminApprovedScore || "—"}%</strong> for{" "}
-              <strong className="text-white">{activeStudent.studentName}</strong> and mark their enrollment as{" "}
-              <strong className="text-emerald-300">Completed</strong>?
-              {adminAutoCert &&
-                ` If eligible (≥ ${cfg.certificateMinScore ?? 75}%), an official certificate will be issued automatically.`}
-            </p>
-            <div className="flex items-center justify-end gap-2 pt-2">
-              <button
-                type="button"
-                disabled={isSubmittingAction}
-                onClick={() => setConfirmApproveOpen(false)}
-                className="px-4 py-2 rounded-xl border border-white/10 bg-white/[0.04] text-xs font-bold text-white/80 cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={isSubmittingAction}
-                onClick={() => handleAdminReview("approve")}
-                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
-              >
-                {isSubmittingAction ? "Processing..." : "Confirm & Approve"}
-              </button>
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-md rounded-2xl border border-white/10 bg-[#0e1018] p-6 space-y-4 shadow-2xl"
+            >
+              <h4 className="text-base font-black text-white flex items-center gap-2">
+                <FileCheck2 size={18} className="text-emerald-400" />
+                Confirm Final Approval
+              </h4>
+              <p className="text-xs text-white/70 leading-relaxed">
+                Approve final score{" "}
+                <strong className="text-white">
+                  {previewScore !== null && Number.isFinite(previewScore)
+                    ? `${fmtScore(previewScore)}${previewGrade ? ` (${previewGrade})` : ""}`
+                    : "—"}
+                </strong>{" "}
+                for <strong className="text-white">{activeStudent.studentName}</strong> and mark their
+                enrollment as <strong className="text-emerald-300">Completed</strong>?
+                {adminAutoCert
+                  ? willIssueCert
+                    ? ` This score meets the certificate threshold (≥ ${certMin}%), so an official certificate will be issued automatically.`
+                    : ` This score is below the certificate threshold (${certMin}%), so no certificate will be issued.`
+                  : " Automatic certificate issuance is turned off for this approval."}
+              </p>
+
+              {confirmError && (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2.5 p-3 rounded-xl border border-rose-500/35 bg-rose-500/10 text-rose-200 text-xs leading-relaxed"
+                >
+                  <AlertTriangle size={15} className="shrink-0 mt-0.5 text-rose-300" />
+                  <span>{confirmError}</span>
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  disabled={isSubmittingAction}
+                  onClick={closeConfirmModal}
+                  className="px-4 py-2 rounded-xl border border-white/10 bg-white/[0.04] hover:bg-white/[0.08] text-xs font-bold text-white/80 cursor-pointer disabled:opacity-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={isSubmittingAction}
+                  onClick={() => handleAdminReview("approve")}
+                  className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  {isSubmittingAction && <RefreshCw size={13} className="animate-spin" />}
+                  <span>
+                    {isSubmittingAction
+                      ? "Processing..."
+                      : confirmError
+                        ? "Retry Approval"
+                        : "Confirm & Approve"}
+                  </span>
+                </button>
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Certificate Verification Modal */}
       {verifyResult && (

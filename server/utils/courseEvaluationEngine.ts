@@ -1310,7 +1310,7 @@ export async function issueCertificateTransactional(
   status: string;
 }> {
   const [existingRows]: [any[], any] = await execFn(
-    `SELECT * FROM certificates WHERE student_id = ? AND course_id = ? LIMIT 1`,
+    `SELECT * FROM certificates WHERE student_id = ? AND course_id = ? LIMIT 1 FOR UPDATE`,
     [params.studentId, params.courseId]
   );
 
@@ -1378,30 +1378,54 @@ export async function issueCertificateTransactional(
   const certNumber = `RZ-${new Date().getFullYear()}-${crypto.randomBytes(3).toString("hex").toUpperCase()}`;
   const verifToken = `VRF-${crypto.randomBytes(6).toString("hex").toUpperCase()}`;
 
-  await execFn(
-    `INSERT INTO certificates (
-      id, student_id, student_name, course_id, course_title,
-      certificate_number, verification_token, final_grade, final_letter_grade,
-      gpa, issue_date, completion_date, enrollment_id, evaluation_id, approved_by, status
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Approved')`,
-    [
-      newCertId,
-      params.studentId,
-      params.studentName,
-      params.courseId,
-      params.courseTitle,
-      certNumber,
-      verifToken,
-      round2(params.finalScore),
-      params.finalLetterGrade,
-      round2(params.gpa),
-      todayStr,
-      params.completionDate,
-      params.enrollmentId,
-      params.evaluationId,
-      params.approvedBy,
-    ]
-  );
+  try {
+    await execFn(
+      `INSERT INTO certificates (
+        id, student_id, student_name, course_id, course_title,
+        certificate_number, verification_token, final_grade, final_letter_grade,
+        gpa, issue_date, completion_date, enrollment_id, evaluation_id, approved_by, status
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Approved')`,
+      [
+        newCertId,
+        params.studentId,
+        params.studentName,
+        params.courseId,
+        params.courseTitle,
+        certNumber,
+        verifToken,
+        round2(params.finalScore),
+        params.finalLetterGrade,
+        round2(params.gpa),
+        todayStr,
+        params.completionDate,
+        params.enrollmentId,
+        params.evaluationId,
+        params.approvedBy,
+      ]
+    );
+  } catch (err: any) {
+    const isDup =
+      err?.code === "ER_DUP_ENTRY" ||
+      /UNIQUE constraint failed|Duplicate entry/i.test(String(err?.message || ""));
+    if (!isDup) throw err;
+
+    const [dupRows]: [any[], any] = await execFn(
+      `SELECT * FROM certificates WHERE student_id = ? AND course_id = ? LIMIT 1`,
+      [params.studentId, params.courseId]
+    );
+    if (dupRows && dupRows.length > 0) {
+      const existing = dupRows[0];
+      return {
+        id: String(existing.id),
+        certificateNumber: existing.certificate_number || "",
+        verificationCode: existing.verification_token || existing.certificate_number || "",
+        alreadyIssued: true,
+        issueDate: formatDateOnly(existing.issue_date) || todayStr,
+        status: existing.status || "Approved",
+      };
+    }
+    throw err;
+  }
 
   return {
     id: newCertId,

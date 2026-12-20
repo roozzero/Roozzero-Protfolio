@@ -1,6 +1,6 @@
 import { Router, Request, Response } from "express";
 import crypto from "crypto";
-import { query, getMysqlPool } from "../db/pool";
+import { query, getMysqlPool, isDbConnected, testConnection } from "../db/pool";
 import { requireAuth, requireRole } from "../middleware/auth";
 import {
   buildCourseEvaluationOverview,
@@ -56,6 +56,9 @@ async function verifyCourseAccess(
 async function withTransaction<T>(
   fn: (exec: (sql: string, params?: any[]) => Promise<any>) => Promise<T>
 ): Promise<T> {
+  if (!isDbConnected()) {
+    await testConnection();
+  }
   const pool = getMysqlPool();
   const conn: any = await pool.getConnection();
   try {
@@ -677,9 +680,21 @@ router.post(
 
       const result = await withTransaction(async (exec) => {
         const [existing]: [any[], any] = await exec(
-          `SELECT * FROM course_final_evaluations WHERE course_id = ? AND student_id = ? LIMIT 1`,
+          `SELECT * FROM course_final_evaluations WHERE course_id = ? AND student_id = ? LIMIT 1 FOR UPDATE`,
           [courseId, studentId]
         );
+        if (existing?.[0]?.status === "Approved") {
+          throw Object.assign(
+            new Error("This student's final evaluation has already been approved by an administrator and cannot be modified by an instructor."),
+            { statusCode: 409, code: "ALREADY_APPROVED" }
+          );
+        }
+        if (existing?.[0]?.status === "Pending Admin Approval") {
+          throw Object.assign(
+            new Error("A final evaluation proposal is already pending administrator approval. Wait for review or revision request."),
+            { statusCode: 409, code: "ALREADY_SUBMITTED" }
+          );
+        }
         const previousStatus = existing?.[0]?.status || "Not Evaluated";
         const isResubmit = existing && existing.length > 0;
         const evalId = isResubmit
@@ -813,9 +828,9 @@ router.post(
       });
     } catch (err: any) {
       console.error("[Submit Final Evaluation Error]:", err);
-      return res.status(500).json({
+      return res.status(err.statusCode || 500).json({
         success: false,
-        error: { code: "SERVER_ERROR", message: err.message || "Failed to submit final evaluation." },
+        error: { code: err.code || "SERVER_ERROR", message: err.message || "Failed to submit final evaluation." },
       });
     }
   }
@@ -888,9 +903,15 @@ router.post(
         const newStatus = action === "reject" ? "Rejected" : "Revision Requested";
         await withTransaction(async (exec) => {
           const [existing]: [any[], any] = await exec(
-            `SELECT * FROM course_final_evaluations WHERE course_id = ? AND student_id = ? LIMIT 1`,
+            `SELECT * FROM course_final_evaluations WHERE course_id = ? AND student_id = ? LIMIT 1 FOR UPDATE`,
             [courseId, studentId]
           );
+          if (existing?.[0]?.status === "Approved") {
+            throw Object.assign(
+              new Error("Cannot reject or request revision on an already approved evaluation. Use the correction workflow instead."),
+              { statusCode: 409, code: "ALREADY_APPROVED" }
+            );
+          }
           const prevStatus = existing?.[0]?.status || "Not Evaluated";
           const evalId = existing?.[0]?.id || `cfe-${Date.now()}-${crypto.randomBytes(3).toString("hex")}`;
 
@@ -1007,9 +1028,28 @@ router.post(
 
         const txResult = await withTransaction(async (exec) => {
           const [existing]: [any[], any] = await exec(
-            `SELECT * FROM course_final_evaluations WHERE course_id = ? AND student_id = ? LIMIT 1`,
+            `SELECT * FROM course_final_evaluations WHERE course_id = ? AND student_id = ? LIMIT 1 FOR UPDATE`,
             [courseId, studentId]
           );
+          const [enrollmentRows]: [any[], any] = await exec(
+            `SELECT id, status FROM enrollments WHERE course_id = ? AND student_id = ? LIMIT 1 FOR UPDATE`,
+            [courseId, studentId]
+          );
+          if (!enrollmentRows || enrollmentRows.length === 0) {
+            throw Object.assign(
+              new Error("Student enrollment not found in this course."),
+              { statusCode: 404, code: "ENROLLMENT_NOT_FOUND" }
+            );
+          }
+          if (
+            existing?.[0]?.status === "Approved" &&
+            enrollmentRows[0].status === "Completed"
+          ) {
+            throw Object.assign(
+              new Error("This evaluation has already been approved and the course is marked completed."),
+              { statusCode: 409, code: "ALREADY_APPROVED" }
+            );
+          }
           const prevStatus = existing?.[0]?.status || "Not Evaluated";
           const evalId = existing?.[0]?.id || `cfe-${Date.now()}-${crypto.randomBytes(3).toString("hex")}`;
           const nextVersion = existing && existing.length > 0 ? Number(existing[0].version || 1) + 1 : 1;
@@ -1193,9 +1233,15 @@ router.post(
             evaluationId: evalId,
             status: "Approved",
             enrollmentStatus: "Completed",
+            displayStatus: "Completed",
             approvedScore: finalScore,
             approvedGrade: finalLetterGrade,
             approvedGpa: finalGpa,
+            adminNotes: adminNotes || null,
+            reviewedAt: nowSql,
+            approvedAt: nowSql,
+            completedAt: todayStr,
+            version: nextVersion,
             eligibleForCertificate: eligibleForCert,
             certificate: certificateResult,
           };
@@ -1235,7 +1281,7 @@ router.post(
 
         await withTransaction(async (exec) => {
           const [existing]: [any[], any] = await exec(
-            `SELECT * FROM course_final_evaluations WHERE course_id = ? AND student_id = ? LIMIT 1`,
+            `SELECT * FROM course_final_evaluations WHERE course_id = ? AND student_id = ? LIMIT 1 FOR UPDATE`,
             [courseId, studentId]
           );
           if (!existing || existing.length === 0 || existing[0].status !== "Approved") {

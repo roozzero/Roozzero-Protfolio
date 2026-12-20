@@ -29,12 +29,16 @@ export function clearAuthToken() {
   } catch {}
 }
 
-async function request<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
+async function request<T>(
+  endpoint: string,
+  options: RequestInit & { disableRetry?: boolean } = {}
+): Promise<T> {
+  const { disableRetry = false, ...fetchOptions } = options;
   const url = `${API_BASE}${endpoint}`;
-  const headers = new Headers(options.headers || {});
+  const headers = new Headers(fetchOptions.headers || {});
 
   // Do not set Content-Type if sending FormData (browser sets boundary automatically)
-  if (!(options.body instanceof FormData) && !headers.has("Content-Type")) {
+  if (!(fetchOptions.body instanceof FormData) && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
   }
 
@@ -44,14 +48,14 @@ async function request<T>(endpoint: string, options: RequestInit = {}): Promise<
     headers.set("Authorization", `Bearer ${token}`);
   }
 
-  const retryDelays = [400, 800, 1500, 2500];
+  const retryDelays = disableRetry ? [] : [400, 800, 1500, 2500];
   let response: Response | undefined;
   let lastNetworkError: any;
 
   for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
     try {
       response = await fetch(url, {
-        ...options,
+        ...fetchOptions,
         headers,
         credentials: "include" // sends & receives HttpOnly session cookies
       });
@@ -1697,11 +1701,15 @@ export const certificateApi = {
 // -------------------------------------------------------------
 export const evaluationApi = {
   async getCourseOverview(courseId: string) {
-    return request<{ success: boolean; data: any }>(`/evaluations/courses/${courseId}/overview`);
+    return request<{ success: boolean; data: any }>(
+      `/evaluations/courses/${encodeURIComponent(courseId)}/overview`
+    );
   },
 
   async getCourseConfig(courseId: string) {
-    return request<{ success: boolean; data: any }>(`/evaluations/courses/${courseId}/config`);
+    return request<{ success: boolean; data: any }>(
+      `/evaluations/courses/${encodeURIComponent(courseId)}/config`
+    );
   },
 
   async updateCourseConfig(
@@ -1717,16 +1725,19 @@ export const evaluationApi = {
     }
   ) {
     return request<{ success: boolean; data: any; message?: string }>(
-      `/evaluations/courses/${courseId}/config`,
+      `/evaluations/courses/${encodeURIComponent(courseId)}/config`,
       {
         method: "PUT",
-        body: JSON.stringify(payload)
+        body: JSON.stringify(payload),
+        disableRetry: true
       }
     );
   },
 
   async getAttendance(courseId: string) {
-    return request<{ success: boolean; data: any }>(`/evaluations/courses/${courseId}/attendance`);
+    return request<{ success: boolean; data: any }>(
+      `/evaluations/courses/${encodeURIComponent(courseId)}/attendance`
+    );
   },
 
   async saveSessionAttendance(
@@ -1735,17 +1746,18 @@ export const evaluationApi = {
     records: Array<{ studentId: string; status: "Present" | "Absent" | "Late" | "Excused"; notes?: string }>
   ) {
     return request<{ success: boolean; data: any; message?: string }>(
-      `/evaluations/courses/${courseId}/sessions/${sessionId}/attendance`,
+      `/evaluations/courses/${encodeURIComponent(courseId)}/sessions/${encodeURIComponent(sessionId)}/attendance`,
       {
         method: "PUT",
-        body: JSON.stringify({ records })
+        body: JSON.stringify({ records }),
+        disableRetry: true
       }
     );
   },
 
   async getStudentDetail(courseId: string, studentId: string) {
     return request<{ success: boolean; data: any }>(
-      `/evaluations/courses/${courseId}/students/${studentId}/detail`
+      `/evaluations/courses/${encodeURIComponent(courseId)}/students/${encodeURIComponent(studentId)}/detail`
     );
   },
 
@@ -1759,10 +1771,11 @@ export const evaluationApi = {
     }
   ) {
     return request<{ success: boolean; data: any; message?: string }>(
-      `/evaluations/courses/${courseId}/students/${studentId}/submit`,
+      `/evaluations/courses/${encodeURIComponent(courseId)}/students/${encodeURIComponent(studentId)}/submit`,
       {
         method: "POST",
-        body: JSON.stringify(payload)
+        body: JSON.stringify(payload),
+        disableRetry: true
       }
     );
   },
@@ -1777,19 +1790,23 @@ export const evaluationApi = {
       issueCertificate?: boolean;
     }
   ) {
-    return request<{ success: boolean; data: any; message?: string }>(
-      `/evaluations/courses/${courseId}/students/${studentId}/review`,
+    return request<{ success: boolean; data: any; message?: string; error?: { code?: string; message?: string } }>(
+      `/evaluations/courses/${encodeURIComponent(courseId)}/students/${encodeURIComponent(studentId)}/review`,
       {
         method: "POST",
-        body: JSON.stringify(payload)
+        body: JSON.stringify(payload),
+        disableRetry: true
       }
     );
   },
 
   async issueCertificate(courseId: string, studentId: string) {
     return request<{ success: boolean; data: any; message?: string }>(
-      `/evaluations/courses/${courseId}/students/${studentId}/issue-certificate`,
-      { method: "POST" }
+      `/evaluations/courses/${encodeURIComponent(courseId)}/students/${encodeURIComponent(studentId)}/issue-certificate`,
+      {
+        method: "POST",
+        disableRetry: true
+      }
     );
   },
 

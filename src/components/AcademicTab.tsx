@@ -2612,6 +2612,18 @@ export default function AcademicTab({
               courseId={selectedCourseId}
               role="admin"
               courseTitle={currentCourse?.title}
+              onNotify={(msg, type) =>
+                showCustomToast?.(
+                  msg,
+                  type === "error" ? "warning" : type === "info" ? "info" : "success"
+                )
+              }
+              onEvaluationUpdated={() => {
+                if (selectedCourseId) {
+                  void loadSelectedCourseDetail(selectedCourseId);
+                }
+                void onReloadData?.();
+              }}
             />
           )}
         </div>

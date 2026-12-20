@@ -105,7 +105,8 @@ function translateMysqlToSqliteStatements(rawSql: string): string[] {
   let dml = trimmed
     .replace(/\bNOW\(\)/gi, "CURRENT_TIMESTAMP")
     .replace(/\bCURDATE\(\)/gi, "date('now')")
-    .replace(/\bINSERT\s+IGNORE\s+INTO\b/gi, "INSERT OR IGNORE INTO");
+    .replace(/\bINSERT\s+IGNORE\s+INTO\b/gi, "INSERT OR IGNORE INTO")
+    .replace(/\s+FOR\s+UPDATE\b/gi, "");
 
   if (/\bON\s+DUPLICATE\s+KEY\s+UPDATE\b/i.test(dml)) {
     dml = dml
@@ -165,27 +166,78 @@ async function executeSqliteQuery<T = any>(sql: string, params?: any[] | Record<
   return lastResult;
 }
 
+let sqliteTxTail: Promise<void> = Promise.resolve();
+
 const adapterPoolProxy = {
   query: (sql: string, params?: any) => query(sql, params),
   execute: (sql: string, params?: any) => execute(sql, params),
-  getConnection: async () => ({
-    beginTransaction: async () => {
-      getSqliteDb().exec("BEGIN TRANSACTION;");
-    },
-    commit: async () => {
-      getSqliteDb().exec("COMMIT;");
-    },
-    rollback: async () => {
-      try {
-        getSqliteDb().exec("ROLLBACK;");
-      } catch {
-        // Ignore if no transaction is active
+  getConnection: async () => {
+    let releaseLock: (() => void) | null = null;
+    let txActive = false;
+
+    const unlock = () => {
+      if (releaseLock) {
+        const fn = releaseLock;
+        releaseLock = null;
+        fn();
       }
-    },
-    query: (sql: string, params?: any) => query(sql, params),
-    execute: (sql: string, params?: any) => execute(sql, params),
-    release: () => {}
-  })
+    };
+
+    return {
+      beginTransaction: async () => {
+        const prev = sqliteTxTail;
+        let resolveNext!: () => void;
+        sqliteTxTail = new Promise<void>((res) => {
+          resolveNext = res;
+        });
+        releaseLock = resolveNext;
+        await prev;
+        try {
+          getSqliteDb().exec("BEGIN IMMEDIATE TRANSACTION;");
+          txActive = true;
+        } catch (err) {
+          txActive = false;
+          unlock();
+          throw err;
+        }
+      },
+      commit: async () => {
+        try {
+          if (txActive) {
+            getSqliteDb().exec("COMMIT;");
+          }
+        } finally {
+          txActive = false;
+          unlock();
+        }
+      },
+      rollback: async () => {
+        try {
+          if (txActive) {
+            getSqliteDb().exec("ROLLBACK;");
+          }
+        } catch {
+          // Ignore if no transaction is active
+        } finally {
+          txActive = false;
+          unlock();
+        }
+      },
+      query: (sql: string, params?: any) => query(sql, params),
+      execute: (sql: string, params?: any) => execute(sql, params),
+      release: () => {
+        if (txActive) {
+          try {
+            getSqliteDb().exec("ROLLBACK;");
+          } catch {
+            // Ignore
+          }
+          txActive = false;
+        }
+        unlock();
+      }
+    };
+  }
 };
 
 export function getMysqlPool(): mysql.Pool {
