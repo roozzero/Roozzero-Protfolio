@@ -32,6 +32,16 @@ export const DEFAULT_GRADE_SCALE: GradeScaleBand[] = [
 export const VALID_ATTENDANCE_STATUSES = ["Present", "Absent", "Late", "Excused"] as const;
 export type AttendanceStatus = (typeof VALID_ATTENDANCE_STATUSES)[number];
 
+export type OverrideCalculationMethod =
+  | "weighted_complete"
+  | "available_weights_redistributed"
+  | "manual_score"
+  | "zero_for_missing";
+
+export function isFailedStatus(status: string | null | undefined): boolean {
+  return String(status || "").trim().toLowerCase() === "failed";
+}
+
 export function round2(val: number): number {
   return Math.round((Number(val) + Number.EPSILON) * 100) / 100;
 }
@@ -364,6 +374,50 @@ export interface AssignmentEvaluationItem {
   submittedAt: string | null;
 }
 
+export interface MissingComponentDetail {
+  component: "exams" | "assignments" | "attendance";
+  label: string;
+  labelFa: string;
+  reasonCode:
+    | "no_exams_configured"
+    | "pending_grading"
+    | "unpublished_results"
+    | "not_attempted"
+    | "no_assignments_configured"
+    | "no_submissions"
+    | "ungraded_submissions"
+    | "no_sessions_configured"
+    | "sessions_without_records";
+  reasonMessage: string;
+  reasonMessageFa: string;
+  configuredWeight: number;
+}
+
+export interface OverrideCalculationPreview {
+  availableWeightsRedistributed: {
+    supported: boolean;
+    adjustedWeights: {
+      examWeight: number;
+      assignmentWeight: number;
+      attendanceWeight: number;
+    };
+    score: number | null;
+    letterGrade: string | null;
+    gpa: number | null;
+    note: string;
+  };
+  zeroForMissing: {
+    score: number;
+    letterGrade: string | null;
+    gpa: number | null;
+    zeroedComponents: Array<"exams" | "assignments" | "attendance">;
+    warning: string;
+  };
+  manualScore: {
+    allowed: boolean;
+  };
+}
+
 export interface ProvisionalCalculation {
   examComponentScore: number | null;
   assignmentComponentScore: number | null;
@@ -377,6 +431,8 @@ export interface ProvisionalCalculation {
   gpa: number | null;
   isComplete: boolean;
   missingComponents: Array<"exams" | "assignments" | "attendance">;
+  missingComponentDetails: MissingComponentDetail[];
+  overrideOptions: OverrideCalculationPreview | null;
 }
 
 export function calculateWeightedProvisionalScore(
@@ -428,6 +484,14 @@ export function calculateWeightedProvisionalScore(
       gpa: null,
       isComplete: false,
       missingComponents,
+      missingComponentDetails: [],
+      overrideOptions: calculateOverridePreview(
+        examAvg,
+        assignmentAvg,
+        attendancePct,
+        missingComponents,
+        config
+      ),
     };
   }
 
@@ -449,7 +513,197 @@ export function calculateWeightedProvisionalScore(
     gpa: grade?.gpa ?? null,
     isComplete: true,
     missingComponents: [],
+    missingComponentDetails: [],
+    overrideOptions: null,
   };
+}
+
+export function calculateOverridePreview(
+  examAvg: number | null,
+  assignmentAvg: number | null,
+  attendancePct: number | null,
+  missingComponents: Array<"exams" | "assignments" | "attendance">,
+  config: CourseEvaluationConfig
+): OverrideCalculationPreview {
+  const hasExam = config.examWeight > 0 && examAvg !== null;
+  const hasAssign = config.assignmentWeight > 0 && assignmentAvg !== null;
+  const hasAtt = config.attendanceWeight > 0 && attendancePct !== null;
+
+  const availWeight =
+    (hasExam ? config.examWeight : 0) +
+    (hasAssign ? config.assignmentWeight : 0) +
+    (hasAtt ? config.attendanceWeight : 0);
+
+  let redistributed: OverrideCalculationPreview["availableWeightsRedistributed"];
+  if (availWeight > 0) {
+    const adjExam = hasExam ? round2((config.examWeight / availWeight) * 100) : 0;
+    const adjAssign = hasAssign ? round2((config.assignmentWeight / availWeight) * 100) : 0;
+    let adjAtt = hasAtt ? round2((config.attendanceWeight / availWeight) * 100) : 0;
+    // Normalize floating-point rounding drift onto the last active component
+    const diff = round2(100 - (adjExam + adjAssign + adjAtt));
+    if (Math.abs(diff) > 0 && Math.abs(diff) <= 0.05) {
+      if (hasAtt) adjAtt = round2(adjAtt + diff);
+    }
+    const rawScore =
+      ((hasExam ? examAvg! * config.examWeight : 0) +
+        (hasAssign ? assignmentAvg! * config.assignmentWeight : 0) +
+        (hasAtt ? attendancePct! * config.attendanceWeight : 0)) /
+      availWeight;
+    const clampedScore = Math.max(0, Math.min(100, round2(rawScore)));
+    const grade = resolveLetterGrade(clampedScore, config.gradeScale);
+    redistributed = {
+      supported: true,
+      adjustedWeights: {
+        examWeight: adjExam,
+        assignmentWeight: adjAssign,
+        attendanceWeight: adjAtt,
+      },
+      score: clampedScore,
+      letterGrade: grade?.letter ?? null,
+      gpa: grade?.gpa ?? null,
+      note: `Original weights are preserved in history; score is computed by redistributing ${round2(availWeight)}% of available component weight to 100%.`,
+    };
+  } else {
+    redistributed = {
+      supported: false,
+      adjustedWeights: { examWeight: 0, assignmentWeight: 0, attendanceWeight: 0 },
+      score: null,
+      letterGrade: null,
+      gpa: null,
+      note: "No weighted component has recorded data. Enter an explicit manual score instead.",
+    };
+  }
+
+  const zeroScoreRaw =
+    (hasExam ? (examAvg! * config.examWeight) / 100 : 0) +
+    (hasAssign ? (assignmentAvg! * config.assignmentWeight) / 100 : 0) +
+    (hasAtt ? (attendancePct! * config.attendanceWeight) / 100 : 0);
+  const zeroScore = Math.max(0, Math.min(100, round2(zeroScoreRaw)));
+  const zeroGrade = resolveLetterGrade(zeroScore, config.gradeScale);
+
+  return {
+    availableWeightsRedistributed: redistributed,
+    zeroForMissing: {
+      score: zeroScore,
+      letterGrade: zeroGrade?.letter ?? null,
+      gpa: zeroGrade?.gpa ?? null,
+      zeroedComponents: [...missingComponents],
+      warning: `Explicitly treats missing component(s) (${missingComponents.join(", ")}) as 0%.`,
+    },
+    manualScore: {
+      allowed: true,
+    },
+  };
+}
+
+export function buildMissingComponentDetails(params: {
+  missingComponents: Array<"exams" | "assignments" | "attendance">;
+  config: CourseEvaluationConfig;
+  attendance: StudentAttendanceStats;
+  assignments: { total: number; submitted: number; graded: number; ungraded: number; missing: number };
+  exams: { total: number; validIncluded: number; pendingGrading: number; unpublished: number };
+}): MissingComponentDetail[] {
+  const details: MissingComponentDetail[] = [];
+  for (const comp of params.missingComponents) {
+    if (comp === "assignments") {
+      if (params.assignments.total === 0) {
+        details.push({
+          component: "assignments",
+          label: "Assignments",
+          labelFa: "تکالیف",
+          reasonCode: "no_assignments_configured",
+          reasonMessage: "No published assignments are configured for this course.",
+          reasonMessageFa: "هیچ تکلیف فعالی برای این دوره تعریف نشده است.",
+          configuredWeight: params.config.assignmentWeight,
+        });
+      } else if (params.assignments.submitted === 0) {
+        details.push({
+          component: "assignments",
+          label: "Assignments",
+          labelFa: "تکالیف",
+          reasonCode: "no_submissions",
+          reasonMessage: `${params.assignments.total} assignment(s) exist, but this student has not submitted any.`,
+          reasonMessageFa: `${params.assignments.total} تکلیف تعریف شده اما دانشجو هنوز هیچ تکلیفی ارسال نکرده است.`,
+          configuredWeight: params.config.assignmentWeight,
+        });
+      } else {
+        details.push({
+          component: "assignments",
+          label: "Assignments",
+          labelFa: "تکالیف",
+          reasonCode: "ungraded_submissions",
+          reasonMessage: `${params.assignments.submitted} submission(s) exist (${params.assignments.ungraded} ungraded), so none are graded yet.`,
+          reasonMessageFa: `${params.assignments.submitted} ارسال وجود دارد (${params.assignments.ungraded} بدون نمره) اما هنوز نمره‌دهی نشده‌اند.`,
+          configuredWeight: params.config.assignmentWeight,
+        });
+      }
+    } else if (comp === "attendance") {
+      if (params.attendance.totalSessions === 0) {
+        details.push({
+          component: "attendance",
+          label: "Attendance",
+          labelFa: "حضور و غیاب",
+          reasonCode: "no_sessions_configured",
+          reasonMessage: "No active class sessions are configured for this course.",
+          reasonMessageFa: "هیچ جلسه کلاسی فعالی برای این دوره تعریف نشده است.",
+          configuredWeight: params.config.attendanceWeight,
+        });
+      } else {
+        details.push({
+          component: "attendance",
+          label: "Attendance",
+          labelFa: "حضور و غیاب",
+          reasonCode: "sessions_without_records",
+          reasonMessage: `${params.attendance.totalSessions} class session(s) exist, but no attendance records have been entered for this student.`,
+          reasonMessageFa: `${params.attendance.totalSessions} جلسه کلاسی وجود دارد اما هیچ رکورد حضور و غیابی برای این دانشجو ثبت نشده است.`,
+          configuredWeight: params.config.attendanceWeight,
+        });
+      }
+    } else if (comp === "exams") {
+      if (params.exams.total === 0) {
+        details.push({
+          component: "exams",
+          label: "Exams",
+          labelFa: "آزمون‌ها",
+          reasonCode: "no_exams_configured",
+          reasonMessage: "No published exams are configured for this course.",
+          reasonMessageFa: "هیچ آزمون فعالی برای این دوره تعریف نشده است.",
+          configuredWeight: params.config.examWeight,
+        });
+      } else if (params.exams.pendingGrading > 0) {
+        details.push({
+          component: "exams",
+          label: "Exams",
+          labelFa: "آزمون‌ها",
+          reasonCode: "pending_grading",
+          reasonMessage: `${params.exams.pendingGrading} exam attempt(s) are awaiting manual grading.`,
+          reasonMessageFa: `${params.exams.pendingGrading} آزمون در انتظار تصحیح دستی است.`,
+          configuredWeight: params.config.examWeight,
+        });
+      } else if (params.exams.unpublished > 0) {
+        details.push({
+          component: "exams",
+          label: "Exams",
+          labelFa: "آزمون‌ها",
+          reasonCode: "unpublished_results",
+          reasonMessage: `${params.exams.unpublished} graded exam result(s) have not been published yet.`,
+          reasonMessageFa: `${params.exams.unpublished} نتیجه آزمون هنوز منتشر نشده است.`,
+          configuredWeight: params.config.examWeight,
+        });
+      } else {
+        details.push({
+          component: "exams",
+          label: "Exams",
+          labelFa: "آزمون‌ها",
+          reasonCode: "not_attempted",
+          reasonMessage: `${params.exams.total} exam(s) exist, but this student has no completed attempt.`,
+          reasonMessageFa: `${params.exams.total} آزمون تعریف شده اما دانشجو هنوز در هیچ آزمونی شرکت نکرده است.`,
+          configuredWeight: params.config.examWeight,
+        });
+      }
+    }
+  }
+  return details;
 }
 
 function formatDateOnly(val: any): string | null {
@@ -509,6 +763,15 @@ export interface StudentEvaluationRow {
     completedAt: string | null;
     version: number;
     weightsSnapshot: any | null;
+    overrideUsed: boolean;
+    calculationMethod: string | null;
+    missingComponentsSnapshot: MissingComponentDetail[] | null;
+    adjustedWeights: { examWeight: number; assignmentWeight: number; attendanceWeight: number } | null;
+    failureReason: string | null;
+    failureReasonVisible: boolean;
+    failedBy: string | null;
+    failedAt: string | null;
+    decisionDate: string | null;
   };
   certificate: {
     id: string;
@@ -520,6 +783,9 @@ export interface StudentEvaluationRow {
     gpa: string | null;
     issueDate: string | null;
     completionDate: string | null;
+    revoked: boolean;
+    revokedAt: string | null;
+    revocationReason: string | null;
   } | null;
   displayStatus: string;
   history: any[];
@@ -530,6 +796,9 @@ export function deriveStudentDisplayStatus(
   evalStatus: string,
   hasCertificate: boolean
 ): string {
+  if (isFailedStatus(enrollmentStatus) || isFailedStatus(evalStatus)) {
+    return "Failed";
+  }
   if (enrollmentStatus === "Completed" || evalStatus === "Approved") {
     return hasCertificate ? "Completed" : "Completed";
   }
@@ -554,6 +823,8 @@ export async function buildCourseEvaluationOverview(
   summary: {
     totalStudents: number;
     completedStudents: number;
+    failedStudentsCount: number;
+    overrideApprovedCount: number;
     pendingApprovalCount: number;
     revisionRequestedCount: number;
     certificatesIssuedCount: number;
@@ -591,6 +862,9 @@ export async function buildCourseEvaluationOverview(
     `SELECT e.id as enrollment_id, e.student_id, e.status as enrollment_status,
             e.progress, e.attendance_percentage, e.avg_grade, e.final_letter_grade,
             e.joined_date, e.completed_at as enrollment_completed_at,
+            e.failed_at as enrollment_failed_at,
+            e.failure_reason as enrollment_failure_reason,
+            e.failure_reason_visible as enrollment_failure_reason_visible,
             u.name as student_name, u.email as student_email, u.username, u.avatar_url
      FROM enrollments e
      INNER JOIN users u ON e.student_id = u.id
@@ -1016,21 +1290,51 @@ export async function buildCourseEvaluationOverview(
         : null;
 
     // 4. Provisional weighted calculation (using current course config — does NOT mutate approved history)
-    const provisional = calculateWeightedProvisionalScore(
+    const provisionalBase = calculateWeightedProvisionalScore(
       examAvg,
       assignmentAvg,
       attendance.percentage,
       config
     );
+    const provisional: ProvisionalCalculation = {
+      ...provisionalBase,
+      missingComponentDetails: buildMissingComponentDetails({
+        missingComponents: provisionalBase.missingComponents,
+        config,
+        attendance,
+        assignments: {
+          total: (assignments || []).length,
+          submitted: assignSubmitted,
+          graded: assignGraded,
+          ungraded: assignUngraded,
+          missing: assignMissing,
+        },
+        exams: {
+          total: (exams || []).length,
+          validIncluded: validExamCount,
+          pendingGrading: pendingExamGrading,
+          unpublished: unpublishedExamCount,
+        },
+      }),
+    };
 
     const evalRow = evalByStudent.get(studentId);
     const certRow = certByStudent.get(studentId);
 
-    const evalStatus = evalRow?.status || (enr.enrollment_status === "Completed" ? "Approved" : "Not Evaluated");
+    const rawEvalStatus = evalRow?.status || (
+      isFailedStatus(enr.enrollment_status)
+        ? "failed"
+        : enr.enrollment_status === "Completed"
+          ? "Approved"
+          : "Not Evaluated"
+    );
+    const isFailed = isFailedStatus(enr.enrollment_status) || isFailedStatus(rawEvalStatus);
+    const evalStatus = isFailed ? "failed" : rawEvalStatus;
+
     const approvedScore =
       evalRow?.approved_score !== null && evalRow?.approved_score !== undefined
         ? Number(evalRow.approved_score)
-        : enr.enrollment_status === "Completed" && enr.avg_grade !== null && enr.avg_grade !== undefined
+        : (enr.enrollment_status === "Completed" || isFailed) && enr.avg_grade !== null && enr.avg_grade !== undefined
           ? Number(enr.avg_grade)
           : null;
     const approvedGrade =
@@ -1047,12 +1351,44 @@ export async function buildCourseEvaluationOverview(
       }
     }
 
+    let missingComponentsSnapshot: MissingComponentDetail[] | null = null;
+    if (evalRow?.missing_components_json) {
+      try {
+        missingComponentsSnapshot = JSON.parse(evalRow.missing_components_json);
+      } catch {
+        missingComponentsSnapshot = null;
+      }
+    }
+
+    let adjustedWeights: { examWeight: number; assignmentWeight: number; attendanceWeight: number } | null = null;
+    if (evalRow?.adjusted_weights_json) {
+      try {
+        adjustedWeights = JSON.parse(evalRow.adjusted_weights_json);
+      } catch {
+        adjustedWeights = null;
+      }
+    }
+
+    const failureReasonRaw: string | null =
+      evalRow?.failure_reason || enr.enrollment_failure_reason || null;
+    const failureReasonVisible = Boolean(
+      evalRow?.failure_reason_visible || enr.enrollment_failure_reason_visible
+    );
+    const failedAt =
+      evalRow?.failed_at || enr.enrollment_failed_at
+        ? String(evalRow?.failed_at || enr.enrollment_failed_at)
+        : null;
+    const decisionDate = isFailed
+      ? formatDateOnly(failedAt || evalRow?.reviewed_at)
+      : formatDateOnly(evalRow?.approved_at || evalRow?.completed_at || enr.enrollment_completed_at);
+
+    const certRevoked = Boolean(certRow?.revoked_at);
     const certObj = certRow
       ? {
           id: String(certRow.id),
           certificateNumber: certRow.certificate_number || "",
           verificationCode: certRow.verification_token || certRow.certificate_number || "",
-          status: certRow.status || "Draft",
+          status: certRevoked ? "Revoked" : certRow.status || "Draft",
           finalGrade:
             certRow.final_grade !== null && certRow.final_grade !== undefined
               ? Number(certRow.final_grade)
@@ -1061,21 +1397,28 @@ export async function buildCourseEvaluationOverview(
           gpa: certRow.gpa !== null && certRow.gpa !== undefined ? String(certRow.gpa) : null,
           issueDate: formatDateOnly(certRow.issue_date),
           completionDate: formatDateOnly(certRow.completion_date),
+          revoked: certRevoked,
+          revokedAt: certRow.revoked_at ? String(certRow.revoked_at) : null,
+          revocationReason: viewerRole === "student" ? null : certRow.revocation_reason || null,
         }
       : null;
 
     const displayStatus = deriveStudentDisplayStatus(
       String(enr.enrollment_status || "Active"),
       evalStatus,
-      Boolean(certObj && certObj.status === "Approved")
+      Boolean(certObj && certObj.status === "Approved" && !certObj.revoked)
     );
 
-    // Privacy scoping: never expose provisional teacher drafts or admin-only notes to students
+    // Privacy scoping: never expose provisional teacher drafts, override reasons, or admin-only notes to students
     const safeEvaluation =
       viewerRole === "student"
         ? {
             id: evalRow?.id || null,
-            status: evalStatus === "Approved" || enr.enrollment_status === "Completed" ? "Approved" : evalStatus,
+            status: isFailed
+              ? "failed"
+              : evalStatus === "Approved" || enr.enrollment_status === "Completed"
+                ? "Approved"
+                : evalStatus,
             proposedScore: null,
             proposedGrade: null,
             teacherNotes: null,
@@ -1083,10 +1426,17 @@ export async function buildCourseEvaluationOverview(
             teacherId: null,
             teacherName: null,
             submittedAt: null,
-            approvedScore: enr.enrollment_status === "Completed" || evalStatus === "Approved" ? approvedScore : null,
-            approvedGrade: enr.enrollment_status === "Completed" || evalStatus === "Approved" ? approvedGrade : null,
+            approvedScore:
+              isFailed || enr.enrollment_status === "Completed" || evalStatus === "Approved"
+                ? approvedScore
+                : null,
+            approvedGrade:
+              isFailed || enr.enrollment_status === "Completed" || evalStatus === "Approved"
+                ? approvedGrade
+                : null,
             approvedGpa:
               (enr.enrollment_status === "Completed" || evalStatus === "Approved") &&
+              !isFailed &&
               evalRow?.approved_gpa !== null &&
               evalRow?.approved_gpa !== undefined
                 ? Number(evalRow.approved_gpa)
@@ -1095,13 +1445,22 @@ export async function buildCourseEvaluationOverview(
             adminName: null,
             adminNotes: null,
             reviewedAt: null,
-            approvedAt: evalRow?.approved_at ? String(evalRow.approved_at) : null,
+            approvedAt: !isFailed && evalRow?.approved_at ? String(evalRow.approved_at) : null,
             completedAt:
-              evalRow?.completed_at || enr.enrollment_completed_at
+              !isFailed && (evalRow?.completed_at || enr.enrollment_completed_at)
                 ? String(evalRow?.completed_at || enr.enrollment_completed_at)
                 : null,
             version: Number(evalRow?.version || 0),
             weightsSnapshot: null,
+            overrideUsed: Boolean(evalRow?.override_used),
+            calculationMethod: null,
+            missingComponentsSnapshot: null,
+            adjustedWeights: null,
+            failureReason: isFailed && failureReasonVisible ? failureReasonRaw : null,
+            failureReasonVisible: isFailed ? failureReasonVisible : false,
+            failedBy: null,
+            failedAt: isFailed ? failedAt : null,
+            decisionDate,
           }
         : {
             id: evalRow?.id || null,
@@ -1133,6 +1492,15 @@ export async function buildCourseEvaluationOverview(
                 : null,
             version: Number(evalRow?.version || 0),
             weightsSnapshot,
+            overrideUsed: Boolean(evalRow?.override_used),
+            calculationMethod: evalRow?.calculation_method || null,
+            missingComponentsSnapshot,
+            adjustedWeights,
+            failureReason: failureReasonRaw,
+            failureReasonVisible,
+            failedBy: evalRow?.failed_by || null,
+            failedAt,
+            decisionDate,
           };
 
     students.push({
@@ -1172,19 +1540,30 @@ export async function buildCourseEvaluationOverview(
               availableOnlyScore: null,
               letterGrade: null,
               gpa: null,
+              overrideOptions: null,
             }
           : provisional,
       evaluation: safeEvaluation,
-      certificate: certObj && (viewerRole !== "student" || certObj.status === "Approved") ? certObj : null,
+      certificate:
+        certObj && (viewerRole !== "student" || (!isFailed && certObj.status === "Approved" && !certObj.revoked))
+          ? certObj
+          : null,
       displayStatus,
       history: viewerRole === "student" ? [] : historyByStudent.get(studentId) || [],
     });
   }
 
   // Summary metrics
-  const completedStudents = students.filter(
-    (s) => s.enrollmentStatus === "Completed" || s.evaluation.status === "Approved"
+  const failedStudentsCount = students.filter(
+    (s) => isFailedStatus(s.enrollmentStatus) || isFailedStatus(s.evaluation.status)
   ).length;
+  const completedStudents = students.filter(
+    (s) =>
+      !isFailedStatus(s.enrollmentStatus) &&
+      !isFailedStatus(s.evaluation.status) &&
+      (s.enrollmentStatus === "Completed" || s.evaluation.status === "Approved")
+  ).length;
+  const overrideApprovedCount = students.filter((s) => s.evaluation.overrideUsed).length;
   const pendingApprovalCount = students.filter(
     (s) => s.evaluation.status === "Pending Admin Approval"
   ).length;
@@ -1192,13 +1571,14 @@ export async function buildCourseEvaluationOverview(
     (s) => s.evaluation.status === "Revision Requested"
   ).length;
   const certificatesIssuedCount = students.filter(
-    (s) => s.certificate && s.certificate.status === "Approved"
+    (s) => s.certificate && s.certificate.status === "Approved" && !s.certificate.revoked
   ).length;
   const missingAttendanceStudentsCount = students.filter((s) => !s.attendance.hasData).length;
   const provScores = students
     .map((s) => s.provisional.finalScore)
     .filter((v): v is number => v !== null);
   const appScores = students
+    .filter((s) => !isFailedStatus(s.evaluation.status))
     .map((s) => s.evaluation.approvedScore)
     .filter((v): v is number => v !== null);
 
@@ -1227,6 +1607,8 @@ export async function buildCourseEvaluationOverview(
     summary: {
       totalStudents: students.length,
       completedStudents,
+      failedStudentsCount,
+      overrideApprovedCount,
       pendingApprovalCount,
       revisionRequestedCount,
       certificatesIssuedCount,
@@ -1309,6 +1691,28 @@ export async function issueCertificateTransactional(
   issueDate: string;
   status: string;
 }> {
+  // Authoritative safeguard: never issue or re-approve certificates for failed students
+  const [enrCheck]: [any[], any] = await execFn(
+    `SELECT status FROM enrollments WHERE student_id = ? AND course_id = ? LIMIT 1 FOR UPDATE`,
+    [params.studentId, params.courseId]
+  );
+  if (enrCheck?.[0] && isFailedStatus(enrCheck[0].status)) {
+    throw Object.assign(
+      new Error("امکان صدور گواهینامه برای دانشجوی مردود وجود ندارد. / Cannot issue certificate for a failed student."),
+      { statusCode: 400, code: "STUDENT_FAILED" }
+    );
+  }
+  const [evalCheck]: [any[], any] = await execFn(
+    `SELECT status FROM course_final_evaluations WHERE student_id = ? AND course_id = ? LIMIT 1 FOR UPDATE`,
+    [params.studentId, params.courseId]
+  );
+  if (evalCheck?.[0] && isFailedStatus(evalCheck[0].status)) {
+    throw Object.assign(
+      new Error("امکان صدور گواهینامه برای دانشجوی مردود وجود ندارد. / Cannot issue certificate for a failed student."),
+      { statusCode: 400, code: "STUDENT_FAILED" }
+    );
+  }
+
   const [existingRows]: [any[], any] = await execFn(
     `SELECT * FROM certificates WHERE student_id = ? AND course_id = ? LIMIT 1 FOR UPDATE`,
     [params.studentId, params.courseId]
@@ -1338,6 +1742,9 @@ export async function issueCertificateTransactional(
     await execFn(
       `UPDATE certificates
        SET status = 'Approved',
+           revoked_at = NULL,
+           revoked_by = NULL,
+           revocation_reason = NULL,
            issue_date = COALESCE(issue_date, ?),
            completion_date = COALESCE(completion_date, ?),
            certificate_number = ?,

@@ -213,6 +213,10 @@ router.get("/courses", async (req: Request, res: Response) => {
              c.image, c.price, c.sessions_count, c.start_date, c.end_date, c.status as course_status,
              c.category_id, COALESCE(cat.name, 'Computer Science') as category_name,
              e.id as enrollment_id, e.status as enrollment_status, e.progress, e.attendance_percentage, e.avg_grade,
+             e.final_letter_grade, e.completed_at as enrollment_completed_at,
+             e.failed_at as enrollment_failed_at,
+             e.failure_reason as enrollment_failure_reason,
+             e.failure_reason_visible as enrollment_failure_reason_visible,
              e.joined_date, e.notes as enrollment_notes, e.rejection_reason, e.reviewed_at,
              u.name as teacher_name, u.email as teacher_email
       FROM enrollments e
@@ -223,12 +227,12 @@ router.get("/courses", async (req: Request, res: Response) => {
       ORDER BY e.joined_date DESC
     `, [studentId]);
 
-    // Strictly separate approved courses (Active / Completed) from Pending / Rejected requests
+    // Strictly separate enrolled/finalized courses (Active / Completed / failed) from Pending / Rejected requests
     const approvedRows = rows.filter((r: any) =>
-      ["Active", "Completed"].includes(String(r.enrollment_status || ""))
+      ["active", "completed", "failed"].includes(String(r.enrollment_status || "").toLowerCase())
     );
     const requestRows = rows.filter((r: any) =>
-      ["Pending", "Rejected"].includes(String(r.enrollment_status || ""))
+      ["pending", "rejected"].includes(String(r.enrollment_status || "").toLowerCase())
     );
 
     const courseIds = approvedRows.map((r: any) => r.id);
@@ -314,14 +318,22 @@ router.get("/courses", async (req: Request, res: Response) => {
         calculatedAttendance = Math.round((attendedCount / courseAttendance.length) * 100);
       }
 
+      const isFailed = String(r.enrollment_status || "").toLowerCase() === "failed";
+      const failureVisible = Boolean(r.enrollment_failure_reason_visible);
+      const { enrollment_failure_reason, enrollment_notes, ...safeRow } = r;
+
       return {
-        ...r,
+        ...safeRow,
         attendance_percentage: calculatedAttendance,
         description: r.description || "",
         shortDescription: r.short_description || "",
         categoryName: r.category_name || "Computer Science",
         startDate: r.start_date || null,
         endDate: r.end_date || null,
+        finalLetterGrade: r.final_letter_grade || null,
+        failedAt: isFailed && r.enrollment_failed_at ? String(r.enrollment_failed_at) : null,
+        failureReasonVisible: isFailed ? failureVisible : false,
+        failureReason: isFailed && failureVisible ? enrollment_failure_reason || null : null,
         syllabus,
         lessons: courseLessons,
         completed_sessions_count: completedSessionsCount,
@@ -366,7 +378,12 @@ router.get("/courses/:id", async (req: Request, res: Response) => {
       SELECT c.id, c.title, c.code, c.description, c.short_description, c.syllabus_json,
              c.image, c.price, c.sessions_count, c.start_date, c.end_date, c.status as course_status,
              c.category_id, COALESCE(cat.name, 'Computer Science') as category_name,
-             e.status as enrollment_status, e.progress, e.attendance_percentage, e.avg_grade, e.joined_date,
+             e.status as enrollment_status, e.progress, e.attendance_percentage, e.avg_grade,
+             e.final_letter_grade, e.completed_at as enrollment_completed_at,
+             e.failed_at as enrollment_failed_at,
+             e.failure_reason as enrollment_failure_reason,
+             e.failure_reason_visible as enrollment_failure_reason_visible,
+             e.joined_date,
              u.name as teacher_name, u.email as teacher_email
       FROM courses c
       LEFT JOIN enrollments e ON e.course_id = c.id AND e.student_id = ?
@@ -384,7 +401,7 @@ router.get("/courses/:id", async (req: Request, res: Response) => {
 
     const courseRow = rows[0];
     const enrollmentStatus = String(courseRow.enrollment_status || "");
-    if (!isAdmin && !["Active", "Completed"].includes(enrollmentStatus)) {
+    if (!isAdmin && !["active", "completed", "failed"].includes(enrollmentStatus.toLowerCase())) {
       const msg =
         enrollmentStatus === "Pending"
           ? "Your enrollment request is pending Administrator approval. Course content will unlock once approved."
@@ -429,16 +446,24 @@ router.get("/courses/:id", async (req: Request, res: Response) => {
 
     const syllabus = buildCourseSyllabus(courseRow.syllabus_json, lessonRows);
 
+    const isFailedDetail = enrollmentStatus.toLowerCase() === "failed";
+    const failureVisibleDetail = Boolean(courseRow.enrollment_failure_reason_visible);
+    const { enrollment_failure_reason: rawFailReason, ...safeCourseRow } = courseRow;
+
     return res.json({
       success: true,
       data: {
-        ...courseRow,
+        ...safeCourseRow,
         attendance_percentage: calculatedAttendance,
         description: courseRow.description || "",
         shortDescription: courseRow.short_description || "",
         categoryName: courseRow.category_name || "Computer Science",
         startDate: courseRow.start_date || null,
         endDate: courseRow.end_date || null,
+        finalLetterGrade: courseRow.final_letter_grade || null,
+        failedAt: isFailedDetail && courseRow.enrollment_failed_at ? String(courseRow.enrollment_failed_at) : null,
+        failureReasonVisible: isFailedDetail ? failureVisibleDetail : false,
+        failureReason: isFailedDetail && failureVisibleDetail ? rawFailReason || null : null,
         syllabus,
         lessons: lessonRows
       }
@@ -1302,7 +1327,11 @@ router.get("/certificates", async (req: Request, res: Response) => {
        FROM certificates cert
        LEFT JOIN courses c ON cert.course_id = c.id
        LEFT JOIN users u ON c.teacher_id = u.id
+       LEFT JOIN enrollments e ON e.student_id = cert.student_id AND e.course_id = cert.course_id
        WHERE cert.student_id = ?
+         AND cert.status = 'Approved'
+         AND cert.revoked_at IS NULL
+         AND LOWER(COALESCE(e.status, 'Active')) != 'failed'
        ORDER BY COALESCE(cert.issue_date, cert.created_at) DESC`,
       [studentId]
     );

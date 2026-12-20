@@ -45,6 +45,9 @@ const STATUS_BADGE_MAP: Record<string, string> = {
   "Revision Requested": "bg-indigo-500/15 border-indigo-500/30 text-indigo-300",
   "Awaiting Instructor Evaluation": "bg-indigo-500/15 border-indigo-500/30 text-indigo-300",
   Rejected: "bg-rose-500/15 border-rose-500/30 text-rose-300",
+  Revoked: "bg-rose-500/15 border-rose-500/35 text-rose-300",
+  failed: "bg-rose-500/20 border-rose-500/40 text-rose-200",
+  Failed: "bg-rose-500/20 border-rose-500/40 text-rose-200",
   "Not Evaluated": "bg-white/[0.05] border-white/10 text-white/55",
   "In Progress": "bg-sky-500/15 border-sky-500/30 text-sky-300",
 };
@@ -60,11 +63,33 @@ const ACTION_LABELS: Record<string, string> = {
   teacher_submitted: "Instructor Submitted Proposal",
   teacher_resubmitted: "Instructor Resubmitted Proposal",
   admin_approved: "Admin Approved & Completed",
+  admin_override_approved: "Admin Approved (Override)",
   admin_rejected: "Admin Rejected Proposal",
   admin_revision_requested: "Admin Requested Revision",
   admin_score_corrected: "Admin Corrected Approved Score",
+  admin_marked_failed: "Admin Marked Student as Failed",
+  admin_failure_reversed: "Admin Reversed Failure Decision",
   certificate_issued: "Certificate Issued",
+  certificate_revoked: "Certificate Revoked",
 };
+
+const CALC_METHOD_LABELS: Record<string, string> = {
+  weighted_complete: "Standard Weighted Calculation",
+  available_weights_redistributed: "Redistributed Available Weights",
+  manual_score: "Explicit Manual Score",
+  zero_for_missing: "Missing Components Counted as 0%",
+  failed_decision: "Marked as Failed",
+};
+
+function isFailed(status: string | null | undefined): boolean {
+  return String(status || "").trim().toLowerCase() === "failed";
+}
+
+function formatStatusLabel(status: string | null | undefined): string {
+  if (!status) return "Not Evaluated";
+  if (isFailed(status)) return "Failed / مردود";
+  return status;
+}
 
 function fmtScore(val: number | null | undefined, suffix = "%"): string {
   if (val === null || val === undefined || !Number.isFinite(Number(val))) return "—";
@@ -90,9 +115,16 @@ function resolvePreviewGrade(score: number | null, gradeScale: any[]): string | 
 }
 
 function recomputeSummary(students: any[]) {
-  const completedStudents = students.filter(
-    (s) => s.enrollmentStatus === "Completed" || s.evaluation?.status === "Approved"
+  const failedStudentsCount = students.filter(
+    (s) => isFailed(s.enrollmentStatus) || isFailed(s.evaluation?.status)
   ).length;
+  const completedStudents = students.filter(
+    (s) =>
+      !isFailed(s.enrollmentStatus) &&
+      !isFailed(s.evaluation?.status) &&
+      (s.enrollmentStatus === "Completed" || s.evaluation?.status === "Approved")
+  ).length;
+  const overrideApprovedCount = students.filter((s) => Boolean(s.evaluation?.overrideUsed)).length;
   const pendingApprovalCount = students.filter(
     (s) => s.evaluation?.status === "Pending Admin Approval"
   ).length;
@@ -100,13 +132,14 @@ function recomputeSummary(students: any[]) {
     (s) => s.evaluation?.status === "Revision Requested"
   ).length;
   const certificatesIssuedCount = students.filter(
-    (s) => s.certificate && s.certificate.status === "Approved"
+    (s) => s.certificate && s.certificate.status === "Approved" && !s.certificate.revoked
   ).length;
   const missingAttendanceStudentsCount = students.filter((s) => !s.attendance?.hasData).length;
   const provScores = students
     .map((s) => s.provisional?.finalScore)
     .filter((v): v is number => v !== null && v !== undefined && Number.isFinite(Number(v)));
   const appScores = students
+    .filter((s) => !isFailed(s.evaluation?.status))
     .map((s) => s.evaluation?.approvedScore)
     .filter((v): v is number => v !== null && v !== undefined && Number.isFinite(Number(v)));
   const round2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
@@ -114,6 +147,8 @@ function recomputeSummary(students: any[]) {
   return {
     totalStudents: students.length,
     completedStudents,
+    failedStudentsCount,
+    overrideApprovedCount,
     pendingApprovalCount,
     revisionRequestedCount,
     certificatesIssuedCount,
@@ -178,12 +213,30 @@ export const FinalEvaluationSection: React.FC<FinalEvaluationSectionProps> = ({
   const [correctionReason, setCorrectionReason] = useState("");
   const [isSubmittingAction, setIsSubmittingAction] = useState(false);
   const [confirmApproveOpen, setConfirmApproveOpen] = useState(false);
+  const [overrideMethod, setOverrideMethod] = useState<
+    "available_weights_redistributed" | "manual_score" | "zero_for_missing"
+  >("available_weights_redistributed");
+  const [overrideReason, setOverrideReason] = useState("");
+  const [overrideConfirmed, setOverrideConfirmed] = useState(false);
+  const [overrideManualScore, setOverrideManualScore] = useState("");
+
+  // Failure & reversal modal state
+  const [failModalOpen, setFailModalOpen] = useState(false);
+  const [failReason, setFailReason] = useState("");
+  const [failVisibleToStudent, setFailVisibleToStudent] = useState(false);
+  const [failScoreInput, setFailScoreInput] = useState("");
+  const [failRevokeCert, setFailRevokeCert] = useState(false);
+  const [failError, setFailError] = useState<string | null>(null);
+  const [showReverseFailureForm, setShowReverseFailureForm] = useState(false);
+  const [reverseFailureReason, setReverseFailureReason] = useState("");
+
   const [modalError, setModalError] = useState<string | null>(null);
   const [confirmError, setConfirmError] = useState<string | null>(null);
   const [verifyResult, setVerifyResult] = useState<any | null>(null);
 
   const detailBackdropRef = useRef(false);
   const confirmBackdropRef = useRef(false);
+  const failBackdropRef = useRef(false);
   const verifyBackdropRef = useRef(false);
   const actionInFlightRef = useRef(false);
   const latestRequestIdRef = useRef(0);
@@ -267,9 +320,12 @@ export const FinalEvaluationSection: React.FC<FinalEvaluationSectionProps> = ({
   useEffect(() => {
     setActiveStudent(null);
     setConfirmApproveOpen(false);
+    setFailModalOpen(false);
     setShowCorrectionForm(false);
+    setShowReverseFailureForm(false);
     setModalError(null);
     setConfirmError(null);
+    setFailError(null);
     loadAll();
   }, [courseId]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -299,9 +355,12 @@ export const FinalEvaluationSection: React.FC<FinalEvaluationSectionProps> = ({
     if (isSubmittingAction || actionInFlightRef.current) return;
     setActiveStudent(null);
     setConfirmApproveOpen(false);
+    setFailModalOpen(false);
     setShowCorrectionForm(false);
+    setShowReverseFailureForm(false);
     setModalError(null);
     setConfirmError(null);
+    setFailError(null);
   }, [isSubmittingAction]);
 
   const closeConfirmModal = useCallback(() => {
@@ -310,8 +369,19 @@ export const FinalEvaluationSection: React.FC<FinalEvaluationSectionProps> = ({
     setConfirmError(null);
   }, [isSubmittingAction]);
 
-  useGlobalModalEscape(Boolean(activeStudent) && !confirmApproveOpen, closeDetailModal, isSubmittingAction);
+  const closeFailModal = useCallback(() => {
+    if (isSubmittingAction || actionInFlightRef.current) return;
+    setFailModalOpen(false);
+    setFailError(null);
+  }, [isSubmittingAction]);
+
+  useGlobalModalEscape(
+    Boolean(activeStudent) && !confirmApproveOpen && !failModalOpen,
+    closeDetailModal,
+    isSubmittingAction
+  );
   useGlobalModalEscape(confirmApproveOpen, closeConfirmModal, isSubmittingAction);
+  useGlobalModalEscape(failModalOpen, closeFailModal, isSubmittingAction);
   useGlobalModalEscape(Boolean(verifyResult), () => setVerifyResult(null));
 
   const openStudentModal = (st: any) => {
@@ -321,9 +391,33 @@ export const FinalEvaluationSection: React.FC<FinalEvaluationSectionProps> = ({
       ) || st;
     setActiveStudent(latest);
     setShowCorrectionForm(false);
+    setShowReverseFailureForm(false);
     setConfirmApproveOpen(false);
+    setFailModalOpen(false);
     setModalError(null);
     setConfirmError(null);
+    setFailError(null);
+    setOverrideConfirmed(false);
+    setOverrideReason("");
+    setOverrideMethod(
+      latest.provisional?.overrideOptions?.availableWeightsRedistributed?.supported
+        ? "available_weights_redistributed"
+        : "manual_score"
+    );
+    setOverrideManualScore(
+      latest.evaluation?.proposedScore !== null && latest.evaluation?.proposedScore !== undefined
+        ? String(latest.evaluation.proposedScore)
+        : ""
+    );
+    setFailReason("");
+    setFailVisibleToStudent(false);
+    setFailScoreInput(
+      latest.provisional?.finalScore !== null && latest.provisional?.finalScore !== undefined
+        ? String(latest.provisional.finalScore)
+        : ""
+    );
+    setFailRevokeCert(false);
+    setReverseFailureReason("");
     setTeacherProposedScore(
       latest.evaluation?.proposedScore !== null && latest.evaluation?.proposedScore !== undefined
         ? String(latest.evaluation.proposedScore)
@@ -368,8 +462,13 @@ export const FinalEvaluationSection: React.FC<FinalEvaluationSectionProps> = ({
         list = list.filter((s) => !s.attendance?.hasData);
       } else if (statusFilter === "Completed") {
         list = list.filter(
-          (s) => s.enrollmentStatus === "Completed" || s.evaluation?.status === "Approved"
+          (s) =>
+            !isFailed(s.enrollmentStatus) &&
+            !isFailed(s.evaluation?.status) &&
+            (s.enrollmentStatus === "Completed" || s.evaluation?.status === "Approved")
         );
+      } else if (statusFilter === "failed") {
+        list = list.filter((s) => isFailed(s.enrollmentStatus) || isFailed(s.evaluation?.status));
       } else {
         list = list.filter((s) => s.evaluation?.status === statusFilter);
       }
@@ -513,54 +612,132 @@ export const FinalEvaluationSection: React.FC<FinalEvaluationSectionProps> = ({
   };
 
   // Validate final approval before opening confirmation modal or sending request
-  const getApprovalValidationError = useCallback((): string | null => {
-    if (!courseId || !activeStudent?.studentId) {
-      return "Missing course or student identifier. Please close and reopen this evaluation.";
-    }
-    const missingComponents: string[] = activeStudent.provisional?.missingComponents || [];
-    if (missingComponents.length > 0 && !overview?.config?.allowMissingComponentOverride) {
-      return `Cannot approve final score because required data is missing for: ${missingComponents.join(", ")}. Complete the missing records or enable "Allow missing component override" in Weights & Grading Scale.`;
-    }
-    const rawInput = adminApprovedScore.trim();
-    const candidate =
-      rawInput !== ""
-        ? Number(rawInput)
-        : activeStudent.evaluation?.proposedScore !== null &&
-            activeStudent.evaluation?.proposedScore !== undefined
-          ? Number(activeStudent.evaluation.proposedScore)
-          : activeStudent.provisional?.finalScore !== null &&
-              activeStudent.provisional?.finalScore !== undefined
-            ? Number(activeStudent.provisional.finalScore)
-            : NaN;
-    if (!Number.isFinite(candidate) || candidate < 0 || candidate > 100) {
-      return "Approved final score must be a valid number between 0 and 100.";
-    }
-    return null;
-  }, [courseId, activeStudent, adminApprovedScore, overview?.config?.allowMissingComponentOverride]);
+  const getApprovalValidationError = useCallback(
+    (strictOverride = false): string | null => {
+      if (!courseId || !activeStudent?.studentId) {
+        return "Missing course or student identifier. Please close and reopen this evaluation.";
+      }
+      if (isFailed(activeStudent.evaluation?.status) || isFailed(activeStudent.enrollmentStatus)) {
+        return "وضعیت این دانشجو مردود (Failed) است. برای تایید نمره نهایی، ابتدا تصمیم مردودی را لغو کنید.";
+      }
+      const missingComponents: string[] = activeStudent.provisional?.missingComponents || [];
+      const hasMissing = missingComponents.length > 0;
+      if (hasMissing && !overview?.config?.allowMissingComponentOverride) {
+        const details = (activeStudent.provisional?.missingComponentDetails || [])
+          .map((d: any) => `${d.label}: ${d.reasonMessage}`)
+          .join(" • ");
+        return `تایید نهایی متوقف شد زیرا داده‌های الزامی ناقص است (${missingComponents.join(", ")}). ${details} — داده‌ها را تکمیل کنید یا گزینه «Allow missing component override» را در تنظیمات ارزیابی فعال کنید.`;
+      }
+      if (hasMissing) {
+        // When opening the confirmation modal, allow opening the override step so admin can choose method, reason & confirm checkbox
+        if (!strictOverride) return null;
+        if (!overrideConfirmed) {
+          return "لطفاً تیک تایید صریح Override را فعال کنید.";
+        }
+        if (!overrideReason.trim()) {
+          return "ثبت دلیل تایید با داده ناقص (Override Reason) الزامی است.";
+        }
+        if (overrideMethod === "available_weights_redistributed") {
+          const opt = activeStudent.provisional?.overrideOptions?.availableWeightsRedistributed;
+          if (!opt?.supported || opt.score === null) {
+            return "هیچ جزء وزن‌داری داده ثبت‌شده ندارد. لطفاً روش نمره دستی را انتخاب کنید.";
+          }
+          return null;
+        }
+        if (overrideMethod === "zero_for_missing") {
+          return null;
+        }
+        // manual_score
+        const num = Number(overrideManualScore);
+        if (overrideManualScore.trim() === "" || !Number.isFinite(num) || num < 0 || num > 100) {
+          return "برای روش نمره دستی، باید عددی معتبر بین ۰ تا ۱۰۰ وارد کنید.";
+        }
+        return null;
+      }
+      const rawInput = adminApprovedScore.trim();
+      const candidate =
+        rawInput !== ""
+          ? Number(rawInput)
+          : activeStudent.evaluation?.proposedScore !== null &&
+              activeStudent.evaluation?.proposedScore !== undefined
+            ? Number(activeStudent.evaluation.proposedScore)
+            : activeStudent.provisional?.finalScore !== null &&
+                activeStudent.provisional?.finalScore !== undefined
+              ? Number(activeStudent.provisional.finalScore)
+              : NaN;
+      if (!Number.isFinite(candidate) || candidate < 0 || candidate > 100) {
+        return "Approved final score must be a valid number between 0 and 100.";
+      }
+      return null;
+    },
+    [
+      courseId,
+      activeStudent,
+      adminApprovedScore,
+      overview?.config?.allowMissingComponentOverride,
+      overrideConfirmed,
+      overrideReason,
+      overrideMethod,
+      overrideManualScore,
+    ]
+  );
 
   const handleOpenConfirmApprove = () => {
     if (isSubmittingAction || actionInFlightRef.current) return;
     setModalError(null);
     setConfirmError(null);
-    const validationError = getApprovalValidationError();
+    const validationError = getApprovalValidationError(false);
     if (validationError) {
       setModalError(validationError);
       notify(validationError, "error");
       return;
     }
+    if ((activeStudent?.provisional?.missingComponents || []).length > 0) {
+      setOverrideConfirmed(false);
+      setOverrideMethod(
+        activeStudent?.provisional?.overrideOptions?.availableWeightsRedistributed?.supported
+          ? "available_weights_redistributed"
+          : "manual_score"
+      );
+      if (adminApprovedScore.trim() !== "" && overrideManualScore.trim() === "") {
+        setOverrideManualScore(adminApprovedScore.trim());
+      }
+    }
     setConfirmApproveOpen(true);
+  };
+
+  const handleOpenFailModal = () => {
+    if (isSubmittingAction || actionInFlightRef.current || !activeStudent) return;
+    setFailError(null);
+    setModalError(null);
+    setFailReason("");
+    setFailVisibleToStudent(false);
+    setFailRevokeCert(false);
+    setFailScoreInput(
+      activeStudent.provisional?.finalScore !== null && activeStudent.provisional?.finalScore !== undefined
+        ? String(activeStudent.provisional.finalScore)
+        : ""
+    );
+    setFailModalOpen(true);
   };
 
   // Admin review action
   const handleAdminReview = async (
-    action: "approve" | "reject" | "request_revision" | "correct_approved"
+    action: "approve" | "reject" | "request_revision" | "correct_approved" | "fail" | "reverse_failure"
   ) => {
     if (!activeStudent || !isAdmin || actionInFlightRef.current) return;
+
+    const hasMissing = (activeStudent.provisional?.missingComponents || []).length > 0;
+    const hasActiveCert = Boolean(
+      activeStudent.certificate &&
+        activeStudent.certificate.status === "Approved" &&
+        !activeStudent.certificate.revoked
+    );
 
     if (action === "approve") {
       setConfirmError(null);
       setModalError(null);
-      const validationError = getApprovalValidationError();
+      const validationError = getApprovalValidationError(true);
       if (validationError) {
         setConfirmError(validationError);
         setModalError(validationError);
@@ -593,6 +770,35 @@ export const FinalEvaluationSection: React.FC<FinalEvaluationSectionProps> = ({
         notify(msg, "error");
         return;
       }
+    } else if (action === "fail") {
+      setFailError(null);
+      setModalError(null);
+      if (!failReason.trim()) {
+        const msg = "ثبت دلیل مردودی (Failure Reason) الزامی است.";
+        setFailError(msg);
+        return;
+      }
+      if (failScoreInput.trim() !== "") {
+        const parsed = Number(failScoreInput);
+        if (!Number.isFinite(parsed) || parsed < 0 || parsed > 100) {
+          setFailError("نمره نهایی (در صورت وارد کردن) باید بین ۰ تا ۱۰۰ باشد.");
+          return;
+        }
+      }
+      if (hasActiveCert && !failRevokeCert) {
+        setFailError(
+          `برای این دانشجو گواهینامه صادر شده (${activeStudent.certificate.certificateNumber}) وجود دارد. لطفاً تاییدیه ابطال گواهینامه را فعال کنید.`
+        );
+        return;
+      }
+    } else if (action === "reverse_failure") {
+      setModalError(null);
+      if (!reverseFailureReason.trim()) {
+        const msg = "ثبت دلیل لغو تصمیم مردودی الزامی است.";
+        setModalError(msg);
+        notify(msg, "error");
+        return;
+      }
     }
 
     const targetCourseId = courseId;
@@ -603,14 +809,35 @@ export const FinalEvaluationSection: React.FC<FinalEvaluationSectionProps> = ({
     try {
       const payload: any = {
         action,
-        adminNotes: action === "correct_approved" ? correctionReason.trim() : adminNotes.trim(),
+        adminNotes:
+          action === "correct_approved"
+            ? correctionReason.trim()
+            : action === "reverse_failure"
+              ? reverseFailureReason.trim()
+              : adminNotes.trim(),
         issueCertificate: adminAutoCert,
       };
       if (action === "approve") {
-        payload.approvedScore =
-          adminApprovedScore.trim() === "" ? null : Number(adminApprovedScore);
+        if (hasMissing) {
+          payload.overrideConfirmed = true;
+          payload.overrideReason = overrideReason.trim();
+          payload.calculationMethod = overrideMethod;
+          if (overrideMethod === "manual_score") {
+            payload.approvedScore = Number(overrideManualScore);
+          }
+        } else {
+          payload.approvedScore =
+            adminApprovedScore.trim() === "" ? null : Number(adminApprovedScore);
+        }
       } else if (action === "correct_approved") {
         payload.approvedScore = Number(correctionScore);
+      } else if (action === "fail") {
+        payload.failureReason = failReason.trim();
+        payload.visibleToStudent = failVisibleToStudent;
+        payload.revokeCertificate = hasActiveCert ? failRevokeCert : false;
+        if (failScoreInput.trim() !== "") {
+          payload.finalScore = Number(failScoreInput);
+        }
       }
 
       const res = await evaluationApi.reviewStudentEvaluation(
@@ -644,6 +871,9 @@ export const FinalEvaluationSection: React.FC<FinalEvaluationSectionProps> = ({
                       : null,
                   issueDate: data.certificate.issueDate || null,
                   completionDate: data.completedAt || null,
+                  revoked: false,
+                  revokedAt: null,
+                  revocationReason: null,
                 }
               : st.certificate;
             return {
@@ -660,12 +890,73 @@ export const FinalEvaluationSection: React.FC<FinalEvaluationSectionProps> = ({
                 approvedGrade: data.approvedGrade,
                 approvedGpa: data.approvedGpa ?? st.evaluation?.approvedGpa ?? null,
                 adminNotes: data.adminNotes ?? st.evaluation?.adminNotes ?? null,
+                overrideUsed: Boolean(data.overrideUsed),
+                calculationMethod: data.calculationMethod || st.evaluation?.calculationMethod || null,
+                overrideReason: data.overrideReason ?? st.evaluation?.overrideReason ?? null,
+                missingComponentsSnapshot:
+                  data.missingComponentsSnapshot ?? st.evaluation?.missingComponentsSnapshot ?? null,
+                adjustedWeights: data.adjustedWeights ?? st.evaluation?.adjustedWeights ?? null,
+                failureReason: null,
+                failureReasonVisible: false,
+                failedAt: null,
                 reviewedAt: data.reviewedAt || st.evaluation?.reviewedAt || null,
                 approvedAt: data.approvedAt || st.evaluation?.approvedAt || null,
                 completedAt: data.completedAt || st.evaluation?.completedAt || null,
+                decisionDate: data.decisionDate || data.completedAt || null,
                 version: data.version ?? st.evaluation?.version ?? 1,
               },
               certificate: issuedCert,
+            };
+          }
+          if (action === "fail") {
+            return {
+              ...st,
+              enrollmentStatus: "failed",
+              displayStatus: "Failed",
+              completedAt: null,
+              evaluation: {
+                ...st.evaluation,
+                id: data.evaluationId || st.evaluation?.id || null,
+                status: "failed",
+                approvedScore: data.approvedScore ?? null,
+                approvedGrade: data.approvedGrade || "F",
+                failureReason: data.failureReason,
+                failureReasonVisible: Boolean(data.failureReasonVisible),
+                failedBy: data.failedBy || null,
+                failedAt: data.failedAt || null,
+                decisionDate: data.decisionDate || null,
+                calculationMethod: "failed_decision",
+                version: data.version ?? st.evaluation?.version ?? 1,
+              },
+              certificate:
+                data.revokedCertificate && st.certificate
+                  ? {
+                      ...st.certificate,
+                      status: "Revoked",
+                      revoked: true,
+                      revokedAt: data.revokedCertificate.revokedAt,
+                      revocationReason: data.failureReason,
+                    }
+                  : st.certificate,
+            };
+          }
+          if (action === "reverse_failure") {
+            return {
+              ...st,
+              enrollmentStatus: "Active",
+              displayStatus: "Awaiting Instructor Evaluation",
+              evaluation: {
+                ...st.evaluation,
+                status: "Revision Requested",
+                approvedScore: null,
+                approvedGrade: null,
+                failureReason: null,
+                failureReasonVisible: false,
+                failedBy: null,
+                failedAt: null,
+                adminNotes: reverseFailureReason.trim(),
+                version: data.version ?? st.evaluation?.version ?? 1,
+              },
             };
           }
           if (action === "reject" || action === "request_revision") {
@@ -703,10 +994,13 @@ export const FinalEvaluationSection: React.FC<FinalEvaluationSectionProps> = ({
 
       notify(res.message || "Evaluation review saved.", "success");
       setConfirmError(null);
+      setFailError(null);
       setModalError(null);
       setConfirmApproveOpen(false);
+      setFailModalOpen(false);
       setActiveStudent(null);
       setShowCorrectionForm(false);
+      setShowReverseFailureForm(false);
 
       // Re-sync full server-computed data & audit history silently without blocking closure
       await loadAll({ silent: true });
@@ -715,6 +1009,8 @@ export const FinalEvaluationSection: React.FC<FinalEvaluationSectionProps> = ({
       const msg = err?.message || "Review action failed. Please try again.";
       if (action === "approve") {
         setConfirmError(msg);
+      } else if (action === "fail") {
+        setFailError(msg);
       }
       setModalError(msg);
       notify(msg, "error");
@@ -855,12 +1151,17 @@ export const FinalEvaluationSection: React.FC<FinalEvaluationSectionProps> = ({
       )}
 
       {/* KPI Strip */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+      <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5">
         {[
           { label: "Enrolled", value: summary.totalStudents ?? 0, tone: "text-white" },
           { label: "Pending Approval", value: summary.pendingApprovalCount ?? 0, tone: "text-amber-300" },
           { label: "Revision Req.", value: summary.revisionRequestedCount ?? 0, tone: "text-indigo-300" },
           { label: "Completed", value: summary.completedStudents ?? 0, tone: "text-emerald-300" },
+          {
+            label: "Failed",
+            value: summary.failedStudentsCount ?? 0,
+            tone: (summary.failedStudentsCount ?? 0) > 0 ? "text-rose-300" : "text-white/60",
+          },
           { label: "Certificates", value: summary.certificatesIssuedCount ?? 0, tone: "text-emerald-400" },
           {
             label: "Missing Attend.",
@@ -946,6 +1247,7 @@ export const FinalEvaluationSection: React.FC<FinalEvaluationSectionProps> = ({
                 <option value="Revision Requested">Revision Requested</option>
                 <option value="Rejected">Rejected</option>
                 <option value="Completed">Completed / Approved</option>
+                <option value="failed">Failed / مردود</option>
                 <option value="Missing Attendance">Missing Attendance</option>
               </select>
             </div>
@@ -1023,11 +1325,11 @@ export const FinalEvaluationSection: React.FC<FinalEvaluationSectionProps> = ({
                           </td>
                           <td className="px-3 py-3">
                             <span
-                              className={`px-2 py-0.5 rounded-md border text-[10px] font-bold ${
+                              className={`px-2 py-0.5 rounded-md border text-[10px] font-bold whitespace-nowrap ${
                                 STATUS_BADGE_MAP[st.enrollmentStatus] || "bg-white/[0.05] border-white/10 text-white/60"
                               }`}
                             >
-                              {st.enrollmentStatus}
+                              {formatStatusLabel(st.enrollmentStatus)}
                             </span>
                           </td>
                           <td className="px-3 py-3">
@@ -1109,15 +1411,28 @@ export const FinalEvaluationSection: React.FC<FinalEvaluationSectionProps> = ({
                             )}
                           </td>
                           <td className="px-3 py-3">
-                            <span className={`px-2 py-0.5 rounded-md border text-[10px] font-bold whitespace-nowrap ${evalBadge}`}>
-                              {st.evaluation?.status || "Not Evaluated"}
-                            </span>
+                            <div className="flex flex-col items-start gap-1">
+                              <span className={`px-2 py-0.5 rounded-md border text-[10px] font-bold whitespace-nowrap ${evalBadge}`}>
+                                {formatStatusLabel(st.evaluation?.status)}
+                              </span>
+                              {st.evaluation?.overrideUsed && (
+                                <span className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/25 text-amber-300 text-[9px] font-bold">
+                                  Override
+                                </span>
+                              )}
+                            </div>
                           </td>
                           <td className="px-3 py-3">
-                            {st.certificate?.status === "Approved" ? (
+                            {st.certificate?.revoked || st.certificate?.status === "Revoked" ? (
+                              <span className="px-2 py-0.5 rounded-md bg-rose-500/15 border border-rose-500/30 text-rose-300 text-[10px] font-bold whitespace-nowrap">
+                                Revoked
+                              </span>
+                            ) : st.certificate?.status === "Approved" ? (
                               <span className="px-2 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-[10px] font-bold whitespace-nowrap">
                                 Issued
                               </span>
+                            ) : isFailed(st.evaluation?.status) || isFailed(st.enrollmentStatus) ? (
+                              <span className="text-rose-300/80 text-[10px] font-semibold">Blocked (Failed)</span>
                             ) : (
                               <span className="text-white/35 text-[10px]">Not Issued</span>
                             )}
@@ -1129,11 +1444,12 @@ export const FinalEvaluationSection: React.FC<FinalEvaluationSectionProps> = ({
                               className="px-3 py-1.5 rounded-lg bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/30 text-indigo-200 text-[11px] font-bold cursor-pointer whitespace-nowrap"
                             >
                               {isAdmin
-                                ? st.evaluation?.status === "Approved"
+                                ? st.evaluation?.status === "Approved" || isFailed(st.evaluation?.status)
                                   ? "Inspect"
                                   : "Review"
                                 : st.evaluation?.status === "Approved" ||
-                                    st.evaluation?.status === "Pending Admin Approval"
+                                    st.evaluation?.status === "Pending Admin Approval" ||
+                                    isFailed(st.evaluation?.status)
                                   ? "View"
                                   : "Evaluate"}
                             </button>
@@ -1531,7 +1847,9 @@ export const FinalEvaluationSection: React.FC<FinalEvaluationSectionProps> = ({
             <tbody className="divide-y divide-white/[0.05]">
               {(overview?.students || []).map((st: any) => {
                 const cert = st.certificate;
+                const studentFailed = isFailed(st.enrollmentStatus) || isFailed(st.evaluation?.status);
                 const eligible =
+                  !studentFailed &&
                   st.enrollmentStatus === "Completed" &&
                   st.evaluation?.status === "Approved" &&
                   (st.evaluation?.approvedScore ?? 0) >= (cfg.certificateMinScore ?? 75);
@@ -1550,9 +1868,17 @@ export const FinalEvaluationSection: React.FC<FinalEvaluationSectionProps> = ({
                     </td>
                     <td className="px-3 py-3 text-white/60">{cert?.issueDate || "—"}</td>
                     <td className="px-3 py-3">
-                      {cert?.status === "Approved" ? (
+                      {cert?.revoked || cert?.status === "Revoked" ? (
+                        <span className="px-2 py-0.5 rounded bg-rose-500/15 border border-rose-500/30 text-rose-300 text-[10px] font-bold">
+                          Revoked
+                        </span>
+                      ) : cert?.status === "Approved" ? (
                         <span className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-[10px] font-bold">
                           Issued
+                        </span>
+                      ) : studentFailed ? (
+                        <span className="px-2 py-0.5 rounded bg-rose-500/15 border border-rose-500/30 text-rose-300 text-[10px] font-bold">
+                          Not Eligible (Failed)
                         </span>
                       ) : eligible ? (
                         <span className="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-amber-300 text-[10px] font-bold">
@@ -1615,18 +1941,30 @@ export const FinalEvaluationSection: React.FC<FinalEvaluationSectionProps> = ({
                       STATUS_BADGE_MAP[activeStudent.evaluation?.status] || STATUS_BADGE_MAP["Not Evaluated"]
                     }`}
                   >
-                    {activeStudent.evaluation?.status || "Not Evaluated"}
+                    {formatStatusLabel(activeStudent.evaluation?.status)}
                   </span>
                   <span
                     className={`px-2 py-0.5 rounded-md border text-[10px] font-bold ${
                       STATUS_BADGE_MAP[activeStudent.enrollmentStatus] || "bg-white/5 border-white/10 text-white/60"
                     }`}
                   >
-                    Enrollment: {activeStudent.enrollmentStatus}
+                    Enrollment: {formatStatusLabel(activeStudent.enrollmentStatus)}
                   </span>
+                  {activeStudent.evaluation?.overrideUsed && (
+                    <span className="px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-500/30 text-amber-300 text-[10px] font-bold">
+                      Override Applied
+                    </span>
+                  )}
                   {activeStudent.certificate?.certificateNumber && (
-                    <span className="px-2 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-[10px] font-mono font-bold">
+                    <span
+                      className={`px-2 py-0.5 rounded-md border text-[10px] font-mono font-bold ${
+                        activeStudent.certificate.revoked
+                          ? "bg-rose-500/15 border-rose-500/30 text-rose-300"
+                          : "bg-emerald-500/15 border-emerald-500/30 text-emerald-300"
+                      }`}
+                    >
                       Cert: {activeStudent.certificate.certificateNumber}
+                      {activeStudent.certificate.revoked ? " (Revoked)" : ""}
                     </span>
                   )}
                 </div>
@@ -1705,6 +2043,164 @@ export const FinalEvaluationSection: React.FC<FinalEvaluationSectionProps> = ({
                 )}
               </div>
             </div>
+
+            {/* Detailed Missing Component Diagnostics */}
+            {(activeStudent.provisional?.missingComponentDetails || []).length > 0 &&
+              activeStudent.evaluation?.status !== "Approved" &&
+              !isFailed(activeStudent.evaluation?.status) && (
+                <div className="p-4 rounded-2xl border border-amber-500/30 bg-amber-500/[0.06] space-y-2 text-xs">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <span className="font-bold text-amber-300 flex items-center gap-1.5">
+                      <AlertTriangle size={14} /> چرا ارزیابی عادی کامل نمی‌شود؟ (Missing Data Details)
+                    </span>
+                    <span
+                      className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
+                        cfg.allowMissingComponentOverride
+                          ? "bg-emerald-500/15 border-emerald-500/30 text-emerald-300"
+                          : "bg-rose-500/15 border-rose-500/30 text-rose-300"
+                      }`}
+                    >
+                      {cfg.allowMissingComponentOverride ? "Override Enabled" : "Override Disabled"}
+                    </span>
+                  </div>
+                  <ul className="space-y-1.5 text-white/80">
+                    {activeStudent.provisional.missingComponentDetails.map((d: any) => (
+                      <li
+                        key={d.component}
+                        className="p-2 rounded-lg bg-black/25 border border-white/[0.06] flex flex-col gap-0.5"
+                      >
+                        <div className="font-bold text-white flex items-center justify-between">
+                          <span>
+                            {d.label} ({d.labelFa})
+                          </span>
+                          <span className="text-[10px] text-amber-300 font-mono">
+                            Configured weight: {d.configuredWeight}%
+                          </span>
+                        </div>
+                        <span className="text-[11px] text-white/70">{d.reasonMessage}</span>
+                        <span className="text-[11px] text-amber-200/85" dir="rtl">
+                          {d.reasonMessageFa}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                  <p className="text-[11px] text-white/55">
+                    سیستم هیچ جزء ناقصی را به‌صورت خودکار ۰٪ یا ۱۰۰٪ در نظر نمی‌گیرد.
+                    {cfg.allowMissingComponentOverride
+                      ? " می‌توانید با کلیک روی Approve & Complete از فرآیند صریح Override استفاده کنید یا دانشجو را به عنوان Failed ثبت نمایید."
+                      : " برای تایید نهایی ابتدا داده‌های ناقص را تکمیل کنید یا در بخش Weights & Grading Scale گزینه Override را فعال کنید."}
+                  </p>
+                </div>
+              )}
+
+            {/* Override Metadata Summary (for override-approved students) */}
+            {activeStudent.evaluation?.overrideUsed && (
+              <div className="p-4 rounded-2xl border border-amber-500/25 bg-amber-500/[0.05] space-y-1.5 text-xs">
+                <div className="flex items-center justify-between flex-wrap gap-2">
+                  <span className="font-bold text-amber-300">Approved With Administrative Override</span>
+                  <span className="text-[11px] font-mono text-white/80">
+                    {CALC_METHOD_LABELS[activeStudent.evaluation.calculationMethod] ||
+                      activeStudent.evaluation.calculationMethod}
+                  </span>
+                </div>
+                {activeStudent.evaluation.weightsSnapshot && (
+                  <p className="text-[11px] text-white/65">
+                    Original weights: Exams {activeStudent.evaluation.weightsSnapshot.examWeight}% •
+                    Assignments {activeStudent.evaluation.weightsSnapshot.assignmentWeight}% •
+                    Attendance {activeStudent.evaluation.weightsSnapshot.attendanceWeight}%
+                  </p>
+                )}
+                {activeStudent.evaluation.adjustedWeights && (
+                  <p className="text-[11px] text-indigo-300">
+                    Effective weights used: Exams {activeStudent.evaluation.adjustedWeights.examWeight}% •
+                    Assignments {activeStudent.evaluation.adjustedWeights.assignmentWeight}% •
+                    Attendance {activeStudent.evaluation.adjustedWeights.attendanceWeight}%
+                  </p>
+                )}
+                {activeStudent.evaluation.overrideReason && (
+                  <p className="text-white/85">
+                    <strong className="text-amber-200">Override Reason:</strong>{" "}
+                    {activeStudent.evaluation.overrideReason}
+                  </p>
+                )}
+              </div>
+            )}
+
+            {/* Failure Decision Summary (for failed students) */}
+            {isFailed(activeStudent.evaluation?.status) && (
+              <div className="p-4 rounded-2xl border border-rose-500/35 bg-rose-500/[0.08] space-y-2.5 text-xs">
+                <div className="flex items-center justify-between flex-wrap gap-2">
+                  <span className="font-black text-rose-300 flex items-center gap-1.5">
+                    <XCircle size={15} /> وضعیت نهایی: Failed / مردود
+                  </span>
+                  <span className="text-[11px] font-mono text-white/65">
+                    Decision Date: {activeStudent.evaluation.decisionDate || activeStudent.evaluation.failedAt || "—"}
+                  </span>
+                </div>
+                <div className="text-white/85 space-y-1">
+                  <p>
+                    <strong>Final Score Recorded:</strong>{" "}
+                    {activeStudent.evaluation.approvedScore !== null &&
+                    activeStudent.evaluation.approvedScore !== undefined
+                      ? `${fmtScore(activeStudent.evaluation.approvedScore)} (${activeStudent.evaluation.approvedGrade || "F"})`
+                      : "Not assigned"}
+                  </p>
+                  <p>
+                    <strong>Failure Reason:</strong> {activeStudent.evaluation.failureReason || "—"}
+                  </p>
+                  <p className="text-[11px] text-white/65">
+                    <strong>Visibility to Student:</strong>{" "}
+                    {activeStudent.evaluation.failureReasonVisible
+                      ? "Visible to student (نمایش به دانشجو فعال)"
+                      : "Admin/Staff private only (مخفی از دانشجو)"}
+                  </p>
+                </div>
+                {isAdmin && (
+                  <div className="pt-2 border-t border-rose-500/20 space-y-2">
+                    {!showReverseFailureForm ? (
+                      <button
+                        type="button"
+                        onClick={() => setShowReverseFailureForm(true)}
+                        className="px-3 py-1.5 rounded-lg border border-amber-500/35 bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 text-[11px] font-bold cursor-pointer"
+                      >
+                        Reverse Failure Decision (لغو مردودی و بازگشت به Active)
+                      </button>
+                    ) : (
+                      <div className="space-y-2">
+                        <p className="text-[11px] text-amber-200/90">
+                          تاریخچه تصمیم مردودی حفظ می‌شود و وضعیت ثبت‌نام دانشجو به Active (نیازمند بررسی مجدد) بازمی‌گردد.
+                        </p>
+                        <textarea
+                          rows={2}
+                          value={reverseFailureReason}
+                          onChange={(e) => setReverseFailureReason(e.target.value)}
+                          placeholder="دلیل الزامی لغو تصمیم مردودی..."
+                          className="w-full px-3 py-2 rounded-xl bg-[#07080d] border border-amber-500/35 text-xs text-white"
+                        />
+                        <div className="flex items-center gap-2 justify-end">
+                          <button
+                            type="button"
+                            disabled={isSubmittingAction}
+                            onClick={() => setShowReverseFailureForm(false)}
+                            className="px-3 py-1.5 rounded-lg border border-white/10 bg-white/[0.04] text-white/75 text-[11px] font-bold cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isSubmittingAction}
+                            onClick={() => handleAdminReview("reverse_failure")}
+                            className="px-3.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                          >
+                            {isSubmittingAction ? "Processing..." : "Confirm Reversal"}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* Exam Breakdown */}
             <div className="space-y-2">
@@ -1792,7 +2288,9 @@ export const FinalEvaluationSection: React.FC<FinalEvaluationSectionProps> = ({
             {/* TEACHER SUBMISSION FORM */}
             {!isAdmin &&
               activeStudent.evaluation?.status !== "Approved" &&
-              activeStudent.evaluation?.status !== "Pending Admin Approval" && (
+              activeStudent.evaluation?.status !== "Pending Admin Approval" &&
+              !isFailed(activeStudent.evaluation?.status) &&
+              !isFailed(activeStudent.enrollmentStatus) && (
                 <div className="p-4 rounded-2xl border border-indigo-500/25 bg-indigo-500/[0.06] space-y-3">
                   <h5 className="text-xs font-bold text-indigo-300 flex items-center gap-1.5">
                     <Send size={13} /> Submit Final Grade Proposal to Administrator
@@ -1849,38 +2347,51 @@ export const FinalEvaluationSection: React.FC<FinalEvaluationSectionProps> = ({
                 </div>
               )}
 
-            {/* ADMIN APPROVAL / REJECTION / REVISION */}
-            {isAdmin && activeStudent.evaluation?.status !== "Approved" && (
+            {/* ADMIN APPROVAL / REJECTION / REVISION / MARK FAILED */}
+            {isAdmin &&
+              activeStudent.evaluation?.status !== "Approved" &&
+              !isFailed(activeStudent.evaluation?.status) && (
               <div className="p-4 rounded-2xl border border-emerald-500/25 bg-emerald-500/[0.06] space-y-3">
                 <h5 className="text-xs font-bold text-emerald-300 flex items-center gap-1.5">
                   <ShieldCheck size={14} /> Administrator Review &amp; Approval
                 </h5>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
-                  <div className="space-y-1">
-                    <label className="text-[11px] font-bold text-white/70">Final Score to Approve (0–100)</label>
-                    <input
-                      type="number"
-                      min={0}
-                      max={100}
-                      step="0.01"
-                      value={adminApprovedScore}
-                      onChange={(e) => {
-                        setAdminApprovedScore(e.target.value);
-                        if (modalError) setModalError(null);
-                        if (confirmError) setConfirmError(null);
-                      }}
-                      className="w-full px-3 py-2 rounded-xl bg-[#07080d] border border-white/10 text-sm text-white"
-                    />
+                {(activeStudent.provisional?.missingComponents || []).length === 0 ? (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
+                    <div className="space-y-1">
+                      <label className="text-[11px] font-bold text-white/70">Final Score to Approve (0–100)</label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={100}
+                        step="0.01"
+                        value={adminApprovedScore}
+                        onChange={(e) => {
+                          setAdminApprovedScore(e.target.value);
+                          if (modalError) setModalError(null);
+                          if (confirmError) setConfirmError(null);
+                        }}
+                        className="w-full px-3 py-2 rounded-xl bg-[#07080d] border border-white/10 text-sm text-white"
+                      />
+                    </div>
+                    <label className="flex items-center gap-2 text-xs text-white/80 cursor-pointer pb-2">
+                      <input
+                        type="checkbox"
+                        checked={adminAutoCert}
+                        onChange={(e) => setAdminAutoCert(e.target.checked)}
+                      />
+                      <span>Issue certificate if score ≥ {cfg.certificateMinScore ?? 75}%</span>
+                    </label>
                   </div>
-                  <label className="flex items-center gap-2 text-xs text-white/80 cursor-pointer pb-2">
+                ) : (
+                  <label className="flex items-center gap-2 text-xs text-white/80 cursor-pointer">
                     <input
                       type="checkbox"
                       checked={adminAutoCert}
                       onChange={(e) => setAdminAutoCert(e.target.checked)}
                     />
-                    <span>Issue certificate if score ≥ {cfg.certificateMinScore ?? 75}%</span>
+                    <span>Issue certificate automatically if override score ≥ {cfg.certificateMinScore ?? 75}%</span>
                   </label>
-                </div>
+                )}
                 <div className="space-y-1">
                   <label className="text-[11px] font-bold text-white/70">
                     Administrator Notes (required for Reject / Request Revision)
@@ -1896,31 +2407,50 @@ export const FinalEvaluationSection: React.FC<FinalEvaluationSectionProps> = ({
                     className="w-full px-3 py-2 rounded-xl bg-[#07080d] border border-white/10 text-xs text-white"
                   />
                 </div>
-                <div className="flex flex-wrap justify-end gap-2">
+                <div className="flex flex-wrap justify-between gap-2 pt-1">
                   <button
                     type="button"
                     disabled={isSubmittingAction}
-                    onClick={() => handleAdminReview("reject")}
-                    className="px-3.5 py-2 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-rose-300 text-xs font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                    onClick={handleOpenFailModal}
+                    className="px-3.5 py-2 rounded-xl bg-rose-600/20 hover:bg-rose-600/35 border border-rose-500/45 text-rose-200 text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                   >
-                    <XCircle size={13} /> Reject
+                    <XCircle size={13} /> Mark as Failed / مردود
                   </button>
-                  <button
-                    type="button"
-                    disabled={isSubmittingAction}
-                    onClick={() => handleAdminReview("request_revision")}
-                    className="px-3.5 py-2 rounded-xl bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/30 text-indigo-300 text-xs font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                  >
-                    <Clock size={13} /> Request Revision
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isSubmittingAction}
-                    onClick={handleOpenConfirmApprove}
-                    className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                  >
-                    <CheckCircle2 size={13} /> Approve &amp; Complete Course
-                  </button>
+                  <div className="flex flex-wrap justify-end gap-2">
+                    <button
+                      type="button"
+                      disabled={isSubmittingAction}
+                      onClick={() => handleAdminReview("reject")}
+                      className="px-3.5 py-2 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-rose-300 text-xs font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                    >
+                      <XCircle size={13} /> Reject
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isSubmittingAction}
+                      onClick={() => handleAdminReview("request_revision")}
+                      className="px-3.5 py-2 rounded-xl bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/30 text-indigo-300 text-xs font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                    >
+                      <Clock size={13} /> Request Revision
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isSubmittingAction}
+                      onClick={handleOpenConfirmApprove}
+                      className={`px-4 py-2 rounded-xl text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50 ${
+                        (activeStudent.provisional?.missingComponents || []).length > 0 &&
+                        cfg.allowMissingComponentOverride
+                          ? "bg-amber-600 hover:bg-amber-500"
+                          : "bg-emerald-600 hover:bg-emerald-500"
+                      }`}
+                    >
+                      <CheckCircle2 size={13} />{" "}
+                      {(activeStudent.provisional?.missingComponents || []).length > 0 &&
+                      cfg.allowMissingComponentOverride
+                        ? "Approve with Override"
+                        : "Approve & Complete Course"}
+                    </button>
+                  </div>
                 </div>
               </div>
             )}
@@ -1936,13 +2466,22 @@ export const FinalEvaluationSection: React.FC<FinalEvaluationSectionProps> = ({
                     </span>
                     <span className="text-white/40 ml-2">v{activeStudent.evaluation.version || 1}</span>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => setShowCorrectionForm((v) => !v)}
-                    className="px-3 py-1 rounded-lg border border-amber-500/30 bg-amber-500/10 text-amber-300 text-[11px] font-bold cursor-pointer"
-                  >
-                    {showCorrectionForm ? "Cancel Correction" : "Correct Approved Score"}
-                  </button>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleOpenFailModal}
+                      className="px-3 py-1 rounded-lg border border-rose-500/35 bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 text-[11px] font-bold cursor-pointer"
+                    >
+                      Mark as Failed
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowCorrectionForm((v) => !v)}
+                      className="px-3 py-1 rounded-lg border border-amber-500/30 bg-amber-500/10 text-amber-300 text-[11px] font-bold cursor-pointer"
+                    >
+                      {showCorrectionForm ? "Cancel Correction" : "Correct Approved Score"}
+                    </button>
+                  </div>
                 </div>
                 {showCorrectionForm && (
                   <div className="space-y-2.5 pt-2 border-t border-white/[0.06]">
@@ -2006,10 +2545,23 @@ export const FinalEvaluationSection: React.FC<FinalEvaluationSectionProps> = ({
         </div>
       )}
 
-      {/* Confirmation Dialog for Approval & Certificate Issuance */}
+      {/* Confirmation Dialog for Approval (Normal OR Explicit Missing-Component Override) */}
       {confirmApproveOpen && activeStudent && (() => {
-        const previewScore =
-          adminApprovedScore.trim() !== ""
+        const missingDetails = activeStudent.provisional?.missingComponentDetails || [];
+        const hasMissing = (activeStudent.provisional?.missingComponents || []).length > 0;
+        const overrideOptions = activeStudent.provisional?.overrideOptions;
+        const redist = overrideOptions?.availableWeightsRedistributed;
+        const zeroOpt = overrideOptions?.zeroForMissing;
+
+        const previewScore = hasMissing
+          ? overrideMethod === "available_weights_redistributed"
+            ? redist?.score ?? null
+            : overrideMethod === "zero_for_missing"
+              ? zeroOpt?.score ?? null
+              : overrideManualScore.trim() !== ""
+                ? Number(overrideManualScore)
+                : null
+          : adminApprovedScore.trim() !== ""
             ? Number(adminApprovedScore)
             : activeStudent.evaluation?.proposedScore !== null &&
                 activeStudent.evaluation?.proposedScore !== undefined
@@ -2020,36 +2572,220 @@ export const FinalEvaluationSection: React.FC<FinalEvaluationSectionProps> = ({
                 : null;
         const previewGrade = resolvePreviewGrade(previewScore, cfg.gradeScale);
         const certMin = Number(cfg.certificateMinScore ?? 75);
-        const willIssueCert = adminAutoCert && previewScore !== null && previewScore >= certMin;
+        const willIssueCert = adminAutoCert && previewScore !== null && Number.isFinite(previewScore) && previewScore >= certMin;
 
         return (
           <div
             {...createSafeBackdropProps(closeConfirmModal, confirmBackdropRef, isSubmittingAction)}
-            className="fixed inset-0 z-[140] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+            className="fixed inset-0 z-[140] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
           >
             <div
               onClick={(e) => e.stopPropagation()}
-              className="w-full max-w-md rounded-2xl border border-white/10 bg-[#0e1018] p-6 space-y-4 shadow-2xl"
+              className={`w-full ${hasMissing ? "max-w-xl" : "max-w-md"} max-h-[90vh] overflow-y-auto rounded-2xl border ${hasMissing ? "border-amber-500/35" : "border-white/10"} bg-[#0e1018] p-6 space-y-4 shadow-2xl text-left`}
             >
               <h4 className="text-base font-black text-white flex items-center gap-2">
-                <FileCheck2 size={18} className="text-emerald-400" />
-                Confirm Final Approval
+                {hasMissing ? (
+                  <AlertTriangle size={18} className="text-amber-400" />
+                ) : (
+                  <FileCheck2 size={18} className="text-emerald-400" />
+                )}
+                <span>
+                  {hasMissing
+                    ? "Confirm Final Approval with Override"
+                    : "Confirm Final Approval"}
+                </span>
               </h4>
-              <p className="text-xs text-white/70 leading-relaxed">
-                Approve final score{" "}
-                <strong className="text-white">
-                  {previewScore !== null && Number.isFinite(previewScore)
-                    ? `${fmtScore(previewScore)}${previewGrade ? ` (${previewGrade})` : ""}`
-                    : "—"}
-                </strong>{" "}
-                for <strong className="text-white">{activeStudent.studentName}</strong> and mark their
-                enrollment as <strong className="text-emerald-300">Completed</strong>?
-                {adminAutoCert
-                  ? willIssueCert
-                    ? ` This score meets the certificate threshold (≥ ${certMin}%), so an official certificate will be issued automatically.`
-                    : ` This score is below the certificate threshold (${certMin}%), so no certificate will be issued.`
-                  : " Automatic certificate issuance is turned off for this approval."}
-              </p>
+
+              {hasMissing ? (
+                <div className="space-y-3 text-xs">
+                  <div className="p-3 rounded-xl border border-amber-500/30 bg-amber-500/10 text-amber-100 space-y-1.5">
+                    <p className="font-bold">
+                      هشدار: ارزیابی عادی به دلیل ناقص بودن داده‌های زیر قابل تکمیل نیست و شما در حال تایید با Override مدیریتی هستید.
+                    </p>
+                    <ul className="space-y-1 text-[11px] text-amber-200/90 list-disc pl-4">
+                      {missingDetails.map((d: any) => (
+                        <li key={d.component}>
+                          <strong>{d.label}:</strong> {d.reasonMessage} ({d.reasonMessageFa}) — Original weight: {d.configuredWeight}%
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+
+                  {/* Calculation Method Selector */}
+                  <div className="space-y-2">
+                    <p className="font-bold text-white/85">Select Override Calculation Method:</p>
+
+                    <label
+                      className={`flex items-start gap-2.5 p-3 rounded-xl border cursor-pointer ${
+                        !redist?.supported
+                          ? "opacity-45 cursor-not-allowed border-white/10 bg-white/[0.02]"
+                          : overrideMethod === "available_weights_redistributed"
+                            ? "border-indigo-500/50 bg-indigo-500/10"
+                            : "border-white/10 bg-white/[0.02]"
+                      }`}
+                    >
+                      <input
+                        type="radio"
+                        name="overrideMethod"
+                        disabled={!redist?.supported}
+                        checked={overrideMethod === "available_weights_redistributed"}
+                        onChange={() => {
+                          setOverrideMethod("available_weights_redistributed");
+                          setConfirmError(null);
+                        }}
+                        className="mt-0.5"
+                      />
+                      <div className="space-y-0.5">
+                        <div className="font-bold text-white">
+                          Redistribute Available Weights{" "}
+                          {redist?.supported && (
+                            <span className="text-emerald-300 font-mono">
+                              → {fmtScore(redist.score)} ({redist.letterGrade})
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[11px] text-white/60">
+                          {redist?.supported
+                            ? `Adjusted weights: Exams ${redist.adjustedWeights.examWeight}% • Assignments ${redist.adjustedWeights.assignmentWeight}% • Attendance ${redist.adjustedWeights.attendanceWeight}%. Original configured weights stay archived.`
+                            : redist?.note || "No weighted data available."}
+                        </p>
+                      </div>
+                    </label>
+
+                    <label
+                      className={`flex items-start gap-2.5 p-3 rounded-xl border cursor-pointer ${
+                        overrideMethod === "manual_score"
+                          ? "border-indigo-500/50 bg-indigo-500/10"
+                          : "border-white/10 bg-white/[0.02]"
+                      }`}
+                    >
+                      <input
+                        type="radio"
+                        name="overrideMethod"
+                        checked={overrideMethod === "manual_score"}
+                        onChange={() => {
+                          setOverrideMethod("manual_score");
+                          setConfirmError(null);
+                        }}
+                        className="mt-0.5"
+                      />
+                      <div className="space-y-1.5 flex-1">
+                        <div className="font-bold text-white">Enter Explicit Manual Final Score (0–100)</div>
+                        {overrideMethod === "manual_score" && (
+                          <input
+                            type="number"
+                            min={0}
+                            max={100}
+                            step="0.01"
+                            value={overrideManualScore}
+                            onChange={(e) => {
+                              setOverrideManualScore(e.target.value);
+                              setConfirmError(null);
+                            }}
+                            placeholder="e.g. 78.5"
+                            className="w-full px-3 py-1.5 rounded-lg bg-[#07080d] border border-white/15 text-sm text-white"
+                          />
+                        )}
+                      </div>
+                    </label>
+
+                    <label
+                      className={`flex items-start gap-2.5 p-3 rounded-xl border cursor-pointer ${
+                        overrideMethod === "zero_for_missing"
+                          ? "border-rose-500/45 bg-rose-500/10"
+                          : "border-white/10 bg-white/[0.02]"
+                      }`}
+                    >
+                      <input
+                        type="radio"
+                        name="overrideMethod"
+                        checked={overrideMethod === "zero_for_missing"}
+                        onChange={() => {
+                          setOverrideMethod("zero_for_missing");
+                          setConfirmError(null);
+                        }}
+                        className="mt-0.5"
+                      />
+                      <div className="space-y-0.5">
+                        <div className="font-bold text-white">
+                          Count Missing Component(s) as 0%{" "}
+                          {zeroOpt && (
+                            <span className="text-rose-300 font-mono">
+                              → {fmtScore(zeroOpt.score)} ({zeroOpt.letterGrade})
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[11px] text-rose-200/80">
+                          {zeroOpt?.warning}
+                        </p>
+                      </div>
+                    </label>
+                  </div>
+
+                  {/* Mandatory Override Reason */}
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-bold text-amber-200">
+                      Override Reason (الزامی) *
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={overrideReason}
+                      onChange={(e) => {
+                        setOverrideReason(e.target.value);
+                        setConfirmError(null);
+                      }}
+                      placeholder="دلیل تایید نهایی با داده ناقص را توضیح دهید..."
+                      className="w-full px-3 py-2 rounded-xl bg-[#07080d] border border-amber-500/35 text-xs text-white"
+                    />
+                  </div>
+
+                  {/* Explicit Confirmation Checkbox */}
+                  <label className="flex items-start gap-2 p-2.5 rounded-xl bg-white/[0.03] border border-white/10 cursor-pointer text-[11px] text-white/85">
+                    <input
+                      type="checkbox"
+                      checked={overrideConfirmed}
+                      onChange={(e) => {
+                        setOverrideConfirmed(e.target.checked);
+                        setConfirmError(null);
+                      }}
+                      className="mt-0.5"
+                    />
+                    <span>
+                      تایید می‌کنم که این دانشجو دارای داده ناقص است و با آگاهی از روش محاسبه انتخاب‌شده، نمره نهایی{" "}
+                      <strong className="text-white">
+                        {previewScore !== null && Number.isFinite(previewScore)
+                          ? `${fmtScore(previewScore)}${previewGrade ? ` (${previewGrade})` : ""}`
+                          : "—"}
+                      </strong>{" "}
+                      را با Override ثبت و در تاریخچه ممیزی ذخیره می‌کنم.
+                    </span>
+                  </label>
+
+                  <p className="text-[11px] text-white/60">
+                    {adminAutoCert
+                      ? willIssueCert
+                        ? `This score meets the certificate threshold (≥ ${certMin}%), so a certificate will be issued automatically.`
+                        : `This score is below the certificate threshold (${certMin}%), so no certificate will be issued.`
+                      : "Automatic certificate issuance is turned off."}
+                  </p>
+                </div>
+              ) : (
+                <p className="text-xs text-white/70 leading-relaxed">
+                  Approve final score{" "}
+                  <strong className="text-white">
+                    {previewScore !== null && Number.isFinite(previewScore)
+                      ? `${fmtScore(previewScore)}${previewGrade ? ` (${previewGrade})` : ""}`
+                      : "—"}
+                  </strong>{" "}
+                  for <strong className="text-white">{activeStudent.studentName}</strong> and mark their
+                  enrollment as <strong className="text-emerald-300">Completed</strong>?
+                  {adminAutoCert
+                    ? willIssueCert
+                      ? ` This score meets the certificate threshold (≥ ${certMin}%), so an official certificate will be issued automatically.`
+                      : ` This score is below the certificate threshold (${certMin}%), so no certificate will be issued.`
+                    : " Automatic certificate issuance is turned off for this approval."}
+                </p>
+              )}
 
               {confirmError && (
                 <div
@@ -2074,7 +2810,9 @@ export const FinalEvaluationSection: React.FC<FinalEvaluationSectionProps> = ({
                   type="button"
                   disabled={isSubmittingAction}
                   onClick={() => handleAdminReview("approve")}
-                  className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  className={`px-4 py-2 rounded-xl text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50 ${
+                    hasMissing ? "bg-amber-600 hover:bg-amber-500" : "bg-emerald-600 hover:bg-emerald-500"
+                  }`}
                 >
                   {isSubmittingAction && <RefreshCw size={13} className="animate-spin" />}
                   <span>
@@ -2082,8 +2820,143 @@ export const FinalEvaluationSection: React.FC<FinalEvaluationSectionProps> = ({
                       ? "Processing..."
                       : confirmError
                         ? "Retry Approval"
-                        : "Confirm & Approve"}
+                        : hasMissing
+                          ? "Confirm Override & Approve"
+                          : "Confirm & Approve"}
                   </span>
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Confirmation Dialog: Mark Student as Failed */}
+      {failModalOpen && activeStudent && (() => {
+        const hasActiveCert = Boolean(
+          activeStudent.certificate &&
+            activeStudent.certificate.status === "Approved" &&
+            !activeStudent.certificate.revoked
+        );
+        return (
+          <div
+            {...createSafeBackdropProps(closeFailModal, failBackdropRef, isSubmittingAction)}
+            className="fixed inset-0 z-[145] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-2xl border border-rose-500/40 bg-[#0e1018] p-6 space-y-4 shadow-2xl text-left text-xs"
+            >
+              <h4 className="text-base font-black text-rose-300 flex items-center gap-2">
+                <XCircle size={18} /> Mark Student as Failed / ثبت مردودی دانشجو
+              </h4>
+
+              <div className="p-3 rounded-xl bg-white/[0.03] border border-white/10 space-y-1">
+                <p><strong className="text-white">Student:</strong> {activeStudent.studentName}</p>
+                <p><strong className="text-white">Course:</strong> {overview?.course?.title || courseTitle || courseId}</p>
+                <p className="text-white/70">
+                  Exams: {fmtScore(activeStudent.exams?.average)} • Assignments:{" "}
+                  {fmtScore(activeStudent.assignments?.average)} • Attendance:{" "}
+                  {activeStudent.attendance?.hasData ? fmtScore(activeStudent.attendance.percentage) : "Missing"}
+                </p>
+              </div>
+
+              {hasActiveCert && (
+                <div className="p-3 rounded-xl border border-rose-500/40 bg-rose-500/15 text-rose-100 space-y-2">
+                  <p className="font-bold">
+                    هشدار: یک گواهینامه تایید شده ({activeStudent.certificate.certificateNumber}) برای این دانشجو وجود دارد!
+                  </p>
+                  <label className="flex items-start gap-2 cursor-pointer text-[11px]">
+                    <input
+                      type="checkbox"
+                      checked={failRevokeCert}
+                      onChange={(e) => {
+                        setFailRevokeCert(e.target.checked);
+                        setFailError(null);
+                      }}
+                      className="mt-0.5"
+                    />
+                    <span>
+                      تایید می‌کنم که با مردود شدن دانشجو، گواهینامه صادرشده بلافاصله ابطال (Revoked) شود.
+                    </span>
+                  </label>
+                </div>
+              )}
+
+              <div className="space-y-1">
+                <label className="text-[11px] font-bold text-white/75">
+                  Final Score (اختیاری — اگر داده‌ها ناقص است خالی بگذارید)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  step="0.01"
+                  value={failScoreInput}
+                  onChange={(e) => {
+                    setFailScoreInput(e.target.value);
+                    setFailError(null);
+                  }}
+                  placeholder="Optional (0–100)"
+                  className="w-full px-3 py-2 rounded-xl bg-[#07080d] border border-white/10 text-xs text-white"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-[11px] font-bold text-rose-200">
+                  Failure Reason / دلیل مردودی (الزامی) *
+                </label>
+                <textarea
+                  rows={3}
+                  value={failReason}
+                  onChange={(e) => {
+                    setFailReason(e.target.value);
+                    setFailError(null);
+                  }}
+                  placeholder="دلیل مردودی دانشجو را با وضوح ثبت کنید..."
+                  className="w-full px-3 py-2 rounded-xl bg-[#07080d] border border-rose-500/35 text-xs text-white"
+                />
+              </div>
+
+              <label className="flex items-start gap-2 p-2.5 rounded-xl bg-white/[0.03] border border-white/10 cursor-pointer text-[11px] text-white/85">
+                <input
+                  type="checkbox"
+                  checked={failVisibleToStudent}
+                  onChange={(e) => setFailVisibleToStudent(e.target.checked)}
+                  className="mt-0.5"
+                />
+                <span>
+                  نمایش دلیل مردودی به دانشجو (Show failure reason to student) — اگر غیرفعال باشد، دلیل فقط برای مدیران ثبت می‌شود و در پنل دانشجو نمایش داده نمی‌شود.
+                </span>
+              </label>
+
+              {failError && (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2.5 p-3 rounded-xl border border-rose-500/35 bg-rose-500/10 text-rose-200 text-xs leading-relaxed"
+                >
+                  <AlertTriangle size={15} className="shrink-0 mt-0.5 text-rose-300" />
+                  <span>{failError}</span>
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  disabled={isSubmittingAction}
+                  onClick={closeFailModal}
+                  className="px-4 py-2 rounded-xl border border-white/10 bg-white/[0.04] hover:bg-white/[0.08] text-xs font-bold text-white/80 cursor-pointer disabled:opacity-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={isSubmittingAction}
+                  onClick={() => handleAdminReview("fail")}
+                  className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  {isSubmittingAction && <RefreshCw size={13} className="animate-spin" />}
+                  <span>{isSubmittingAction ? "Processing..." : "Confirm Mark as Failed"}</span>
                 </button>
               </div>
             </div>
@@ -2099,13 +2972,25 @@ export const FinalEvaluationSection: React.FC<FinalEvaluationSectionProps> = ({
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md rounded-2xl border border-emerald-500/30 bg-[#0e1018] p-6 space-y-3 shadow-2xl text-xs"
+            className={`w-full max-w-md rounded-2xl border ${verifyResult.verified ? "border-emerald-500/30" : "border-rose-500/35"} bg-[#0e1018] p-6 space-y-3 shadow-2xl text-xs`}
           >
-            <h4 className="text-base font-black text-emerald-300 flex items-center gap-2">
+            <h4 className={`text-base font-black flex items-center gap-2 ${verifyResult.verified ? "text-emerald-300" : "text-rose-300"}`}>
               <Award size={18} /> Certificate Registry Verification
             </h4>
             <div className="space-y-1.5 text-white/80">
-              <p><strong>Status:</strong> {verifyResult.verified ? "Valid & Verified" : verifyResult.status}</p>
+              <p>
+                <strong>Status:</strong>{" "}
+                {verifyResult.verified
+                  ? "Valid & Verified"
+                  : verifyResult.revoked
+                    ? "Revoked (Invalid)"
+                    : verifyResult.status}
+              </p>
+              {verifyResult.revocationReason && (
+                <p className="text-rose-300">
+                  <strong>Revocation Reason:</strong> {verifyResult.revocationReason}
+                </p>
+              )}
               <p><strong>Student:</strong> {verifyResult.studentName}</p>
               <p><strong>Course:</strong> {verifyResult.courseTitle}</p>
               <p><strong>Certificate #:</strong> <span className="font-mono text-indigo-300">{verifyResult.certificateNumber}</span></p>

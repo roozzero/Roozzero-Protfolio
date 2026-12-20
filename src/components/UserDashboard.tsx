@@ -1686,6 +1686,12 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
       completedSessions,
       nextSession: c.next_session || "No upcoming sessions scheduled",
       status: c.enrollment_status || "Active",
+      finalScore:
+        c.avg_grade !== null && c.avg_grade !== undefined ? Number(c.avg_grade) : null,
+      finalLetterGrade: c.finalLetterGrade || c.final_letter_grade || null,
+      failedAt: c.failedAt || c.failed_at || null,
+      failureReasonVisible: Boolean(c.failureReasonVisible),
+      failureReason: c.failureReasonVisible ? c.failureReason || null : null,
       thumbnail: c.image || "/src/assets/images/react_thumbnail_1782829644127.jpg",
       progress: Number(c.progress) || 0,
       attendancePercentage:
@@ -2890,23 +2896,30 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
     }));
   };
 
-  const renderStatusBadge = (status: "Active" | "Completed" | "Waiting to Start") => {
-    switch (status) {
-      case "Active":
+  const renderStatusBadge = (status: "Active" | "Completed" | "Waiting to Start" | "Failed" | "failed") => {
+    switch (String(status || "").toLowerCase()) {
+      case "active":
         return (
           <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[10px] font-bold uppercase tracking-wider bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 shadow-[0_0_12px_rgba(16,185,129,0.15)]">
             <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
             Active
           </span>
         );
-      case "Completed":
+      case "completed":
         return (
           <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[10px] font-bold uppercase tracking-wider bg-blue-500/10 text-blue-400 border border-blue-500/20 shadow-[0_0_12px_rgba(59,130,246,0.15)]">
             <span className="h-1.5 w-1.5 rounded-full bg-blue-400" />
             Completed
           </span>
         );
-      case "Waiting to Start":
+      case "failed":
+        return (
+          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[10px] font-bold tracking-wider bg-rose-500/15 text-rose-300 border border-rose-500/35">
+            <span className="h-1.5 w-1.5 rounded-full bg-rose-400" />
+            Failed / مردود
+          </span>
+        );
+      case "waiting to start":
         return (
           <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[10px] font-bold uppercase tracking-wider bg-rose-500/10 text-rose-400 border border-rose-500/20 shadow-[0_0_12px_rgba(244,63,94,0.15)]">
             <span className="h-1.5 w-1.5 rounded-full bg-rose-400" />
@@ -4602,6 +4615,43 @@ export default function UserDashboard({ onLogout, onGoHome }: UserDashboardProps
                                 >
                                   Retry
                                 </button>
+                              </div>
+                            )}
+
+                            {/* Explicit Failed Final Status Banner (only shown when status === failed) */}
+                            {String(selectedCourse.status || "").toLowerCase() === "failed" && (
+                              <div className="p-4 sm:p-5 rounded-2xl bg-rose-500/10 border border-rose-500/35 space-y-2 text-left">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <div className="flex items-center gap-2 text-rose-300 font-black text-sm">
+                                    <AlertCircle size={17} className="shrink-0 text-rose-400" />
+                                    <span>Final Course Status: Failed / مردود</span>
+                                  </div>
+                                  {(selectedCourse as any).failedAt && (
+                                    <span className="text-[11px] font-mono text-white/60">
+                                      Decision Date: {String((selectedCourse as any).failedAt).slice(0, 10)}
+                                    </span>
+                                  )}
+                                </div>
+                                {(selectedCourse as any).finalScore !== null &&
+                                  (selectedCourse as any).finalScore !== undefined && (
+                                    <p className="text-xs text-white/85">
+                                      <strong>Final Score:</strong>{" "}
+                                      {(selectedCourse as any).finalScore}%{" "}
+                                      {(selectedCourse as any).finalLetterGrade
+                                        ? `(${(selectedCourse as any).finalLetterGrade})`
+                                        : ""}
+                                    </p>
+                                  )}
+                                {(selectedCourse as any).failureReasonVisible &&
+                                  (selectedCourse as any).failureReason && (
+                                    <p dir="auto" className="text-xs text-rose-100 leading-relaxed pt-1 border-t border-rose-500/20">
+                                      <strong className="text-rose-300">دلیل مردودی:</strong>{" "}
+                                      {(selectedCourse as any).failureReason}
+                                    </p>
+                                  )}
+                                <p className="text-[11px] text-white/55">
+                                  Certificate issuance is not available for courses with a Failed status. Your exam, assignment, and attendance history remains preserved.
+                                </p>
                               </div>
                             )}
 

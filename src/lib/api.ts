@@ -1784,13 +1784,31 @@ export const evaluationApi = {
     courseId: string,
     studentId: string,
     payload: {
-      action: "approve" | "reject" | "request_revision" | "correct_approved";
+      action:
+        | "approve"
+        | "reject"
+        | "request_revision"
+        | "correct_approved"
+        | "fail"
+        | "reverse_failure";
       approvedScore?: number | null;
       adminNotes?: string;
       issueCertificate?: boolean;
+      overrideConfirmed?: boolean;
+      overrideReason?: string;
+      calculationMethod?: "available_weights_redistributed" | "manual_score" | "zero_for_missing";
+      failureReason?: string;
+      visibleToStudent?: boolean;
+      revokeCertificate?: boolean;
+      finalScore?: number | null;
     }
   ) {
-    return request<{ success: boolean; data: any; message?: string; error?: { code?: string; message?: string } }>(
+    return request<{
+      success: boolean;
+      data: any;
+      message?: string;
+      error?: { code?: string; message?: string; missingComponents?: string[]; missingComponentDetails?: any[] };
+    }>(
       `/evaluations/courses/${encodeURIComponent(courseId)}/students/${encodeURIComponent(studentId)}/review`,
       {
         method: "POST",

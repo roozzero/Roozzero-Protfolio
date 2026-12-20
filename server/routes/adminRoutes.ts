@@ -1817,10 +1817,12 @@ router.get("/certificates/eligible", async (req: Request, res: Response) => {
       FROM enrollments e
       INNER JOIN users u ON e.student_id = u.id
       INNER JOIN courses c ON e.course_id = c.id
+      LEFT JOIN course_final_evaluations cfe ON cfe.student_id = e.student_id AND cfe.course_id = e.course_id
       LEFT JOIN certificates cert ON cert.student_id = e.student_id AND cert.course_id = e.course_id
       WHERE u.deleted_at IS NULL
         AND c.deleted_at IS NULL
         AND e.status = 'Completed'
+        AND LOWER(COALESCE(cfe.status, '')) != 'failed'
         AND e.avg_grade > 75
       ORDER BY e.avg_grade DESC, u.name ASC
     `);
@@ -1866,11 +1868,13 @@ router.post("/certificates/issue", async (req: Request, res: Response) => {
 
     const [enrollRows]: [any[], any] = await query(`
       SELECT e.id, e.student_id, e.course_id, e.status, e.avg_grade,
+             cfe.status as evaluation_status,
              u.name as student_name, u.email as student_email,
              c.title as course_title
       FROM enrollments e
       INNER JOIN users u ON e.student_id = u.id
       INNER JOIN courses c ON e.course_id = c.id
+      LEFT JOIN course_final_evaluations cfe ON cfe.student_id = e.student_id AND cfe.course_id = e.course_id
       WHERE e.student_id = ? AND e.course_id = ? AND u.deleted_at IS NULL AND c.deleted_at IS NULL
       LIMIT 1
     `, [studentId, courseId]);
@@ -1883,6 +1887,18 @@ router.post("/certificates/issue", async (req: Request, res: Response) => {
     }
 
     const enrollment = enrollRows[0];
+    if (
+      String(enrollment.status || "").toLowerCase() === "failed" ||
+      String(enrollment.evaluation_status || "").toLowerCase() === "failed"
+    ) {
+      return res.status(400).json({
+        success: false,
+        error: {
+          code: "STUDENT_FAILED",
+          message: "امکان صدور گواهینامه برای دانشجوی مردود (Failed) وجود ندارد."
+        }
+      });
+    }
     if (enrollment.status !== "Completed") {
       return res.status(400).json({
         success: false,
@@ -2032,11 +2048,31 @@ router.put("/certificates/:id/status", async (req: Request, res: Response) => {
     }
     const cert = existing[0];
     if (status === "Approved") {
+      const [statusCheck]: [any[], any] = await query(`
+        SELECT e.status as enrollment_status, cfe.status as evaluation_status
+        FROM enrollments e
+        LEFT JOIN course_final_evaluations cfe ON cfe.student_id = e.student_id AND cfe.course_id = e.course_id
+        WHERE e.student_id = ? AND e.course_id = ?
+        LIMIT 1
+      `, [cert.student_id, cert.course_id]);
+      if (
+        statusCheck?.[0] &&
+        (String(statusCheck[0].enrollment_status || "").toLowerCase() === "failed" ||
+          String(statusCheck[0].evaluation_status || "").toLowerCase() === "failed")
+      ) {
+        return res.status(400).json({
+          success: false,
+          error: {
+            code: "STUDENT_FAILED",
+            message: "امکان تایید یا فعال‌سازی گواهینامه برای دانشجوی مردود (Failed) وجود ندارد."
+          }
+        });
+      }
       const todayStr = new Date().toISOString().split("T")[0];
       const certNumber = cert.certificate_number || `RZ-${new Date().getFullYear()}-${crypto.randomBytes(3).toString("hex").toUpperCase()}`;
       const verifToken = cert.verification_token || `VRF-${crypto.randomBytes(6).toString("hex").toUpperCase()}`;
       await query(
-        "UPDATE certificates SET status = ?, issue_date = COALESCE(issue_date, ?), certificate_number = ?, verification_token = ? WHERE id = ?",
+        "UPDATE certificates SET status = ?, revoked_at = NULL, revoked_by = NULL, revocation_reason = NULL, issue_date = COALESCE(issue_date, ?), certificate_number = ?, verification_token = ? WHERE id = ?",
         [status, todayStr, certNumber, verifToken, id]
       );
     } else {

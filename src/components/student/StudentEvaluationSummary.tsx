@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { Award, CheckCircle2, Clock, RefreshCw, AlertCircle } from "lucide-react";
+import { Award, CheckCircle2, Clock, RefreshCw, AlertCircle, XCircle } from "lucide-react";
 import { evaluationApi } from "../../lib/api";
 
 interface StudentEvaluationSummaryProps {
@@ -8,6 +8,7 @@ interface StudentEvaluationSummaryProps {
 
 const DISPLAY_STATUS_STYLE: Record<string, string> = {
   Completed: "bg-emerald-500/15 border-emerald-500/30 text-emerald-300",
+  Failed: "bg-rose-500/20 border-rose-500/40 text-rose-200",
   "Awaiting Admin Approval": "bg-amber-500/15 border-amber-500/30 text-amber-300",
   "Awaiting Instructor Evaluation": "bg-indigo-500/15 border-indigo-500/30 text-indigo-300",
   "In Progress": "bg-sky-500/15 border-sky-500/30 text-sky-300",
@@ -109,10 +110,17 @@ export const StudentEvaluationSummary: React.FC<StudentEvaluationSummaryProps> =
           </thead>
           <tbody className="divide-y divide-white/[0.05]">
             {rows.map((r) => {
-              const badgeStyle =
-                DISPLAY_STATUS_STYLE[r.displayStatus] || DISPLAY_STATUS_STYLE["In Progress"];
-              const isApproved = r.displayStatus === "Completed" && r.approvedScore !== null;
-              const certIssued = r.certificate && r.certificate.status === "Approved";
+              const isFailed =
+                String(r.displayStatus || "").toLowerCase() === "failed" ||
+                String(r.enrollmentStatus || "").toLowerCase() === "failed" ||
+                String(r.evaluationStatus || "").toLowerCase() === "failed";
+              const badgeStyle = isFailed
+                ? DISPLAY_STATUS_STYLE.Failed
+                : DISPLAY_STATUS_STYLE[r.displayStatus] || DISPLAY_STATUS_STYLE["In Progress"];
+              const isApproved = !isFailed && r.displayStatus === "Completed" && r.approvedScore !== null;
+              const certIssued =
+                !isFailed && r.certificate && r.certificate.status === "Approved" && !r.certificate.revoked;
+              const decisionDate = r.decisionDate || (r.failedAt ? String(r.failedAt).slice(0, 10) : r.completedAt);
               return (
                 <tr key={r.course.id} className="hover:bg-white/[0.02]">
                   <td className="px-4 py-3">
@@ -120,12 +128,33 @@ export const StudentEvaluationSummary: React.FC<StudentEvaluationSummaryProps> =
                     {r.course.code && (
                       <div className="text-[10px] font-mono text-white/35">{r.course.code}</div>
                     )}
+                    {isFailed && r.failureReasonVisible && r.failureReason && (
+                      <div
+                        dir="auto"
+                        className="mt-1.5 px-2.5 py-1.5 rounded-lg bg-rose-500/10 border border-rose-500/25 text-[11px] text-rose-200 max-w-xs leading-relaxed"
+                      >
+                        <strong className="text-rose-300">دلیل مردودی:</strong> {r.failureReason}
+                      </div>
+                    )}
                   </td>
                   <td className="px-3 py-3">
-                    <span className={`px-2 py-0.5 rounded-md border text-[10px] font-bold inline-flex items-center gap-1 whitespace-nowrap ${badgeStyle}`}>
-                      {isApproved ? <CheckCircle2 size={11} /> : <Clock size={11} />}
-                      <span>{r.displayStatus}</span>
-                    </span>
+                    <div className="flex flex-col items-start gap-1">
+                      <span className={`px-2 py-0.5 rounded-md border text-[10px] font-bold inline-flex items-center gap-1 whitespace-nowrap ${badgeStyle}`}>
+                        {isFailed ? (
+                          <XCircle size={11} />
+                        ) : isApproved ? (
+                          <CheckCircle2 size={11} />
+                        ) : (
+                          <Clock size={11} />
+                        )}
+                        <span>{isFailed ? "Failed / مردود" : r.displayStatus}</span>
+                      </span>
+                      {decisionDate && (isFailed || isApproved) && (
+                        <span className="text-[10px] text-white/40 font-mono">
+                          {decisionDate}
+                        </span>
+                      )}
+                    </div>
                   </td>
                   <td className="px-3 py-3">
                     {r.attendance?.hasData ? (
@@ -164,6 +193,17 @@ export const StudentEvaluationSummary: React.FC<StudentEvaluationSummaryProps> =
                           <span className="text-[10px] text-white/70">({r.approvedGrade})</span>
                         )}
                       </span>
+                    ) : isFailed ? (
+                      r.approvedScore !== null && r.approvedScore !== undefined ? (
+                        <span className="font-black text-rose-300">
+                          {fmtPct(r.approvedScore)}{" "}
+                          {r.approvedGrade && (
+                            <span className="text-[10px] text-rose-200/80">({r.approvedGrade})</span>
+                          )}
+                        </span>
+                      ) : (
+                        <span className="text-rose-300/75 text-[11px]">Failed</span>
+                      )
                     ) : (
                       <span className="text-white/40 text-[11px]">Pending approval</span>
                     )}
@@ -182,6 +222,8 @@ export const StudentEvaluationSummary: React.FC<StudentEvaluationSummaryProps> =
                       >
                         <Award size={12} /> View Certificate
                       </button>
+                    ) : isFailed ? (
+                      <span className="text-[10px] text-rose-300/70">Not eligible</span>
                     ) : (
                       <span className="text-[10px] text-white/35">Not issued</span>
                     )}
